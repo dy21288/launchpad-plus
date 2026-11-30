@@ -148,6 +148,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         applySwitcher()
         applySpotlight()
         applyKeyMap()
+        appliedData = settings.data
         ClipboardHistory.shared.start()
         // 每次启动都接管（退出时会还给系统）
         if settings.data.replaceSystem && settings.data.didTakeOver { engage() }
@@ -208,7 +209,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 检查更新：开机后 1 分钟查一次，之后每 6 小时看一眼（一天最多真的去问一次 GitHub）
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.checkUpdates() }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in Permissions.remember() }   // 记下已经允许的权限，换新版时好认出失效的
+        // 记下已经允许的权限，换新版时好认出失效的（在后台问，不占主线程）
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in DispatchQueue.global(qos: .utility).async { Permissions.remember() } }
         // 「辅助功能」一打开马上接管 ⌘Tab、⌘空格（不用重启，也不用等）
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { KeyTap.shared.ensure() }
@@ -542,14 +544,55 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         content.alphaValue = p   // 图标层再乘一次：手势拉到一半时背景先出来，图标后出来
         state.appear.progress = p
+        setScale(scaleTransform(p))
+    }
+
+    // 打开 / 关闭时图标层从稍大一点收进来（以图标区中间为中心）：交给系统的图层动画做，
+    // 动画过程中界面不用每一帧重算一遍（以前每帧都要把整屏图标重排，开关启动台会掉帧）
+
+    /// 显示进度 p 时图标层的缩放
+    private func scaleTransform(_ p: CGFloat) -> CATransform3D {
+        let s = 1 + (state.appear.exitScale - 1) * (1 - p)
+        guard p < 1, abs(s - 1) > 0.0001, let layer = content.layer else { return CATransform3DIdentity }
+        let b = layer.bounds, a = state.geo.zoomAnchor   // 缩放中心：左上角为原点
+        let ax = a.x * b.width, ay = layer.isGeometryFlipped ? a.y * b.height : b.height - a.y * b.height
+        // 子图层的变换以图层的锚点为原点
+        let dx = ax - layer.anchorPoint.x * b.width, dy = ay - layer.anchorPoint.y * b.height
+        var t = CATransform3DMakeTranslation(dx, dy, 0)
+        t = CATransform3DScale(t, s, s, 1)
+        return CATransform3DTranslate(t, -dx, -dy, 0)
+    }
+
+    private func setScale(_ t: CATransform3D) {
+        guard let layer = content.layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.sublayerTransform = t
+        CATransaction.commit()
+    }
+
+    /// 从现在看到的缩放动画到 to
+    private func animateScale(to: CATransform3D, _ anim: CABasicAnimation) {
+        guard let layer = content.layer else { return }
+        let from = layer.presentation()?.sublayerTransform ?? layer.sublayerTransform
+        layer.removeAnimation(forKey: "appearScale")
+        setScale(to)
+        guard !CATransform3DEqualToTransform(from, to) else { return }
+        anim.keyPath = "sublayerTransform"
+        anim.fromValue = NSValue(caTransform3D: from)
+        anim.toValue = NSValue(caTransform3D: to)
+        layer.add(anim, forKey: "appearScale")
     }
 
     /// 停在现在看到的透明度上（动画进行到一半被打断时用），接下来的动画从这里接着走
     private func freezeAlpha() {
         if let layer = content.layer {
-            let shown = CGFloat(layer.presentation()?.opacity ?? layer.opacity)
+            let pres = layer.presentation()
+            let shown = CGFloat(pres?.opacity ?? layer.opacity)
+            let scale = pres?.sublayerTransform ?? layer.sublayerTransform
             layer.removeAllAnimations()
             content.alphaValue = shown
+            setScale(scale)
         }
         let a = win.alphaValue
         NSAnimationContext.runAnimationGroup { c in
@@ -580,8 +623,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             c.timingFunction = CAMediaTimingFunction(name: .easeOut)
             content.animator().alphaValue = 1
         }
-        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.2)
-                      : .spring(response: 0.22 + 0.1 * Double(remain), dampingFraction: 0.86)) { state.appear.progress = 1 }
+        state.appear.progress = 1
+        let spring = CASpringAnimation(perceptualDuration: 0.22 + 0.1 * Double(remain), bounce: 0.14)
+        spring.duration = spring.settlingDuration
+        animateScale(to: CATransform3DIdentity, spring)
         badgeTimer?.invalidate()
         badgeTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.state.refreshBadges() }
     }
@@ -638,8 +683,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         let p = Double(max(0.2, state.appear.progress))
         let dur = (launch ? 0.22 : 0.16) * p
         state.appear.exitScale = SystemLook.reduceMotion ? 1 : (launch ? 1.12 : 1.05)
-        withAnimation(.timingCurve(0.4, 0, 0.9, 0.6, duration: dur)) { state.appear.progress = 0 }
+        state.appear.progress = 0
         freezeAlpha()   // 正在出来的半路上就关：从现在的样子接着退，不先跳满
+        let out = CABasicAnimation()
+        out.duration = dur
+        out.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.9, 0.6)
+        animateScale(to: scaleTransform(0), out)
         NSAnimationContext.runAnimationGroup({ c in
             c.duration = dur
             c.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -1708,15 +1757,28 @@ final class Controller: NSObject, NSApplicationDelegate {
         settings.data.askedPermissions = true
     }
 
+    /// 改了设置：只重做和改动有关的（以前不管改哪项，快捷键、系统设置、备份全部重做一遍，开关会顿一下）
+    private var appliedData: SettingsData?
     private func settingsChanged() {
+        let d = settings.data, old = appliedData
+        appliedData = d
         applyMenuIcon()
         applyGesture()
         applySwitcher()
-        applySpotlight()
+        if old == nil || old!.spotlightOn != d.spotlightOn || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
         applyKeyMap()
-        if let last = lastReplace, last != settings.data.replaceSystem { takeOver(settings.data.replaceSystem) }
-        updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])
-        state.autoBackup()   // 设置也在备份里：改了就更新当天的自动备份
+        if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
+        if old == nil || old!.showMenuBar != d.showMenuBar { updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0]) }
+        scheduleBackup()   // 设置也在备份里：改了就更新当天的自动备份
+    }
+
+    /// 连着改好几项时只备份一次：停手 2 秒后再写
+    private var backupWork: DispatchWorkItem?
+    func scheduleBackup() {
+        backupWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.backupWork = nil; self?.state.autoBackup() }
+        backupWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
     }
 
     // MARK: 设置窗口
@@ -1740,9 +1802,20 @@ final class Controller: NSObject, NSApplicationDelegate {
             w.isReleasedWhenClosed = false
             w.center()
             settingsWindow = w
+            // 看得见时才去问系统权限、登录项（关了、缩进程序坞、被完全挡住就停，不在后台白白刷新）
+            let nc = NotificationCenter.default
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { _ in
+                SettingsStatus.shared.watch("settings", w.isVisible && w.occlusionState.contains(.visible))
+            }
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                SettingsStatus.shared.watch("settings", false)
+                nc.post(name: .settingsPaneLeft, object: nil)
+            }
         }
+        Support.prepareQR()
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+        SettingsStatus.shared.watch("settings", true)
     }
 
     private func checkUpdates() {
@@ -1932,7 +2005,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             "打字搜 App、设置、文件、网页，还能算算式、换算单位（5km、100斤）、查词典",
             "打网址直接打开；打「锁屏」「睡眠」「关机」直接执行；文件按 ⌘Y 预览",
             "也能搜备忘录、信息、联系人、日历、提醒事项、快捷指令、Safari（在设置里允许后）",
-            "支持拼音首字母（wx 找到微信），打错字也能找到；常选的排第一",
+            "支持拼音首字母，打错字也能找到；常选的排第一",
         ]),
         GuideSection(title: "最近拷贝", lines: [
             "搜索框空着时按 ↑↓（或启动台里双指往上推）打开最近拷贝；回车拷贝那一条，再自己 ⌘V 粘贴",

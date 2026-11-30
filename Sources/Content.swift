@@ -139,7 +139,7 @@ extension SpotKind {
         default: return NSWorkspace.shared.icon(for: .application)
         }
         if let i = Self.iconCache[id] { return i }
-        let i = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.resolvingSymlinksInPath().path) } ?? NSWorkspace.shared.icon(for: .application)
+        let i = IconStore.small(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { NSWorkspace.shared.icon(forFile: $0.resolvingSymlinksInPath().path) } ?? NSWorkspace.shared.icon(for: .application))
         Self.iconCache[id] = i
         return i
     }

@@ -398,9 +398,16 @@ enum DockControl {
     private(set) static var revealed = false
     private static var area = CGRect.zero   // 浮出来的那块屏幕（左上角为原点）
 
+    /// 程序坞进程：找一次记住（每次都去问系统要等它回话），程序坞重启了再找
+    private static var cachedDock: NSRunningApplication?
     private static var dock: NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        if let d = cachedDock, !d.isTerminated { return d }
+        cachedDock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        return cachedDock
     }
+    static var dockPid: pid_t? { dock?.processIdentifier }
+    /// 读程序坞位置（辅助功能）、开关拦截、给它发「鼠标」都要等系统回话：放在这条后台队列上按顺序做，不卡启动台的动画
+    static let queue = DispatchQueue(label: "qdt.dock", qos: .userInteractive)
     /// 程序坞在运行、而且不是刚重启
     private static var dockReady: Bool {
         guard let d = dock else { return false }
@@ -445,34 +452,41 @@ enum DockControl {
                 guard revealed, g == watchGen else { return }
                 guard let pid = dock?.processIdentifier, dockReady else { tick(); return }
                 if tap == nil || tapPid != pid { holdOpen(pid) }
-                let now = Date()
-                guard let l = DockTile.listFrame() else {   // 一时读不到位置：轻轻碰一下，不清状态（万一它其实已经出来了）
-                    if now.timeIntervalSince(lastTouch) >= 0.3 {
-                        lastTouch = now
-                        touchEdge(pid, at: edgePoint(away: true))
-                    }
-                    tick()
-                    return
+                queue.async {
+                    let l = DockTile.listFrame(pid: pid)
+                    DispatchQueue.main.async { if revealed, g == watchGen { check(pid, l) } }
                 }
-                guard offEdge(l) else { remember(list: l); goneSince = nil; logged = false; tick(); return }
-                let since = goneSince ?? now
-                goneSince = since
-                if now.timeIntervalSince(lastTry) > showDelay + 0.6 {
-                    lastTry = now
+            }
+        }
+        func check(_ pid: pid_t, _ l: CGRect?) {
+            let now = Date()
+            remember(list: l)
+            guard let l else {   // 一时读不到位置：轻轻碰一下，不清状态（万一它其实已经出来了）
+                if now.timeIntervalSince(lastTouch) >= 0.3 {
                     lastTouch = now
-                    resets += 1
-                    resetAndTouch(pid, at: edgePoint(away: resets % 2 == 1))
-                } else if now.timeIntervalSince(lastTouch) >= 0.3 {
-                    lastTouch = now
-                    touches += 1
-                    touchEdge(pid, at: edgePoint(away: touches % 2 == 1))
-                }
-                if !logged, now.timeIntervalSince(since) > 3 {
-                    logged = true
-                    Store.log("程序坞守了 3 秒多还没浮出来（清过 \(resets) 次）：边=\(orientation) 屏幕=\(area.integral) 图标排=\(l.integral)")
+                    touchEdge(pid, at: edgePoint(away: true))
                 }
                 tick()
+                return
             }
+            guard offEdge(l) else { goneSince = nil; logged = false; tick(); return }
+            let since = goneSince ?? now
+            goneSince = since
+            if now.timeIntervalSince(lastTry) > showDelay + 0.6 {
+                lastTry = now
+                lastTouch = now
+                resets += 1
+                resetAndTouch(pid, at: edgePoint(away: resets % 2 == 1))
+            } else if now.timeIntervalSince(lastTouch) >= 0.3 {
+                lastTouch = now
+                touches += 1
+                touchEdge(pid, at: edgePoint(away: touches % 2 == 1))
+            }
+            if !logged, now.timeIntervalSince(since) > 3 {
+                logged = true
+                Store.log("程序坞守了 3 秒多还没浮出来（清过 \(resets) 次）：边=\(orientation) 屏幕=\(area.integral) 图标排=\(l.integral)")
+            }
+            tick()
         }
         tick()
     }
@@ -522,7 +536,9 @@ enum DockControl {
                 let t = Date().timeIntervalSince(since)
                 guard t < 1.5 else { return }
                 if !cursorOnDock() {
-                    if let l = DockTile.listFrame(), offEdge(l) {
+                    let l = DockTile.listFrame()
+                    remember(list: l)
+                    if let l, offEdge(l) {
                         nudge(pid)
                     } else if touched < 3, t >= [0, 0.2, 0.5][touched] {
                         touched += 1
@@ -571,14 +587,17 @@ enum DockControl {
         releaseHold()
         guard let pid = dock?.processIdentifier else { return }
         let cursor = CGEvent(source: nil)?.location ?? .zero
-        let f = DockTile.listFrame()
-        remember(list: f)
-        if let f, f.insetBy(dx: -12, dy: -12).contains(cursor) { return }
-        postExit(at: cursor, to: pid)
+        queue.async {
+            let f = DockTile.listFrame(pid: pid)
+            DispatchQueue.main.async { remember(list: f) }
+            if let f, f.insetBy(dx: -12, dy: -12).contains(cursor) { return }
+            post(exitAt: cursor, to: pid)
+        }
     }
 
     /// 程序坞重启过：拦截作废、重新挂（启动台还开着的话，守着的会等新的程序坞好了再让它浮出来）
     static func dockRestarted() {
+        cachedDock = nil
         releaseHold()
         if let t = tap { CFMachPortInvalidate(t) }
         if let src = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
@@ -606,11 +625,14 @@ enum DockControl {
     }
 
     private static func move(_ p: CGPoint, _ pid: pid_t) {
-        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.postToPid(pid)
+        queue.async { CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.postToPid(pid) }
     }
 
     /// 「鼠标离开了」：和系统发给程序坞的一样（类型 9，系统还在第 55 格再记一次类型）
     private static func postExit(at p: CGPoint, to pid: pid_t) {
+        queue.async { post(exitAt: p, to: pid) }
+    }
+    private static func post(exitAt p: CGPoint, to pid: pid_t) {
         guard let e = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left),
               let exited = CGEventType(rawValue: 9), let f = CGEventField(rawValue: 55) else { return }
         e.type = exited
@@ -627,7 +649,6 @@ enum DockControl {
     /// 要碰的那条边上的一点。away = true 时挑图标那一排外面的空档；不管怎样都离屏幕四个角 30 点以上（别碰到触发角）
     private static func edgePoint(away: Bool) -> CGPoint {
         let r = area, gap: CGFloat = 10, corner: CGFloat = 30
-        if away { remember(list: DockTile.listFrame()) }
         let list = away ? lastList : nil
         switch orientation {
         case "left", "right":
@@ -688,12 +709,12 @@ enum DockControl {
             tapPid = pid
         }
         holding = true
-        if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+        if let tap { queue.async { CGEvent.tapEnable(tap: tap, enable: true) } }
     }
 
     private static func releaseHold() {
         holding = false
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let tap { queue.async { CGEvent.tapEnable(tap: tap, enable: false) } }
     }
 
     /// 触发角那里的进出照常放行
@@ -768,13 +789,13 @@ enum DockTile {
 
     /// 松手的位置（屏幕坐标，左上角为原点）落在第几个固定图标前面：读程序坞的辅助功能信息，拿每个图标的位置
     /// 程序坞图标那一排在屏幕上的位置（左上角为原点）
-    static func listFrame() -> CGRect? {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
+    static func listFrame(pid: pid_t? = nil) -> CGRect? {
+        guard let pid = pid ?? DockControl.dockPid else { return nil }
         func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? {
             var v: CFTypeRef?
             return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil
         }
-        let app = AXUIElementCreateApplication(dock.processIdentifier)
+        let app = AXUIElementCreateApplication(pid)
         guard let lists = attr(app, kAXChildrenAttribute) as? [AXUIElement],
               let list = lists.first(where: { (attr($0, kAXRoleAttribute) as? String) == kAXListRole }),
               let pv = attr(list, kAXPositionAttribute), let sv = attr(list, kAXSizeAttribute) else { return nil }

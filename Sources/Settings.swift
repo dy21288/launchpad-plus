@@ -129,6 +129,7 @@ struct HotKeyRecorder: View {
                       recording: recording) { recording ? stop() : start() }
         }
         .onDisappear { if recording { stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: .settingsPaneLeft)) { _ in if recording { stop() } }
     }
 
     private func start() {
@@ -192,6 +193,7 @@ struct KeyMapEditor: View {
             Spacer()
         }
         .onDisappear { stop() }
+        .onReceive(NotificationCenter.default.publisher(for: .settingsPaneLeft)) { _ in stop() }
     }
 
     private var pressKey: String { L("按下新的键…", "Press a key…", "Pulsa una tecla…", "اضغط مفتاحًا…") }
@@ -261,7 +263,81 @@ enum LoginItem {
         } catch {
             Store.log("登录时打开设置失败：\(error.localizedDescription)")
         }
-        if on && SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        if on && SMAppService.mainApp.status == .requiresApproval { DispatchQueue.main.async { SMAppService.openSystemSettingsLoginItems() } }
+    }
+}
+
+/// 设置窗口、权限引导里要问系统的状态（权限、登录时打开、上次检查更新）：问系统要时间，
+/// 所以只在窗口看得见时每秒在后台问一次，变了才刷新界面；窗口关了、缩进程序坞、被完全挡住就不问
+final class SettingsStatus: ObservableObject {
+    static let shared = SettingsStatus()
+    @Published private(set) var perms: [String: Bool]   // 权限名 → 允许了没有；这台电脑不需要的不在里面
+    @Published private(set) var loginOn: Bool
+    @Published private(set) var lastCheck: Date?
+    private var watchers = Set<String>()
+    private var timer: Timer?
+    private var busy = false
+    private var loginPending = 0   // 正在改登录项：改完之前不拿系统的旧状态盖回去
+    private let queue = DispatchQueue(label: "qdt.status", qos: .utility)
+
+    private init() {
+        perms = Self.check(Permissions.items)
+        loginOn = LoginItem.isOn
+        lastCheck = Updater.lastCheck
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            if self?.watchers.isEmpty == false { self?.refresh() }
+        }
+    }
+
+    private static func check(_ items: [Permissions.Item]) -> [String: Bool] {
+        var out: [String: Bool] = [:]
+        for i in items { if let ok = i.ok() { out[i.name] = ok } }
+        return out
+    }
+
+    /// 谁在看（设置窗口、权限引导）：有人看就每秒问一次，没人看就停
+    func watch(_ who: String, _ on: Bool) {
+        if on { watchers.insert(who) } else { watchers.remove(who) }
+        guard !watchers.isEmpty else { timer?.invalidate(); timer = nil; return }
+        refresh()
+        guard timer == nil else { return }
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        t.tolerance = 0.3
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    /// 剪贴板那一项在主线程问，其余的在后台问
+    func refresh() {
+        guard !busy else { return }
+        busy = true
+        let onMain = Self.check(Permissions.items.filter { $0.onMain })
+        queue.async {
+            let rest = Self.check(Permissions.items.filter { !$0.onMain })
+            let login = LoginItem.isOn
+            let last = Updater.lastCheck
+            DispatchQueue.main.async {
+                self.busy = false
+                let p = onMain.merging(rest) { a, _ in a }
+                if p != self.perms { self.perms = p }
+                if self.loginPending == 0 && login != self.loginOn { self.loginOn = login }
+                if last != self.lastCheck { self.lastCheck = last }
+            }
+        }
+    }
+
+    /// 开关马上动，系统那边在后台改（要等系统回话，放主线程上开关会顿一下）
+    func setLogin(_ on: Bool, then: @escaping () -> Void = {}) {
+        loginOn = on
+        loginPending += 1
+        queue.async {
+            LoginItem.set(on)
+            DispatchQueue.main.async {
+                self.loginPending -= 1
+                then()
+                self.refresh()
+            }
+        }
     }
 }
 
@@ -410,26 +486,9 @@ struct PaneIcon: View {
 
 /// 设置窗口：和 macOS 27 的系统设置一样，左边分类，右边内容（多了就上下滚动）
 struct SettingsView: View {
-    @ObservedObject var settings: AppSettings
+    let settings: AppSettings
     let controller: Controller
     @ObservedObject private var nav = SettingsNav.shared
-    @State private var note = ""
-    @State private var tick = 0   // 每秒刷新一次权限状态：在系统设置里打开后，这里马上变成「已允许」
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
-    private var arrangeActions: [(title: String, run: () -> String)] {
-        var list: [(title: String, run: () -> String)] = []
-        list.append((L("备份排列和设置…", "Back Up Layout & Settings…", "Copia de disposición y ajustes…", "نسخ الترتيب والإعدادات…"), { controller.backupLayout() }))
-        list.append((L("从备份恢复…", "Restore from Backup…", "Restaurar desde copia…", "الاستعادة من نسخة احتياطية…"), { controller.restoreFromBackup() }))
-        list.append((L("默认布局…", "Default Layout…", "Disposición predeterminada…", "الترتيب الافتراضي…"), { controller.resetLayout() }))
-        list.append((L("自适应布局…", "Arrange by Use…", "Ordenar por uso…", "الترتيب حسب الاستخدام…"), { controller.usageLayout() }))
-        _ = tick   // 每秒刷新：重新排列后马上出现「恢复」
-        return list
-    }
-
-    private func arrangeButton(_ a: (title: String, run: () -> String)) -> some View {
-        Button { note = a.run() } label: { Text(a.title).frame(maxWidth: .infinity) }
-    }
 
     var body: some View {
         NavigationSplitView {
@@ -441,15 +500,118 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
         } detail: {
             let p = nav.pane ?? .general
-            Form { content(p) }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
+            PaneHost(pane: p) { pane in AnyView(SettingsPaneView(pane: pane, settings: settings, controller: controller)) }
+                .ignoresSafeArea()
                 .navigationTitle(p.title)
         }
         // 窗口背景：系统液态玻璃（磨砂的那种，和系统菜单、聚焦搜索一样），跟着「外观 → 液态玻璃」滑块走
         .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
         .frame(minWidth: 680, minHeight: 420)
-        .onReceive(timer) { _ in tick += 1 }
+    }
+}
+
+extension Notification.Name {
+    /// 设置换了一页、或者窗口关了：正在录的快捷键 / 改键停下来
+    static let settingsPaneLeft = Notification.Name("qdt.settingsPaneLeft")
+}
+
+/// 设置右边的内容：每一页第一次打开时搭好就留着（和系统设置一样），切回来直接显示，不用从头重新搭；
+/// 窗口打开后趁空闲把其他几页也先搭好，第一次点过去也不用等
+struct PaneHost: NSViewRepresentable {
+    let pane: SettingsPane
+    let make: (SettingsPane) -> AnyView
+    func makeNSView(context: Context) -> PaneContainer { PaneContainer(make: make) }
+    func updateNSView(_ v: PaneContainer, context: Context) { v.show(pane) }
+}
+
+final class PaneContainer: NSView {
+    private let make: (SettingsPane) -> AnyView
+    private var hosts: [SettingsPane: NSHostingView<AnyView>] = [:]
+    private var current: SettingsPane?
+    private var warming = false
+
+    init(make: @escaping (SettingsPane) -> AnyView) {
+        self.make = make
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func host(_ p: SettingsPane) -> NSHostingView<AnyView> {
+        if let h = hosts[p] { return h }
+        let h = NSHostingView(rootView: make(p))
+        h.sizingOptions = []
+        h.autoresizingMask = [.width, .height]
+        hosts[p] = h
+        return h
+    }
+
+    /// 换页：搭好的页从窗口里拿下来留着（不在窗口里的页不接按键，比如「搜索」页的 ⌘A、删除键），要用时放回去
+    func show(_ p: SettingsPane) {
+        guard p != current else { return }
+        if let c = current {
+            hosts[c]?.removeFromSuperview()
+            NotificationCenter.default.post(name: .settingsPaneLeft, object: nil)
+        }
+        let h = host(p)
+        h.frame = bounds
+        addSubview(h)
+        current = p
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { warm() }
+    }
+
+    /// 一页一页先搭好：只在人停手的时候搭（0.6 秒没点、没滚、没打字），每页之间歇一下，不和人抢
+    private func warm() {
+        guard !warming else { return }
+        warming = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.warming = false
+            guard let w = self.window, w.isVisible,
+                  let p = SettingsPane.allCases.first(where: { self.hosts[$0] == nil }) else { return }
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+            if idle > 0.6 && NSEvent.pressedMouseButtons == 0 {
+                let h = self.host(p)
+                h.frame = self.bounds
+                h.alphaValue = 0
+                self.addSubview(h, positioned: .below, relativeTo: nil)
+                h.layoutSubtreeIfNeeded()
+                h.removeFromSuperview()
+                h.alphaValue = 1
+            }
+            self.warm()
+        }
+    }
+}
+
+/// 设置右边的一页
+struct SettingsPaneView: View {
+    let pane: SettingsPane
+    @ObservedObject var settings: AppSettings
+    let controller: Controller
+    @ObservedObject private var status = SettingsStatus.shared   // 权限、登录项：在系统设置里打开后，这里自己变成「已允许」
+    @State private var note = ""
+
+    var body: some View {
+        Form { content(pane) }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+    }
+
+    private var arrangeActions: [(title: String, run: () -> String)] {
+        var list: [(title: String, run: () -> String)] = []
+        list.append((L("备份排列和设置…", "Back Up Layout & Settings…", "Copia de disposición y ajustes…", "نسخ الترتيب والإعدادات…"), { controller.backupLayout() }))
+        list.append((L("从备份恢复…", "Restore from Backup…", "Restaurar desde copia…", "الاستعادة من نسخة احتياطية…"), { controller.restoreFromBackup() }))
+        list.append((L("默认布局…", "Default Layout…", "Disposición predeterminada…", "الترتيب الافتراضي…"), { controller.resetLayout() }))
+        list.append((L("自适应布局…", "Arrange by Use…", "Ordenar por uso…", "الترتيب حسب الاستخدام…"), { controller.usageLayout() }))
+        return list
+    }
+
+    private func arrangeButton(_ a: (title: String, run: () -> String)) -> some View {
+        Button { note = a.run() } label: { Text(a.title).frame(maxWidth: .infinity) }
     }
 
     @ViewBuilder
@@ -503,8 +665,8 @@ struct SettingsView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
-                Toggle(L("登录 Mac 时自动打开", "Open at login", "Abrir al iniciar sesión", "الفتح عند تسجيل الدخول"), isOn: Binding(get: { _ = tick; return LoginItem.isOn },
-                                                                         set: { LoginItem.set($0); tick += 1; controller.state.autoBackup() }))
+                Toggle(L("登录 Mac 时自动打开", "Open at login", "Abrir al iniciar sesión", "الفتح عند تسجيل الدخول"), isOn: Binding(get: { status.loginOn },
+                                                                         set: { status.setLogin($0) { controller.scheduleBackup() } }))
                 LabeledContent(L("菜单栏图标", "Menu bar icon", "Icono de la barra de menús", "أيقونة شريط القوائم")) {
                     Button(L("在系统设置中管理…", "Manage in System Settings…", "Gestionar en Ajustes del Sistema…", "الإدارة في إعدادات النظام…")) {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
@@ -548,7 +710,7 @@ struct SettingsView: View {
                             Text(p.why).font(.footnote).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if let ok = p.ok() {
+                        if let ok = status.perms[p.name] {
                             if ok {
                                 Label(L("已允许", "Allowed", "Permitido", "مسموح"), systemImage: "checkmark.circle.fill").foregroundStyle(.green).labelStyle(.titleAndIcon)
                             } else {
@@ -558,7 +720,6 @@ struct SettingsView: View {
                             Text(L("不需要", "Not needed", "No necesario", "غير مطلوب")).foregroundStyle(.secondary)
                         }
                     }
-                    .id("\(p.name)\(tick)")
                 }
             } footer: {
                 Text(L("点「去允许」后，在打开的系统设置里把「启动台+」的开关打开；这里会自动变成「已允许」。", "After clicking “Allow”, turn on Launchpad+ in the System Settings page that opens. This will change to “Allowed” automatically.", "Tras hacer clic en “Permitir”, activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esto cambiará a “Permitido” automáticamente.", "بعد النقر على «السماح»، فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. سيتغير هذا إلى «مسموح» تلقائيًا."))
@@ -584,6 +745,7 @@ enum Permissions {
         let fix: () -> Void
         var important = false   // 缺了它主要功能就不完整：开机后会弹权限引导
         var inGuide = true      // 开机的权限引导里列不列（搜索 App 内容用的那几个不列，要用时在设置里开）
+        var onMain = false      // 只能在主线程问（剪贴板）
     }
 
     /// 还有没开的重要权限
@@ -592,7 +754,7 @@ enum Permissions {
     private static func open(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
     private static let privacy = "x-apple.systempreferences:com.apple.preference.security"
 
-    static var items: [Item] {
+    static let items: [Item] = {
         var list: [Item] = []
         list.append(Item(name: L("辅助功能", "Accessibility", "Accesibilidad", "إمكانية الوصول"), why: L("⌘Tab、⌘空格 响应更快，远程控制、虚拟机在前台时也能用", "Faster ⌘Tab and ⌘Space, even with remote-control or VM apps in front", "⌘Tab y ⌘Espacio más rápidos, incluso con apps de control remoto o máquinas virtuales delante", "\u{2066}⌘Tab\u{2069} و⌘مسافة أسرع، حتى مع تطبيقات التحكم عن بُعد أو الأجهزة الافتراضية في المقدمة"),
                          ok: { AXIsProcessTrusted() },
@@ -611,13 +773,13 @@ enum Permissions {
                          inGuide: false))
         list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
-                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }))
+                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {
             list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() }, inGuide: false))
         }
         return list
-    }
+    }()
 
     /// 没有苹果正式签名：装了新版后，系统里旧的「允许」对新程序不算数（开关看着开着，其实没用，要手动删掉重加）。
     /// 记住哪些权限以前允许过；现在不算数了，就把系统里那条旧记录清掉，用户只要重新打开一次开关
@@ -669,16 +831,30 @@ enum Support {
         ("Arbitrum One", "0xceba66fbf73875ac80a166026228b574ca4e969d"),
     ]
 
-    /// 捐赠地址的二维码（钱包、交易所 App 扫一下就能填好地址）
+    /// 捐赠地址的二维码（钱包、交易所 App 扫一下就能填好地址）：画成普通图片记住；
+    /// 打开设置窗口时就在后台先画好（第一次画要准备图像引擎，放在主线程上会卡一下）
+    private static var qrCache: [String: NSImage] = [:]
     static func qrImage(_ text: String) -> NSImage? {
+        if let img = qrCache[text] { return img }
+        guard let img = drawQR(text) else { return nil }
+        qrCache[text] = img
+        return img
+    }
+    private static func drawQR(_ text: String) -> NSImage? {
         guard let f = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         f.setValue(Data(text.utf8), forKey: "inputMessage")
         f.setValue("M", forKey: "inputCorrectionLevel")
-        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else { return nil }
-        let rep = NSCIImageRep(ciImage: out)
-        let img = NSImage(size: rep.size)
-        img.addRepresentation(rep)
-        return img
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+              let cg = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(out, from: out.extent) else { return nil }
+        return NSImage(cgImage: cg, size: out.extent.size)
+    }
+    static func prepareQR() {
+        let need = wallets.map(\.address).filter { qrCache[$0] == nil }
+        guard !need.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let drawn = need.compactMap { a in drawQR(a).map { (a, $0) } }
+            DispatchQueue.main.async { for (a, img) in drawn where qrCache[a] == nil { qrCache[a] = img } }
+        }
     }
 }
 
@@ -736,6 +912,7 @@ enum Updater {
                 return
             }
             UserDefaults.standard.set(Date(), forKey: lastKey)
+            SettingsStatus.shared.refresh()
             if newer(v, than: Controller.version) { offer(v) }
             else { tell(L("已经是最新版本", "You’re up to date", "Ya tienes la última versión", "لديك أحدث إصدار"), L("启动台+ \(Controller.version) 是现在最新的版本。", "Launchpad+ \(Controller.version) is the latest version.", "Launchpad+ \(Controller.version) es la última versión.", "\u{2066}Launchpad+\u{2069} \(Controller.version) هو أحدث إصدار.")) }
         }
@@ -764,8 +941,13 @@ enum Updater {
 /// 设置里「关于」那一栏：版本、功能说明、反馈、捐赠
 /// 设置里「更新」那一栏：现在的版本、上次检查时间、手动检查
 struct UpdateSections: View {
-    @State private var tick = 0
-    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+    @ObservedObject private var status = SettingsStatus.shared
+    private static let dateFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
 
     var body: some View {
         Section {
@@ -773,7 +955,7 @@ struct UpdateSections: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(L("启动台+ \(Controller.version)", "Launchpad+ \(Controller.version)")).font(.headline)
-                    Text(lastText).font(.callout).foregroundStyle(.secondary).id(tick)
+                    Text(lastText).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
                 Button(L("检查更新…", "Check for Updates…", "Buscar actualizaciones…", "التحقق من التحديثات…")) { Updater.manualCheck() }
@@ -784,15 +966,11 @@ struct UpdateSections: View {
                    "Launchpad+ checks once a day and lets you know when a new version is out; “Download” opens the GitHub download page. It only asks GitHub for the latest version number and sends no personal information.", "Launchpad+ comprueba una vez al día y te avisa cuando hay una versión nueva; “Descargar” abre la página de descarga de GitHub. Solo pregunta a GitHub el número de la última versión y no envía ningún dato personal.", "يتحقق \u{2066}Launchpad+\u{2069} مرة يوميًا وينبهك عند صدور إصدار جديد، وزر «تنزيل» يفتح صفحة التنزيل على GitHub. يسأل GitHub عن رقم أحدث إصدار فقط ولا يرسل أي معلومات شخصية."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .onReceive(timer) { _ in tick += 1 }
     }
 
     private var lastText: String {
-        guard let d = Updater.lastCheck else { return L("还没检查过", "Not checked yet", "Aún no se ha comprobado", "لم يتم التحقق بعد") }
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return L("上次检查：", "Last checked: ", "Última comprobación: ", "آخر تحقق: ") + f.string(from: d)
+        guard let d = status.lastCheck else { return L("还没检查过", "Not checked yet", "Aún no se ha comprobado", "لم يتم التحقق بعد") }
+        return L("上次检查：", "Last checked: ", "Última comprobación: ", "آخر تحقق: ") + Self.dateFormat.string(from: d)
     }
 }
 
@@ -884,13 +1062,14 @@ struct AboutSections: View {
 
 struct PermissionGuideView: View {
     let done: (_ later: Bool) -> Void
-    @State private var tick = 0
+    @ObservedObject private var status = SettingsStatus.shared
     @State private var closing = false
-    private let timer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
+
+    private var allOK: Bool { !Permissions.items.contains { $0.important && status.perms[$0.name] == false } }
 
     var body: some View {
-        let items = Permissions.items.filter { $0.ok() != nil && $0.inGuide }
-        let allOK = !Permissions.missingImportant
+        let items = Permissions.items.filter { status.perms[$0.name] != nil && $0.inGuide }
+        let allOK = self.allOK
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
@@ -911,14 +1090,13 @@ struct PermissionGuideView: View {
                             Text(p.why).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
-                        if p.ok() == true {
+                        if status.perms[p.name] == true {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
                         } else {
                             Button(L("去允许", "Allow", "Permitir", "السماح")) { p.fix() }
                         }
                     }
                     .padding(.vertical, 9)
-                    .id("\(i)-\(tick)")
                     if i < items.count - 1 { Divider() }
                 }
             }
@@ -932,10 +1110,11 @@ struct PermissionGuideView: View {
         }
         .padding(20)
         .frame(width: 440)
-        .onReceive(timer) { _ in
-            tick += 1
+        .onAppear { SettingsStatus.shared.watch("guide", true) }
+        .onDisappear { SettingsStatus.shared.watch("guide", false) }
+        .onChange(of: status.perms) {
             // 重要的都开好了：停一下让人看到打勾，再自己关掉
-            if !Permissions.missingImportant && !closing {
+            if allOK && !closing {
                 closing = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { done(false) }
             }

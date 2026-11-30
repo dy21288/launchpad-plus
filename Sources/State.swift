@@ -395,6 +395,7 @@ enum Badges {
 
     /// 和系统「通知」设置一致：关了「标记 App 图标」或整个通知都关了的 App，不显示角标
     private static var blocked: Set<String> = []
+    private static let lock = NSLock()   // 启动台在后台刷新角标，⌘Tab 在主线程读
     static func reloadNotificationPrefs() {
         CFPreferencesAppSynchronize("com.apple.ncprefs" as CFString)
         let apps = CFPreferencesCopyAppValue("apps" as CFString, "com.apple.ncprefs" as CFString) as? [[String: Any]] ?? []
@@ -404,11 +405,12 @@ enum Badges {
             let badgeOn = f & (1 << 1) != 0, allowed = f & (1 << 25) != 0
             if !badgeOn || !allowed { out.insert(b) }
         }
-        blocked = out
+        lock.lock(); blocked = out; lock.unlock()
     }
 
     static func label(for app: NSRunningApplication) -> String? {
-        if let b = app.bundleIdentifier, blocked.contains(b) { return nil }
+        lock.lock(); let off = app.bundleIdentifier.map { blocked.contains($0) } ?? false; lock.unlock()
+        if off { return nil }
         return label(pid: app.processIdentifier)
     }
 
@@ -457,6 +459,24 @@ final class IconStore: ObservableObject {
         src.draw(in: NSRect(x: 0, y: 0, width: 128, height: 128), from: .zero, operation: .copy, fraction: 1)
         NSGraphicsContext.restoreGraphicsState()
         let img = NSImage(size: NSSize(width: 128, height: 128))
+        img.addRepresentation(rep)
+        return img
+    }
+
+    /// 搜索列表里的小图标（文件、系统设置、App 内容）：先在后台画成图片。系统给的图标要到第一次画出来时才去问系统要，
+    /// 放在主线程上画，每个都要等系统回话，打字时一卡一卡的
+    static func small(_ src: NSImage, side: CGFloat = 32) -> NSImage {
+        let px = Int(side * 2)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return src }
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        src.draw(in: NSRect(x: 0, y: 0, width: side, height: side), from: .zero, operation: .copy, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        let img = NSImage(size: NSSize(width: side, height: side))
         img.addRepresentation(rep)
         return img
     }
@@ -838,17 +858,29 @@ final class LauncherState: ObservableObject {
         if let login = s["openAtLogin"] as? Bool, login != LoginItem.isOn { LoginItem.set(login) }
     }
 
+    /// 角标：问每个开着的 App 要等系统回话，在后台问，问完回主线程换上（打开启动台、开着时每 2 秒一次）
+    private static let badgeQueue = DispatchQueue(label: "qdt.badges", qos: .userInitiated)
+    private var badgeBusy = false
     func refreshBadges() {
+        guard !badgeBusy else { return }
+        badgeBusy = true
         var byBundle: [String: [String]] = [:]
         for a in apps.values { if let b = a.bundleID { byBundle[b, default: []].append(a.id) } }
-        var out: [String: String] = [:]
-        Badges.reloadNotificationPrefs()
-        for ra in NSWorkspace.shared.runningApplications where ra.activationPolicy == .regular {
-            guard let label = Badges.label(for: ra) else { continue }
-            if let p = ra.bundleURL?.path, apps[p] != nil { out[p] = label }
-            else if let b = ra.bundleIdentifier { for id in byBundle[b] ?? [] { out[id] = label } }
+        let ids = Set(apps.keys)
+        Self.badgeQueue.async { [weak self] in
+            var out: [String: String] = [:]
+            Badges.reloadNotificationPrefs()
+            for ra in NSWorkspace.shared.runningApplications where ra.activationPolicy == .regular {
+                guard let label = Badges.label(for: ra) else { continue }
+                if let p = ra.bundleURL?.path, ids.contains(p) { out[p] = label }
+                else if let b = ra.bundleIdentifier { for id in byBundle[b] ?? [] { out[id] = label } }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.badgeBusy = false
+                if out != self.badges { self.badges = out }
+            }
         }
-        if out != badges { badges = out }
     }
 
     /// 图标右上角的红色数字；文件夹显示里面的合计
@@ -2011,11 +2043,26 @@ final class LauncherState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: w)
     }
 
+    /// 文件搜索在自己的后台队列上跑：系统把结果送到这里，整理、画图标都在这里做，做完才交回主线程
+    private static let mdOps: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 1
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+    private var mdGen = 0
+
     func stopFileSearch() {
         mdWork?.cancel()
-        mdQuery?.stop()
+        mdGen += 1
+        if let m = mdQuery {
+            let obs = mdObservers
+            Self.mdOps.addOperation {
+                m.stop()
+                for o in obs { NotificationCenter.default.removeObserver(o) }
+            }
+        }
         mdQuery = nil
-        for o in mdObservers { NotificationCenter.default.removeObserver(o) }
         mdObservers = []
     }
 
@@ -2033,25 +2080,37 @@ final class LauncherState: ObservableObject {
         m.searchScopes = [NSMetadataQueryUserHomeScope]
         m.sortDescriptors = [NSSortDescriptor(key: "kMDItemLastUsedDate", ascending: false)]
         m.notificationBatchingInterval = 0.1
+        m.operationQueue = Self.mdOps
+        mdGen += 1
+        let gen = mdGen
+        let on = Set(SpotKind.fileKinds.filter { $0.isOn })
+        let hiddenExts = Set(AppSettings.shared.data.searchHiddenExts)
         let collect: (Notification) -> Void = { [weak self, weak m] _ in
-            guard let self, let m, self.mdQuery === m else { return }
-            self.collect(m)
+            guard let m else { return }
+            let out = Self.collect(m, text: q, on: on, hiddenExts: hiddenExts)
+            DispatchQueue.main.async {
+                guard let self, self.mdGen == gen else { return }
+                if out != self.fileHits { self.fileHits = out }
+            }
         }
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryGatheringProgress, .NSMetadataQueryDidUpdate] {
-            mdObservers.append(NotificationCenter.default.addObserver(forName: name, object: m, queue: .main, using: collect))
+            mdObservers.append(NotificationCenter.default.addObserver(forName: name, object: m, queue: Self.mdOps, using: collect))
         }
         mdQuery = m
         mdText = q
-        m.start()
+        Self.mdOps.addOperation { m.start() }
     }
 
-    private func collect(_ m: NSMetadataQuery) {
+    /// 文件图标画好的记住（只在文件搜索的后台队列上用）
+    private static var fileIcons: [String: NSImage] = [:]
+
+    /// 在后台队列上：整理系统找到的文件，画好图标
+    private static func collect(_ m: NSMetadataQuery, text mdText: String, on: Set<SpotKind>, hiddenExts: Set<String>) -> [FileHit] {
         m.disableUpdates()
         defer { m.enableUpdates() }
         var hits: [(score: Int, order: Int, hit: FileHit)] = []
         let cloud = "~/Library/Mobile Documents/com~apple~CloudDocs"
-        let on = Set(SpotKind.fileKinds.filter { $0.isOn })
-        let hiddenExts = Set(AppSettings.shared.data.searchHiddenExts)
+        if fileIcons.count > 600 { fileIcons.removeAll() }
         for i in 0..<min(m.resultCount, 400) {
             guard hits.count < 60, let item = m.result(at: i) as? NSMetadataItem,
                   let path = item.value(forAttribute: NSMetadataItemPathKey) as? String else { continue }
@@ -2062,14 +2121,15 @@ final class LauncherState: ObservableObject {
             let name = (item.value(forAttribute: NSMetadataItemDisplayNameKey) as? String) ?? (path as NSString).lastPathComponent
             var folder = ((path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath
             if folder.hasPrefix(cloud) { folder = L("iCloud 云盘", "iCloud Drive") + folder.dropFirst(cloud.count) }
-            let hit = FileHit(id: path, name: name, folder: folder, icon: NSWorkspace.shared.icon(forFile: path))
+            let icon = fileIcons[path] ?? IconStore.small(NSWorkspace.shared.icon(forFile: path))
+            fileIcons[path] = icon
+            let hit = FileHit(id: path, name: name, folder: folder, icon: icon)
             // 文件名开头就对上的排最前，其次是某个词的开头对上、夹在中间的，最后是只有内容里有的；同一档按最近用过的先后
             let score = name.localizedCaseInsensitiveContains(mdText) ? FileFilter.nameScore(name, mdText) : 3
             hits.append((score, i, hit))
         }
         hits.sort { $0.score != $1.score ? $0.score < $1.score : $0.order < $1.order }
-        let out = Array(hits.prefix(30).map { $0.hit })
-        if out != fileHits { fileHits = out }
+        return Array(hits.prefix(30).map { $0.hit })
     }
 
     /// 打开时看一眼启动台背后，重算图标名字的样子（在后台算，几十毫秒，图标淡入前就好了）。

@@ -66,21 +66,14 @@ struct LauncherBackground: View {
     }
 }
 
-/// 跟着显示进度缩放（只有这一层随手势每帧更新）。淡入淡出由窗口和图标层（AppKit）做，不用 SwiftUI 的透明度：
-/// SwiftUI 那样做第一次打开时图标那一层偶尔会停在看不见的状态
+/// 打开 / 关闭时的缩放和淡入淡出都由图标层（AppKit 的图层动画）做，这里不跟着进度重算：
+/// 以前用 SwiftUI 的缩放，动画每一帧都要把整屏图标重排一遍，开关启动台会掉帧
 struct AppearLayer<Content: View>: View {
-    @ObservedObject var a: Appear
     let content: Content
-    var anchor: UnitPoint = .center
     init(a: Appear, anchor: UnitPoint = .center, @ViewBuilder content: () -> Content) {
-        self.a = a
-        self.anchor = anchor
         self.content = content()
     }
-    var body: some View {
-        content
-            .scaleEffect(1 + (a.exitScale - 1) * (1 - a.progress), anchor: anchor)
-    }
+    var body: some View { content }
 }
 
 struct MainLayer: View {

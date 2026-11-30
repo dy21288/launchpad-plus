@@ -637,8 +637,12 @@ final class SettingsIndex {
         loading = true
         DispatchQueue.global(qos: .utility).async {
             let list = Self.scan()
+            // 图标也在后台画好：打字时列表里直接用，不用等系统
+            var drawn: [String: NSImage] = [:]
+            for p in Set(list.map(\.appexPath)) { drawn[p] = IconStore.small(NSWorkspace.shared.icon(forFile: p)) }
             DispatchQueue.main.async {
                 self.items = list
+                self.icons.merge(drawn) { a, _ in a }
                 self.loading = false
             }
         }
@@ -646,7 +650,7 @@ final class SettingsIndex {
 
     func icon(_ h: SettingHit) -> NSImage {
         if let i = icons[h.appexPath] { return i }
-        let i = NSWorkspace.shared.icon(forFile: h.appexPath)
+        let i = IconStore.small(NSWorkspace.shared.icon(forFile: h.appexPath))
         icons[h.appexPath] = i
         return i
     }
@@ -967,15 +971,19 @@ enum HiddenApps {
         AppSettings.shared.data.searchHiddenApps.removeAll { keys.contains($0) }
     }
 
-    /// 名单里一项对应的 App：名字、图标；App 已经删掉的显示原来记的内容
+    /// 名单里一项对应的 App：名字、图标；App 已经删掉的显示原来记的内容。找过的记住，设置里刷新时不再去问系统
+    private static var described: [String: (name: String, icon: NSImage)] = [:]
     static func describe(_ key: String) -> (name: String, icon: NSImage) {
+        if let d = described[key] { return d }
         let url = key.hasPrefix("/") ? URL(fileURLWithPath: key) : NSWorkspace.shared.urlForApplication(withBundleIdentifier: key)
         guard let url, FileManager.default.fileExists(atPath: url.path) else {
             return (key, NSWorkspace.shared.icon(for: .application))
         }
         var name = FileManager.default.displayName(atPath: url.resolvingSymlinksInPath().path)
         if name.hasSuffix(".app") { name = String(name.dropLast(4)) }
-        return (name, NSWorkspace.shared.icon(forFile: url.resolvingSymlinksInPath().path))
+        let d = (name: name, icon: NSWorkspace.shared.icon(forFile: url.resolvingSymlinksInPath().path))
+        described[key] = d
+        return d
     }
 
     /// 让人从「应用程序」文件夹里挑（可以一次挑几个）
@@ -1018,9 +1026,30 @@ enum HiddenExts {
         let name = (path as NSString).lastPathComponent.lowercased()
         return set.contains { name.hasSuffix("." + $0) }
     }
+    /// 设置列表里每种后缀的图标：问过一次就记住
+    private static var icons: [String: NSImage] = [:]
+    static func icon(_ ext: String) -> NSImage {
+        if let i = icons[ext] { return i }
+        let i = NSWorkspace.shared.icon(for: UTType(filenameExtension: ext) ?? .data)
+        icons[ext] = i
+        return i
+    }
 }
 
 // MARK: - 设置里「搜索」那一栏
+
+/// 设置里的小列表：最多露 6 行（每行 30 点），再多才在列表里滚；行少时不套滚动框（套一层滚动框打开这页要慢不少）
+struct MaybeScroll<Content: View>: View {
+    let rows: Int
+    @ViewBuilder let content: Content
+    var body: some View {
+        if rows > 6 {
+            ScrollView { content }.frame(height: 6 * 30)
+        } else {
+            content
+        }
+    }
+}
 
 /// 搜什么、不搜什么，和屏蔽的 App（像系统设置的「登录项」：可以多选一起删）
 struct SearchSettingsSections: View {
@@ -1028,13 +1057,13 @@ struct SearchSettingsSections: View {
     private enum PickList { case apps, exts }
     @State private var picked: Set<String> = []
     @State private var anchor: String?   // 按住 ⇧ 连选时从这行开始
-    @State private var tick = 0          // 每秒看一次权限：在系统设置里打开后，「去允许」马上消失
+    @ObservedObject private var status = SettingsStatus.shared   // 权限：在系统设置里打开后，「去允许」自己消失
     @State private var pickedExts: Set<String> = []
     @State private var extAnchor: String?
     @State private var newExt = ""
     @State private var lastList = PickList.apps   // ⌘A、删除键管最后点过的那个列表
     @FocusState private var typingExt: Bool       // 在后缀输入框里打字时，⌘A、删除键归输入框
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    @ObservedObject private var nav = SettingsNav.shared   // 换到别的页（这页藏起来了）时 ⌘A、删除键不归这里
 
     private func binding(_ k: SpotKind) -> Binding<Bool> {
         Binding(get: { !settings.data.searchOff.contains(k.rawValue) },
@@ -1056,7 +1085,7 @@ struct SearchSettingsSections: View {
     private func contentRow(_ k: SpotKind) -> some View {
         LabeledContent {
             HStack(spacing: 10) {
-                if let p = k.permission, !p.ok {
+                if let p = k.permission, status.perms[p.name] == false {
                     Button(L("去允许", "Allow", "Permitir", "السماح")) { p.request() }
                         .help(p.name)
                 }
@@ -1067,7 +1096,6 @@ struct SearchSettingsSections: View {
         }
         .help(k.note)
         .disabled(!settings.data.spotlightOn)
-        .id("\(k.rawValue)\(tick)")
     }
 
     /// 点一下只选这行；按住 ⌘ 点加选 / 取消；按住 ⇧ 点连选一段。点了这个列表，另一个列表的选中清掉
@@ -1105,7 +1133,6 @@ struct SearchSettingsSections: View {
         Section {
             LabeledContent {
                 Text(L("一直显示", "Always shown", "Siempre visible", "تظهر دائمًا")).foregroundStyle(.secondary)
-                    .onReceive(timer) { _ in tick += 1 }
             } label: {
                 Label(L("应用程序", "Applications", "Aplicaciones", "التطبيقات"), systemImage: "square.grid.3x3")
             }
@@ -1139,7 +1166,7 @@ struct SearchSettingsSections: View {
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 } else {
-                    ScrollView {
+                    MaybeScroll(rows: keys.count) {
                         VStack(spacing: 0) {
                             ForEach(keys, id: \.self) { key in
                                 let d = HiddenApps.describe(key)
@@ -1156,7 +1183,6 @@ struct SearchSettingsSections: View {
                             }
                         }
                     }
-                    .frame(height: CGFloat(min(keys.count, 6)) * 30)   // 最多露 6 行，再多在列表里滚
                 }
                 Divider().padding(.vertical, 4)
                 HStack(spacing: 2) {
@@ -1175,12 +1201,12 @@ struct SearchSettingsSections: View {
                     // ⌘A 全选（和访达一样），全选后按删除键一次删光；管最后点过的那个列表，在输入框里打字时不管
                     Button(L("全选", "Select All", "Seleccionar todo", "تحديد الكل")) { selectAll() }
                         .keyboardShortcut("a", modifiers: .command)
-                        .disabled(typingExt || (lastList == .apps ? keys.isEmpty : settings.data.searchHiddenExts.isEmpty))
+                        .disabled(nav.pane != .search || typingExt || (lastList == .apps ? keys.isEmpty : settings.data.searchHiddenExts.isEmpty))
                         .opacity(0).frame(width: 0, height: 0)
                         .accessibilityHidden(true)
                     Button(L("移除", "Remove", "Quitar", "إزالة")) { removePicked() }
                         .keyboardShortcut(.delete, modifiers: [])
-                        .disabled(typingExt || (lastList == .apps ? picked.isEmpty : pickedExts.isEmpty))
+                        .disabled(nav.pane != .search || typingExt || (lastList == .apps ? picked.isEmpty : pickedExts.isEmpty))
                         .opacity(0).frame(width: 0, height: 0)
                         .accessibilityHidden(true)
                 }
@@ -1206,11 +1232,11 @@ struct SearchSettingsSections: View {
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 } else {
-                    ScrollView {
+                    MaybeScroll(rows: exts.count) {
                         VStack(spacing: 0) {
                             ForEach(exts, id: \.self) { e in
                                 HStack(spacing: 8) {
-                                    Image(nsImage: NSWorkspace.shared.icon(for: UTType(filenameExtension: e) ?? .data)).resizable().frame(width: 20, height: 20)
+                                    Image(nsImage: HiddenExts.icon(e)).resizable().frame(width: 20, height: 20)
                                     Text("." + e)
                                     Spacer()
                                 }
@@ -1222,7 +1248,6 @@ struct SearchSettingsSections: View {
                             }
                         }
                     }
-                    .frame(height: CGFloat(min(exts.count, 6)) * 30)
                 }
                 Divider().padding(.vertical, 4)
                 HStack(spacing: 6) {

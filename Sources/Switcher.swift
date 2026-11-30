@@ -160,10 +160,17 @@ final class Switcher {
     /// 系统现在自己管着这个快捷键（启动台+ 卡住时守护进程还回去了）；钩子线程也要用
     static func systemHas(_ id: Int32) -> Bool { isSymbolic?(id) ?? false }
 
-    /// 关着的又被打开了（启动台+ 卡住时守护进程先还给了系统，或者别的程序改了）：再关回来
+    /// 关着的又被打开了（启动台+ 卡住时守护进程先还给了系统，或者别的程序改了）：再关回来。
+    /// 每秒查一次，问窗口服务器要等它回话（动画时要十几毫秒），所以在后台问；真要关回来时再回主线程
+    private static let checkQueue = DispatchQueue(label: "qdt.symbolic", qos: .utility)
     static func reassert() {
-        guard let isSymbolic else { return }
-        for id in held where isSymbolic(id) { _ = setSymbolic?(id, false) }
+        guard let isSymbolic, !held.isEmpty else { return }
+        let ids = held
+        checkQueue.async {
+            let back = ids.filter { isSymbolic($0) }
+            guard !back.isEmpty else { return }
+            DispatchQueue.main.async { for id in back where held.contains(id) { _ = setSymbolic?(id, false) } }
+        }
     }
 
     func start() {
@@ -184,6 +191,7 @@ final class Switcher {
         if KeyTap.shared.inRemote { unregisterTabKeys() }
         // 有「辅助功能」权限时，在系统最底层接 ⌘Tab：远程控制、虚拟机这类会拦快捷键的 App 在前台时也能切回来
         KeyTap.shared.onCmdTab = { [weak self] d in self?.press(d) }
+        KeyTap.shared.onCmdDown = { [weak self] in self?.prefetch() }
         KeyTap.shared.whileSwitching = { [weak self] code, shift in self?.tapKey(code, shift) ?? false }
         KeyTap.shared.ensure()
         seedMRU()
@@ -204,6 +212,7 @@ final class Switcher {
         guard running else { return }
         if active { finish() }
         KeyTap.shared.onCmdTab = nil
+        KeyTap.shared.onCmdDown = nil
         KeyTap.shared.whileSwitching = nil
         KeyTap.shared.onRemoteChange["switcher"] = nil
         unregisterTabKeys()
@@ -305,13 +314,45 @@ final class Switcher {
         return out
     }
 
+
+    // 按下 ⌘ 的那一刻就在后台先查好「哪些 App 有窗口」（要问窗口服务器和各个 App，十几到几十毫秒），
+    // 接着按到 Tab 时直接用，面板马上出来；Tab 来得比查完还快，就等这一份查完（比从头再查快）
+    private static let listQueue = DispatchQueue(label: "qdt.switcher.list", qos: .userInteractive)
+    private static let listLock = NSLock()
+    private static var prefetched: (at: CFTimeInterval, pids: Set<pid_t>)?
+    private var prefetching = false
+
+    private static func runningRegular() -> [NSRunningApplication] {
+        let me = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != me
+        }
+    }
+
+    private func prefetch() {
+        guard !active, !prefetching else { return }
+        prefetching = true
+        Self.listQueue.async {
+            let pids = Self.appsWithWindows(Self.runningRegular())
+            Self.listLock.lock(); Self.prefetched = (CACurrentMediaTime(), pids); Self.listLock.unlock()
+            DispatchQueue.main.async { self.prefetching = false }
+        }
+    }
+
+    /// 刚查好的（1 秒内）就用它，用过就作废
+    private func takePrefetched() -> Set<pid_t>? {
+        if prefetching { Self.listQueue.sync {} }
+        Self.listLock.lock(); defer { Self.listLock.unlock() }
+        guard let p = Self.prefetched, CACurrentMediaTime() - p.at < 1 else { return nil }
+        Self.prefetched = nil
+        return p.pids
+    }
+
     private func buildItems() -> [SwitchItem] {
         let me = ProcessInfo.processInfo.processIdentifier
         // 只列有窗口的 App：后台跑着、没有窗口的（比如 Python、关掉窗口的终端 / Chrome / Claude）不出现
-        let running = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != me
-        }
-        var withWindows = Self.appsWithWindows(running)
+        let running = Self.runningRegular()
+        var withWindows = takePrefetched() ?? Self.appsWithWindows(running)
         // 启动台+ 自己也照窗口算：平时没窗口不出现；设置窗口开着（或缩在程序坞里）时和别的 App 一样出现
         if Self.ownWindows.isEmpty == false { withWindows.insert(me) }
         var apps = (running + [NSRunningApplication.current]).filter { withWindows.contains($0.processIdentifier) }
@@ -659,6 +700,7 @@ final class KeyTap {
     var onCmdTab: ((Int) -> Void)? { didSet { sync() } }                 // 1 往后，-1 往前
     var whileSwitching: ((Int, Bool) -> Bool)?                           // 切换中按的其他键（Q Esc 方向键 `）
     var onCmdSpace: (() -> Void)? { didSet { sync() } }
+    var onCmdDown: (() -> Void)?   // 按下 ⌘（可能马上要按 Tab）
     var hotCode: Int64 = 49 { didSet { sync() } }                          // 打开启动台+ 搜索的快捷键（默认 ⌘空格）
     var hotFlags: CGEventFlags = .maskCommand { didSet { sync() } }
     var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
@@ -677,6 +719,7 @@ final class KeyTap {
     private let snapLock = NSLock()
     private var swallowUp: Set<Int64> = []   // 只在钩子线程用
     private var tabHeld = false              // 只在钩子线程用：⌘Tab 吞下后 ⌘ 还按着（主线程还没把面板开起来时，Q Esc 方向键也归切换器）
+    private var cmdDown = false              // 只在钩子线程用：⌘ 现在是不是按着（按下那一下提前准备 ⌘Tab 的列表）
 
     private func sync() {
         snapLock.lock()
@@ -748,13 +791,16 @@ final class KeyTap {
             return pass
         }
         let f = e.flags
-        if type == .flagsChanged {
-            if !f.contains(.maskCommand) { tabHeld = false }
-            return pass
-        }
         snapLock.lock()
         let s = snap
         snapLock.unlock()
+        if type == .flagsChanged {
+            let cmd = f.contains(.maskCommand)
+            if !cmd { tabHeld = false }
+            if cmd && !cmdDown && s.cmdTab && !s.recording && !s.remote { perform { KeyTap.shared.onCmdDown?() } }
+            cmdDown = cmd
+            return pass
+        }
         if s.recording { return pass }
         let code = e.getIntegerValueField(.keyboardEventKeycode)
         let isHot = code == s.hotCode && f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == s.hotFlags
@@ -824,14 +870,14 @@ enum KeyRemap {
 
     /// 正常退出时还原
     static func restore() {
-        if let a = applied, !a.isEmpty { set([]) }
+        if let a = applied, !a.isEmpty { set([], wait: true) }
         applied = nil
     }
 
     /// 守护进程用：主程序意外退出时按设置还原
     static func restoreIfOn() {
         let d = AppSettings.shared.data
-        if d.keyMapOn && !d.keyMaps.isEmpty { set([]) }
+        if d.keyMapOn && !d.keyMaps.isEmpty { set([], wait: true) }
     }
 
     /// 录键：先撤掉所有改键，按到的就是键盘上真正的那个键
@@ -926,14 +972,19 @@ enum KeyRemap {
         IOServiceClose(c)
     }
 
-    private static func set(_ maps: [KeyMap]) {
+    /// hidutil 一次要几十毫秒：在后台按顺序跑，点设置里的按钮不卡；退出、还原时等它跑完
+    private static let queue = DispatchQueue(label: "qdt.keyremap", qos: .userInitiated)
+    private static func set(_ maps: [KeyMap], wait: Bool = false) {
         let list = maps.map { "{\"HIDKeyboardModifierMappingSrc\":\($0.from),\"HIDKeyboardModifierMappingDst\":\($0.to)}" }.joined(separator: ",")
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-        p.arguments = ["property", "--set", "{\"UserKeyMapping\":[\(list)]}"]
-        p.standardOutput = FileHandle.nullDevice
-        p.standardError = FileHandle.nullDevice
-        do { try p.run(); p.waitUntilExit() } catch { Store.log("键盘映射没设上：\(error.localizedDescription)"); return }
-        if p.terminationStatus != 0 { Store.log("键盘映射没设上：hidutil 返回 \(p.terminationStatus)") }
+        let run = {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+            p.arguments = ["property", "--set", "{\"UserKeyMapping\":[\(list)]}"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            do { try p.run(); p.waitUntilExit() } catch { Store.log("键盘映射没设上：\(error.localizedDescription)"); return }
+            if p.terminationStatus != 0 { Store.log("键盘映射没设上：hidutil 返回 \(p.terminationStatus)") }
+        }
+        wait ? queue.sync(execute: run) : queue.async(execute: run)
     }
 }
