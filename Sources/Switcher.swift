@@ -18,6 +18,7 @@ final class SwitcherModel: ObservableObject {
     @Published var items: [SwitchItem] = []
     @Published var selected = 0
     @Published var iconSize: CGFloat = 96
+    @Published var glare: Double = 0   // 面板背后有多亮（0～1）：白色壁纸、白色窗口时玻璃稍微压暗、加细边，名字更清楚
 }
 
 /// 尺寸照系统 ⌘Tab 量出来的（13 寸 MacBook Air 上图标 128）：格子 1.035s，选中框 1.055s，留白按比例
@@ -47,7 +48,7 @@ struct SwitcherView: View {
                     ZStack {
                         if i == m.selected {   // 选中：和系统一样，图标后面一块偏深的半透明圆角块
                             RoundedRectangle(cornerRadius: s * 0.24, style: .continuous)
-                                .fill(Color.black.opacity(0.26))
+                                .fill(Color.black.opacity(0.26 + 0.06 * m.glare))
                                 .frame(width: M.highlight, height: M.highlight)
                         }
                         Image(nsImage: it.icon)
@@ -63,7 +64,7 @@ struct SwitcherView: View {
                     .frame(width: M.pitch, height: M.highlight)
                     Text(i == m.selected ? it.name : " ")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .foregroundStyle(Color.primary.opacity(0.85 + 0.15 * m.glare))
                         .lineLimit(1)
                         .fixedSize()
                         .frame(width: M.pitch, height: M.label)
@@ -73,8 +74,11 @@ struct SwitcherView: View {
         .padding(.horizontal, M.side)
         .padding(.top, M.top)
         .padding(.bottom, M.bottom)
-        // 系统自适应的磨砂液态玻璃：跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
+        // 系统自适应的磨砂液态玻璃：跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走。
+        // 背后很亮（白色壁纸、白色窗口）时玻璃稍微着一点暗色、加一圈细边，面板和背后分得开（平时一点不加）
+        .glassEffect(m.glare > 0.05 ? .regular.tint(Color.black.opacity(0.09 * m.glare)) : .regular,
+                     in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: M.corner, style: .continuous).strokeBorder(Color.black.opacity(0.1 * m.glare), lineWidth: 0.5))
     }
 }
 
@@ -107,6 +111,7 @@ final class Switcher {
     private var tabDownAt = CFTimeInterval.infinity
     private var lastRepeat: CFTimeInterval = 0
     private var mouseStart = CGPoint.zero
+    private var mouseLast = CGPoint.zero
     private var mouseWasDown = false
 
     // 快捷键编号
@@ -337,6 +342,29 @@ final class Switcher {
             Self.listLock.lock(); Self.prefetched = (CACurrentMediaTime(), pids); Self.listLock.unlock()
             DispatchQueue.main.async { self.prefetching = false }
         }
+        measureGlare()
+    }
+
+    /// 顺便看一眼面板要出现的那一块（屏幕中间）背后有多亮；单独在后台算，不耽误面板出来
+    private static let glareQueue = DispatchQueue(label: "qdt.switcher.glare", qos: .userInitiated)
+    private var measuring = false
+    private func measureGlare() {
+        guard !measuring else { return }
+        if SystemLook.reduceTransparency { model.glare = 0; return }
+        measuring = true
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let f = screen.frame
+        let h = iconSize * 1.7
+        let region = CGRect(x: f.midX - f.width * 0.35, y: f.midY - h / 2, width: f.width * 0.7, height: h)
+        let dark = SystemLook.dark
+        let wall = NSWorkspace.shared.desktopImageURL(for: screen)
+        Self.glareQueue.async {
+            let g = Backdrop.glare(Backdrop.brightness(screen: f, region: region, below: kCGNullWindowID, dark: dark, wallpaper: wall))
+            DispatchQueue.main.async {
+                self.measuring = false
+                if abs(self.model.glare - g) > 0.02 { self.model.glare = g }
+            }
+        }
     }
 
     /// 刚查好的（1 秒内）就用它，用过就作废
@@ -382,6 +410,7 @@ final class Switcher {
         lastRepeat = tabDownAt
         if active { move(dir); return }
         Badges.reloadNotificationPrefs()
+        if !KeyTap.shared.running { measureGlare() }   // 没有底层按键时按 ⌘ 那一下没提前看，这里看（面板 0.08 秒后才出来）
         let items = buildItems()
         guard !items.isEmpty else { return }
         model.items = items
@@ -399,6 +428,7 @@ final class Switcher {
             HotKeys.register(id, code: code, mods: UInt32(mods)) { [weak self] in self?.tempKey(id) }
         }
         mouseStart = NSEvent.mouseLocation
+        mouseLast = mouseStart
         mouseWasDown = NSEvent.pressedMouseButtons & 1 == 1
         let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
@@ -473,8 +503,11 @@ final class Switcher {
         let p = NSEvent.mouseLocation
         let f = panel.frame
         let down = NSEvent.pressedMouseButtons & 1 == 1
+        // 鼠标真动了（和上一帧比）才跟着选；停着不动时键盘说了算，不会被拽回鼠标下面那个
+        let moved = hypot(p.x - mouseLast.x, p.y - mouseLast.y) > 0.5
+        mouseLast = p
         if f.contains(p) {
-            if hypot(p.x - mouseStart.x, p.y - mouseStart.y) > 2, let i = index(at: p) { model.selected = i }
+            if moved, hypot(p.x - mouseStart.x, p.y - mouseStart.y) > 2, let i = index(at: p) { model.selected = i }
             if down && !mouseWasDown, let i = index(at: p) {
                 model.selected = i
                 commit()

@@ -87,7 +87,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static let pullSpring = Animation.spring(response: 0.26, dampingFraction: 0.72)   // 搜索框弹回去：快、带一点点回弹
     private var lastWheel = Date.distantPast
     private var editByOption = false
-    private var dockDragApp: AppInfo?      // 正在拖进程序坞的 App
+    private var dockDragApps: [AppInfo] = []   // 正在拖进程序坞的 App（一起拖的可以有好几个）
     private let launchedAt = Date()
     private var quickRelaunch = false       // 系统设置开了权限后让我们「退出并重新打开」：退出时不把程序坞、手势还回去，马上回来
     private var guideWindow: NSWindow?
@@ -517,7 +517,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if win.isVisible && win.alphaValue > 0.02 { freezeAlpha() } else { setProgress(0) }
         win.ignoresMouseEvents = false
         win.orderFrontRegardless()
-        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber))   // 看一眼背后，定图标名字用白字还是深色字
+        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后：定图标名字用白字还是深色字、背后亮不亮
         // 一开始就到前台：液态玻璃在 App 不在前台时是另一种暗边的样子，手势打开要是等松手才到前台，搜索框、文件夹的玻璃会在那一刻亮一下
         NSApp.activate(ignoringOtherApps: true)
         focusForMode()   // 到前台的同时把光标放对地方：没进搜索就不在搜索框里
@@ -928,8 +928,13 @@ final class Controller: NSObject, NSApplicationDelegate {
             if fg.panel.contains(p) {
                 if let d = s.folderDotHit(p) { s.goToFolderPage(d); return nil }
                 if let id = s.folderBadgeHit(p) { press = Press(point: p, hit: .badge(id)); return nil }
-                if let h = s.folderHit(p) { press = Press(point: p, hit: h); setPressed(h); armLongPress(); return nil }
-                press = Press(point: p, hit: .folderEmpty)
+                if let h = s.folderHit(p) {
+                    if pickClick(h, p, e) { return nil }
+                    press = Press(point: p, hit: h); setPressed(h); armLongPress(); return nil
+                }
+                var pr = Press(point: p, hit: .folderEmpty)
+                pr.mode = pickMode(e)
+                press = pr
                 return nil
             }
             press = Press(point: p, hit: .outside)
@@ -959,9 +964,45 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         if let d = s.dotHit(p) { s.goToPage(d); return nil }
         if let id = s.badgeHit(p) { press = Press(point: p, hit: .badge(id)); return nil }
-        if let h = s.itemHit(p) { press = Press(point: p, hit: h); setPressed(h); armLongPress(); return nil }
-        press = Press(point: p, hit: .empty)
+        if let h = s.itemHit(p) {
+            if pickClick(h, p, e) { return nil }
+            press = Press(point: p, hit: h); setPressed(h); armLongPress(); return nil
+        }
+        var pr = Press(point: p, hit: .empty)
+        pr.mode = pickMode(e)
+        press = pr
         return nil
+    }
+
+    /// 按着 ⌘ 点 = 反选（选上 / 取消），按着 ⇧ 点 = 加选，直接点 = 平常的点
+    private func pickMode(_ e: NSEvent) -> PickMode {
+        let f = e.modifierFlags
+        return f.contains(.command) ? .toggle : f.contains(.shift) ? .add : .replace
+    }
+
+    /// ⌘ / ⇧ 点图标：只选上或取消，松手不打开；接着拖就是选中的一起拖
+    private func pickClick(_ h: Hit, _ p: CGPoint, _ e: NSEvent) -> Bool {
+        let m = pickMode(e)
+        guard m != .replace else { return false }
+        let id: String
+        switch h {
+        case .item(_, _, let it): id = it.id
+        case .folderItem(_, _, let a): id = a
+        default: return false
+        }
+        if m == .toggle { state.togglePick(id) } else { state.addPick(id) }
+        var pr = Press(point: p, hit: h)
+        pr.toggled = true
+        press = pr
+        return true
+    }
+
+    /// 拖的是选中的之一：选中的一起拖（返回其他几个）；拖的没选中：只拖它，原来选中的取消（和访达一样）
+    private func dragGroup(for id: String, toggled: Bool) -> [Item] {
+        let s = state
+        if s.picked.contains(id) { return s.picked.count > 1 ? s.pickedItems().filter { $0.id != id } : [] }
+        if !toggled { s.clearPicks() }
+        return []
     }
 
     private func setPressed(_ h: Hit) {
@@ -986,17 +1027,33 @@ final class Controller: NSObject, NSApplicationDelegate {
             if dist > 5 {
                 longPressTimer?.invalidate()
                 press = nil
-                state.beginDrag(item: item, folderID: nil, page: page, index: index, at: p)
+                state.beginDrag(item: item, folderID: nil, page: page, index: index, at: p,
+                                with: dragGroup(for: item.id, toggled: pr.toggled))
                 state.dragMoved(to: p)
             }
         case .folderItem(let fid, let index, let appID):
             if dist > 5 {
                 longPressTimer?.invalidate()
                 press = nil
-                state.beginDrag(item: .app(appID), folderID: fid, page: state.currentPage, index: index, at: p)
+                state.beginDrag(item: .app(appID), folderID: fid, page: state.currentPage, index: index, at: p,
+                                with: dragGroup(for: appID, toggled: pr.toggled))
                 state.dragMoved(to: p)
             }
         case .empty, .folderEmpty:
+            if pr.marquee {
+                state.updateMarquee(from: pr.point, to: p, mode: pr.mode)
+                return
+            }
+            // 在空白处拖：横着拖 = 翻页（和原版一样）；斜着、竖着拖，或者按着 ⌘ / ⇧ = 拉选框多选（和访达一样）
+            if !pr.swiping, dist > 6, abs(dx) <= abs(dy) * 2 || pr.mode != .replace {
+                longPressTimer?.invalidate()
+                state.pressedID = nil
+                pr.marquee = true
+                press = pr
+                state.beginMarquee(pr.mode)
+                state.updateMarquee(from: pr.point, to: p, mode: pr.mode)
+                return
+            }
             if pr.swiping || abs(dx) > 6 {
                 longPressTimer?.invalidate()
                 state.pressedID = nil
@@ -1022,17 +1079,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         let s = state
         switch pr.hit {
         case .item(_, _, let item):
-            if !pr.longPressed { s.activate(item) }
+            if !pr.longPressed && !pr.toggled { s.clearPicks(); s.activate(item) }
         case .folderItem(_, _, let appID):
-            if !pr.longPressed { s.launch(appID) }
+            if !pr.longPressed && !pr.toggled { s.clearPicks(); s.launch(appID) }
         case .badge(let id):
             if s.badgeHit(p) == id || s.folderBadgeHit(p) == id { confirmTrash(id) }
         case .empty:
-            if pr.swiping { s.snapPage(velocity: pr.velocity) }
+            if pr.marquee { s.endMarquee() }
+            else if pr.swiping { s.snapPage(velocity: pr.velocity) }
+            else if !s.picked.isEmpty { s.clearPicks() }   // 有选中的：点空白处先取消选择，不关启动台
             else if s.editing { s.setEditing(false) }
             else { hide() }
         case .folderEmpty:
-            if pr.swiping { s.snapFolderPage(velocity: pr.velocity) }
+            if pr.marquee { s.endMarquee() }
+            else if pr.swiping { s.snapFolderPage(velocity: pr.velocity) }
+            else if !s.picked.isEmpty { s.clearPicks() }
             else if s.editing { s.setEditing(false) }
         case .outside:
             if s.openFolderID != nil { s.closeFolder() } else { hide() }
@@ -1058,30 +1119,43 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 拖着的 App 进了程序坞：换成系统的拖放，由程序坞自己腾位置、放进去（和从访达拖进去一样）
     private func dragToDock(_ e: NSEvent) -> Bool {
-        guard let id = state.dragItem?.appID, let a = state.apps[id], let view = win.contentView else { return false }
+        // 一起拖的也一起放进程序坞（文件夹放不进去，跳过）
+        let ids = (state.dragGroup.isEmpty ? [state.dragItem].compactMap { $0 } : state.dragGroup).compactMap(\.appID)
+        let list = ids.compactMap { state.apps[$0] }
+        guard state.dragItem?.appID != nil, !list.isEmpty, let view = win.contentView else { return false }
         let size = state.drag.iconSize * state.drag.scale
         let c = state.drag.location
-        let icon = state.icons.images[id] ?? NSWorkspace.shared.icon(forFile: a.url.resolvingSymlinksInPath().path)
         state.cancelDrag()   // 启动台里的图标回到原位
-        let item = NSDraggingItem(pasteboardWriter: a.url as NSURL)
-        item.setDraggingFrame(NSRect(x: c.x - size / 2, y: view.bounds.height - c.y - size / 2, width: size, height: size), contents: icon)
-        let session = view.beginDraggingSession(with: [item], event: e, source: self)
+        let items = list.enumerated().map { k, a -> NSDraggingItem in
+            let icon = state.icons.images[a.id] ?? NSWorkspace.shared.icon(forFile: a.url.resolvingSymlinksInPath().path)
+            let item = NSDraggingItem(pasteboardWriter: a.url as NSURL)
+            let o = CGFloat(min(k, 3)) * 6
+            item.setDraggingFrame(NSRect(x: c.x - size / 2 + o, y: view.bounds.height - c.y - size / 2 - o, width: size, height: size), contents: icon)
+            return item
+        }
+        let session = view.beginDraggingSession(with: items, event: e, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
-        dockDragApp = a
+        dockDragApps = list
         return true
     }
 
     /// 拖进程序坞的 App：程序坞自己没收下（松手时还在程序坞上），就替它固定到松手的位置
     fileprivate func dockDragEnded(at screenPoint: NSPoint, accepted: Bool) {
-        guard let a = dockDragApp else { return }
-        dockDragApp = nil
+        let list = dockDragApps
+        dockDragApps = []
+        guard !list.isEmpty else { return }
         guard !accepted, visible, let screen = win.screen else { return }
         let primaryH = NSScreen.screens.first?.frame.height ?? screen.frame.height
         let global = CGPoint(x: screenPoint.x, y: primaryH - screenPoint.y)
         // 松手的地方在程序坞上（看程序坞实际的位置，自动隐藏滑出来的也算）
         guard let dockRect = DockTile.listFrame(), dockRect.insetBy(dx: -6, dy: -6).contains(global) else { return }
         let index = DockTile.insertIndex(at: global, vertical: DockControl.orientation != "bottom")
-        if DockTile.add(path: a.url.path, label: a.name, bundleID: a.bundleID, at: index) { DockTile.restartDock() }
+        var changed = false, at = index
+        for a in list where DockTile.add(path: a.url.path, label: a.name, bundleID: a.bundleID, at: at) {
+            changed = true
+            at = at.map { $0 + 1 }
+        }
+        if changed { DockTile.restartDock() }
     }
 
     private func armLongPress() {
@@ -1242,6 +1316,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                  13 where !f.contains(.shift) && !f.contains(.option) && !f.contains(.control):
                 return nil   // ⌘Q、⌘W：启动台开着时不管用（这时启动台+ 在最前面，顺手一按就把它退了或关了）；关启动台用 Esc，退出从菜单里点
             case 9 where !s.searchActive: enterSearch(); return e   // ⌘V：直接粘贴进搜索框
+            case 0 where !s.searchActive && s.draggingID == nil && !f.contains(.shift) && !f.contains(.option):
+                s.pickAll(); return nil   // ⌘A：全选这一页（打开的文件夹里就是文件夹里的全部），接着拖就是一起拖
             default: return e
             }
         }
@@ -1298,7 +1374,8 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func escape() {
         let s = state
-        if s.openFolderID != nil { s.closeFolder() }
+        if s.marquee != nil || !s.picked.isEmpty { press = nil; s.endMarquee(); s.clearPicks() }   // 有选中的：先取消选择
+        else if s.openFolderID != nil { s.closeFolder() }
         else if s.editing { s.setEditing(false) }
         else if s.clipOpen { exitSearch() }
         else if !s.query.isEmpty { s.query = "" }
@@ -1383,6 +1460,28 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let m = NSMenu()
         m.autoenablesItems = false
+        // 在选中的其中一个上点右键（选了好几个）：对选中的一起操作
+        let hitID: String? = {
+            switch hit {
+            case .item(_, _, let it)?: return it.id
+            case .folderItem(_, _, let a)?: return a
+            default: return nil
+            }
+        }()
+        if let id = hitID, s.picked.contains(id), s.picked.count > 1 {
+            let picks = s.pickedItems()
+            let apps = picks.compactMap(\.appID)
+            if s.openFolderID != nil {
+                add(m, L("把所选的 \(picks.count) 个移出文件夹", "Move \(picks.count) Selected Out of Folder", "Sacar \(picks.count) seleccionados de la carpeta", "نقل \(picks.count) من العناصر المحددة خارج المجلد")) { s.picksOutOfFolder() }
+            } else if apps.count >= 2 {
+                add(m, L("用所选的 \(apps.count) 个 App 新建文件夹", "New Folder with \(apps.count) Selected Apps", "Nueva carpeta con \(apps.count) apps seleccionadas", "مجلد جديد يضم \(apps.count) من التطبيقات المحددة")) { s.folderFromPicks() }
+            }
+            m.addItem(.separator())
+            add(m, L("取消选择", "Deselect All", "Anular selección", "إلغاء التحديد")) { s.clearPicks() }
+            NSMenu.popUpContextMenu(m, with: e, for: win.contentView!)
+            return
+        }
+        if let id = hitID, !s.picked.contains(id) { s.clearPicks() }   // 在没选中的图标上点右键：只管它，选中的取消（和访达一样）
         var appID: String?
         switch hit {
         case .item(_, _, .app(let id))?: appID = id
@@ -1999,6 +2098,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "整理", lines: [
             "拖动排位置，拖到另一个图标上建文件夹",
+            "在空白处斜着拖出选框（或按住 ⌘ 点）选好几个，一起拖走、一起放进文件夹",
             "按住 Option 点 ✕ 删除；设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排",
         ]),
         GuideSection(title: "搜索", lines: [
@@ -2028,6 +2128,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Arrange", lines: [
             "Drag to move, drop onto another icon to make a folder",
+            "Drag a box on empty space (or ⌘-click) to select several, then move them or drop them into a folder together",
             "Hold Option and click ✕ to delete; in Settings, Default Layout starts fresh and Arrange by Use sorts apps by how much you use them",
         ]),
         GuideSection(title: "Search", lines: [
@@ -2057,6 +2158,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Organizar", lines: [
             "Arrastra para mover y suelta sobre otro icono para crear una carpeta",
+            "Arrastra un recuadro en un espacio vacío (o haz ⌘clic) para seleccionar varias y moverlas o meterlas juntas en una carpeta",
             "Mantén Opción y haz clic en ✕ para eliminar; en Ajustes, Disposición predeterminada lo deja como en un Mac nuevo y Ordenar por uso coloca las apps según cuánto las usas",
         ]),
         GuideSection(title: "Buscar", lines: [
@@ -2086,6 +2188,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "الترتيب", lines: [
             "اسحب لنقل الأيقونة، وأفلتها فوق أيقونة أخرى لإنشاء مجلد",
+            "اسحب مستطيلًا في مساحة فارغة (أو انقر مع \u{2066}⌘\u{2069}) لتحديد عدة أيقونات ونقلها أو وضعها في مجلد معًا",
             "اضغط Option مع الاستمرار وانقر ✕ للحذف؛ وفي الإعدادات يعيد «الترتيب الافتراضي» كل شيء كجهاز جديد، ويرتب «الترتيب حسب الاستخدام» التطبيقات حسب مدى استخدامك لها",
         ]),
         GuideSection(title: "البحث", lines: [

@@ -190,6 +190,80 @@ enum Backdrop {
     static func throughGlass(_ c: (Double, Double, Double), dark: Bool, tint: Double) -> (Double, Double, Double) {
         (throughGlass(c.0, dark: dark, tint: tint), throughGlass(c.1, dark: dark, tint: tint), throughGlass(c.2, dark: dark, tint: tint))
     }
+
+    // MARK: 背后有多亮（白色壁纸、白色窗口多的时候，玻璃和上面的字要多一点对比）
+
+    /// 背后平均多亮（WCAG 相对亮度 0～1）。有「屏幕录制」权限时看真的画面；没有时按窗口摆在哪（不用权限）+ 壁纸估：
+    /// 窗口盖住的地方浅色模式算白（大多数窗口是白底）、深色模式算黑，露出来的地方看壁纸
+    static func brightness(screen f: CGRect, region: CGRect? = nil, below window: CGWindowID, dark: Bool, wallpaper: URL?) -> Double {
+        let primaryH = NSScreen.screens.first?.frame.height ?? f.height
+        let area = region ?? f   // 要看的那一块（屏幕坐标，左下角为原点）
+        if allowed, let capture {
+            let r = CGRect(x: area.minX, y: primaryH - area.maxY, width: area.width, height: area.height)
+            let opt: UInt32 = window == kCGNullWindowID ? 1 : 4   // 1 = 屏幕上看得到的；4 = 这个窗口下面的
+            if let img = capture(r, opt, window, 1 | 16)?.takeRetainedValue(), img.width > 8, let map = LumaMap(img) {
+                return map.meanLum
+            }
+        }
+        // 估：窗口只要位置（不用权限）
+        let opts: CGWindowListOption = window == kCGNullWindowID ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionOnScreenBelowWindow, .excludeDesktopElements]
+        let me = ProcessInfo.processInfo.processIdentifier
+        let wins = (CGWindowListCopyWindowInfo(opts, window) as? [[String: Any]] ?? []).compactMap { w -> CGRect? in
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? pid_t) != me,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.1,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { return nil }
+            return r
+        }
+        let wall = wallpaperGrid(wallpaper)
+        let top = CGRect(x: area.minX, y: primaryH - area.maxY, width: area.width, height: area.height)   // 换成左上角为原点
+        let full = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)
+        var sum = 0.0, n = 0.0
+        for j in 0..<10 {
+            for i in 0..<16 {
+                let p = CGPoint(x: top.minX + (CGFloat(i) + 0.5) / 16 * top.width, y: top.minY + (CGFloat(j) + 0.5) / 10 * top.height)
+                if wins.contains(where: { $0.contains(p) }) {
+                    sum += dark ? 0.03 : 0.85
+                } else if let wall {
+                    let gx = min(15, max(0, Int((p.x - full.minX) / max(1, full.width) * 16)))
+                    let gy = min(9, max(0, Int((p.y - full.minY) / max(1, full.height) * 10)))
+                    sum += wall[gy * 16 + gx]
+                } else {
+                    sum += 0.25
+                }
+                n += 1
+            }
+        }
+        return n > 0 ? sum / n : 0.25
+    }
+
+    /// 壁纸缩成 16×10 格的亮度，按文件和修改时间记住（第一次读大图要几十毫秒，在后台做）
+    private static var wallCache: (key: String, grid: [Double])?
+    private static let wallLock = NSLock()
+    static func wallpaperGrid(_ url: URL?) -> [Double]? {
+        guard let url else { return nil }
+        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+        let key = url.path + "|\(mtime)"
+        wallLock.lock(); let hit = wallCache?.key == key ? wallCache?.grid : nil; wallLock.unlock()
+        if let hit { return hit }
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                     kCGImageSourceThumbnailMaxPixelSize: 256] as CFDictionary),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: 16, height: 10, bitsPerComponent: 8, bytesPerRow: 64, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: 16, height: 10))
+        guard let px = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        let grid = (0..<160).map { i in Ink.relLum((Double(px[i * 4]) / 255, Double(px[i * 4 + 1]) / 255, Double(px[i * 4 + 2]) / 255)) }
+        wallLock.lock(); wallCache = (key, grid); wallLock.unlock()
+        return grid
+    }
+
+    /// 亮到什么程度要帮一把：0 = 不用（一般的壁纸、深色窗口），1 = 几乎全白
+    static func glare(_ lum: Double) -> Double {
+        let t = min(1, max(0, (lum - 0.45) / 0.4))
+        return t * t * (3 - 2 * t)
+    }
 }
 
 struct LumaMap: Equatable {
@@ -206,6 +280,14 @@ struct LumaMap: Equatable {
         var out = [Float](repeating: 0, count: Self.w * Self.h * 3)   // 内存里第 0 行是图的最上面一行
         for i in 0..<(Self.w * Self.h) { for k in 0..<3 { out[i * 3 + k] = Float(p[i * 4 + k]) / 255 } }
         rgb = out
+    }
+    /// 整张图的平均亮度（WCAG 相对亮度）
+    var meanLum: Double {
+        let n = rgb.count / 3
+        guard n > 0 else { return 0 }
+        var s = 0.0
+        for i in 0..<n { s += Ink.relLum((Double(rgb[i * 3]), Double(rgb[i * 3 + 1]), Double(rgb[i * 3 + 2]))) }
+        return s / Double(n)
     }
     /// 屏幕上一块地方（左上角为原点）里的每一格颜色
     func cells(in r: CGRect, size: CGSize) -> [(Double, Double, Double)] {
@@ -337,7 +419,11 @@ struct Tile: Identifiable {
     var hidden = false
     var merge = false
     var selected = false
+    var picked = false   // 框选 / ⌘ 点选选中的
 }
+
+/// 多选的三种方式：重新选（直接框）、加上（按住 ⇧）、反选（按住 ⌘）
+enum PickMode { case replace, add, toggle }
 
 enum DragTarget: Equatable {
     case none
@@ -362,6 +448,9 @@ struct Press {
     let hit: Hit
     var longPressed = false
     var swiping = false
+    var marquee = false          // 在空白处拖：拉出选框
+    var toggled = false          // ⌘ / ⇧ 点的图标：只是选上 / 取消，松手不打开
+    var mode = PickMode.replace
     var lastX: CGFloat
     var lastT: CFTimeInterval
     var velocity: CGFloat = 0
@@ -370,13 +459,43 @@ struct Press {
     }
 }
 
+/// 一起拖的图标在「聚拢进度 0」时的样子：位置、大小、不透明度。进度 1 = 叠在鼠标下面那一摞里
+struct GhostPose: Equatable {
+    var start: CGPoint
+    var scale: CGFloat = 1
+    var opacity: Double = 1
+}
+
 final class DragModel: ObservableObject {
     @Published var item: Item?
     @Published var location: CGPoint = .zero
     @Published var scale: CGFloat = 1
     @Published var opacity: Double = 1
+    /// 一起拖的其他图标（框选、⌘ 点选的）：从各自原来的位置聚到鼠标下面叠成一摞，松手时再飞到落下的位置
+    @Published var extras: [Item] = []
+    @Published var poses: [GhostPose] = []
+    @Published var gather: CGFloat = 0
     var iconSize: CGFloat = 80
     var labelWidth: CGFloat = 120
+
+    /// 叠在一摞里第 k 个（按住的那个下面）：偏一点、歪一点，最多露 3 个
+    static func stack(_ k: Int, _ s: CGFloat) -> (CGPoint, Double) {
+        switch k {
+        case 0: return (CGPoint(x: -0.09 * s, y: -0.05 * s), -7)
+        case 1: return (CGPoint(x: 0.1 * s, y: -0.08 * s), 8)
+        default: return (CGPoint(x: -0.01 * s, y: -0.12 * s), -2)
+        }
+    }
+
+    /// 文件夹图标里第 k 个小图标：中心相对图标中心偏多少、小图标是整个图标的几分之几（和 FolderIcon 的排法一样）
+    static func miniSlot(_ k: Int, size s: CGFloat) -> (CGPoint, CGFloat) {
+        let bg = s * 0.8, pad = bg * 0.11, gap = bg * 0.05
+        let mini = (bg - pad * 2 - gap * 2) / 3
+        guard k < 9 else { return (.zero, 0.15) }
+        let r = k / 3, c = k % 3
+        return (CGPoint(x: -bg / 2 + pad + CGFloat(c) * (mini + gap) + mini / 2,
+                        y: -bg / 2 + pad + CGFloat(r) * (mini + gap) + mini / 2), mini * 1.22 / s)
+    }
 }
 
 /// 显示进度：0 看不见，1 完全显示。手势拖动时一帧帧地改，单独放一个对象，免得整个界面跟着重算
@@ -624,8 +743,22 @@ final class LauncherState: ObservableObject {
 
     @Published var draggingID: String?
     @Published var dragFolderID: String?
-    @Published var target: DragTarget = .none
+    @Published var target: DragTarget = .none {
+        didSet {   // 停在别的图标上要合成文件夹：拖着的图标变得半透明，看得到底下长出来的玻璃底板
+            guard drag.item != nil, !landing else { return }
+            let want: Double = { if case .merge = target { return 0.78 } else { return 1 } }()
+            if drag.opacity != want { drag.opacity = want }
+        }
+    }
     var dragItem: Item?
+    // 多选：框选（在空白处拖出选框）、⌘ 点选、⌘A；选中的一起拖、一起放进文件夹
+    @Published var picked: Set<String> = []
+    @Published var marquee: CGRect?            // 正在拉的选框
+    private var marqueeBase: Set<String> = []  // 开始拉选框时已经选中的（按住 ⇧ / ⌘ 时在它上面加减）
+    @Published var lifted: Set<String> = []    // 正拖着的（包括一起拖的）：网格里先拿掉
+    var dragGroup: [Item] = []                 // 一起拖的，按落下的顺序（按住的那个在最前面）
+    var quietInsert = false                    // 落下时图标已经飞到位了：重新出现在网格里时不再弹一下
+    @Published var glare: Double = 0           // 启动台背后有多亮（0～1）：白色壁纸、白色窗口多时加一点点暗、玻璃加边
     var grabOffset = CGPoint.zero
     var dragSource = (page: 0, index: 0)
     var editingByDrag = false
@@ -1106,7 +1239,7 @@ final class LauncherState: ObservableObject {
         let per = geo.perPage, W = geo.W
         var out: [Tile] = []
         for p in pages.indices {
-            let list = pages[p].filter { $0.id != draggingID }
+            let list = pages[p].filter { !lifted.contains($0.id) && $0.id != draggingID }
             let gap = gapIndex(page: p, count: list.count)
             for (i, item) in list.enumerated() {
                 let slot = (gap != nil && i >= gap!) ? i + 1 : i
@@ -1120,6 +1253,7 @@ final class LauncherState: ObservableObject {
                 }
                 if case .merge(let mp, let mi, _, _) = target, mp == p, mi == i { t.merge = true }
                 if draggingID == nil, openFolderID == nil, p == currentPage, selected == i { t.selected = true }
+                if draggingID == nil, openFolderID == nil, picked.contains(item.id) { t.picked = true }
                 out.append(t)
             }
             if let g = gap, let d = draggingID, g < per {
@@ -1141,7 +1275,7 @@ final class LauncherState: ObservableObject {
     var folderTiles: [Tile] {
         guard let f = openFolder else { return [] }
         let fg = folderGeo
-        let list = f.apps.filter { $0 != draggingID }
+        let list = f.apps.filter { !lifted.contains($0) && $0 != draggingID }
         var gap: Int?
         if case .folderGap(let gi) = target, dragFolderID == f.id { gap = min(gi, list.count) }
         var out: [Tile] = []
@@ -1149,6 +1283,7 @@ final class LauncherState: ObservableObject {
             let slot = (gap != nil && i >= gap!) ? i + 1 : i
             var t = Tile(id: a, item: .app(a), center: fg.center(slot))
             if draggingID == nil, selected == i { t.selected = true }
+            if draggingID == nil, picked.contains(a) { t.picked = true }
             out.append(t)
         }
         if let g = gap, let d = draggingID { out.append(Tile(id: d, item: .app(d), center: fg.center(g), hidden: true)) }
@@ -1307,6 +1442,7 @@ final class LauncherState: ObservableObject {
         for r in cands { if let v = w[r.id], v > (best?.0 ?? 0) { best = (v, r) } }
         topRow = best?.1
         selected = nil
+        if !picked.isEmpty { picked = [] }
         if openFolderID != nil { finishRename(); openFolderID = nil }
         editing = false
     }
@@ -1384,6 +1520,7 @@ final class LauncherState: ObservableObject {
             folderAnchor = .center
         }
         selected = nil
+        picked = []   // 选中的只在同一层里算：进出文件夹就清掉
         folderPage = 0
         folderDrag = 0
         withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.26, dampingFraction: 0.88)) { openFolderID = fid }
@@ -1391,6 +1528,7 @@ final class LauncherState: ObservableObject {
     func closeFolder() {
         finishRename()
         selected = nil
+        picked = []
         withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.22, dampingFraction: 0.92)) { openFolderID = nil; folderDrag = 0 }
     }
     func startRename() { if openFolderID != nil { renaming = true } }
@@ -1424,7 +1562,8 @@ final class LauncherState: ObservableObject {
 
     // MARK: 拖动排列
 
-    func beginDrag(item: Item, folderID: String?, page: Int, index: Int, at p: CGPoint) {
+    /// 开始拖：others = 一起拖的（框选、⌘ 点选的其他图标），从各自的位置飞过来叠在按住的这个下面
+    func beginDrag(item: Item, folderID: String?, page: Int, index: Int, at p: CGPoint, with others: [Item] = []) {
         var c: CGPoint
         if folderID != nil {
             let fg = folderGeo, lc = fg.center(index)
@@ -1436,20 +1575,145 @@ final class LauncherState: ObservableObject {
             drag.iconSize = geo.iconSize
             drag.labelWidth = geo.labelWidth
         }
+        let ids = Set([item.id] + others.map(\.id))
+        // 空位放在按住的这个原来的位置；一起拖的都拿掉以后，它前面还剩几个
+        var at = index
+        if let fid = folderID, let f = findFolder(fid) {
+            at = f.apps.prefix(index).filter { !ids.contains($0) }.count
+        } else if pages.indices.contains(page) {
+            at = pages[page].prefix(index).filter { !ids.contains($0.id) }.count
+        }
         grabOffset = CGPoint(x: c.x - p.x, y: c.y - p.y)
         pressedID = nil
         dragSource = (page, index)
         dragItem = item
+        dragGroup = [item] + others
         draggingID = item.id
         dragFolderID = folderID
         selected = nil
+        drag.extras = others
+        drag.poses = others.map { GhostPose(start: iconCenter($0.id) ?? c) }
+        drag.gather = 0
         drag.item = item
         drag.location = c
         drag.scale = 1
         drag.opacity = 1
         withAnimation(.easeOut(duration: 0.12)) { drag.scale = 1.12 }
-        target = folderID == nil ? .gap(page: page, index: index) : .folderGap(index)
+        // 一起拖的从网格里拿掉，剩下的弹簧补位；它们的替身同时从原位飞到鼠标下面叠成一摞
+        let spring = SystemLook.reduceMotion ? Animation.easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.84)
+        withAnimation(others.isEmpty ? nil : spring) {
+            lifted = ids
+            target = folderID == nil ? .gap(page: page, index: at) : .folderGap(at)
+        }
+        if !others.isEmpty { withAnimation(spring) { drag.gather = 1 } }
         if !editing { editingByDrag = true; withAnimation(.easeInOut(duration: 0.15)) { editing = true } }
+    }
+
+    /// 某个图标现在在屏幕上的中心（窗口坐标）；不在这一页、这一层就是 nil
+    func iconCenter(_ id: String) -> CGPoint? {
+        if let f = openFolder {
+            let fg = folderGeo
+            guard let i = f.apps.firstIndex(of: id), i / fg.perPage == folderPage else { return nil }
+            let lc = fg.center(i)
+            return CGPoint(x: fg.panel.minX + lc.x - CGFloat(folderPage) * fg.panel.width, y: fg.panel.minY + lc.y)
+        }
+        guard pages.indices.contains(currentPage), let i = pages[currentPage].firstIndex(where: { $0.id == id }), i < geo.perPage else { return nil }
+        return geo.center(i)
+    }
+
+    // MARK: 多选
+
+    /// 这一层（打开的文件夹的这一页 / 启动台这一页）每个图标占的地方：图标加名字
+    private func visibleIcons() -> [(id: String, rect: CGRect)] {
+        func rect(_ c: CGPoint, _ s: CGFloat) -> CGRect { CGRect(x: c.x - s / 2, y: c.y - s / 2, width: s, height: s + Geo.labelBlock) }
+        if let f = openFolder {
+            let fg = folderGeo
+            return f.apps.indices.compactMap { i in iconCenter(f.apps[i]).map { (f.apps[i], rect($0, fg.iconSize)) } }
+        }
+        guard pages.indices.contains(currentPage) else { return [] }
+        return pages[currentPage].prefix(geo.perPage).enumerated().map { ($1.id, rect(geo.center($0), geo.iconSize)) }
+    }
+
+    private var pickAnim: Animation { .easeOut(duration: 0.14) }
+
+    func beginMarquee(_ mode: PickMode) {
+        marqueeBase = mode == .replace ? [] : picked
+        selected = nil
+    }
+    /// 拉选框：碰到的图标（图标或名字）都算选中，跟着鼠标实时变
+    func updateMarquee(from a: CGPoint, to b: CGPoint, mode: PickMode) {
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        marquee = r
+        let hit = Set(visibleIcons().filter { $0.rect.intersects(r) }.map(\.id))
+        let next = mode == .toggle ? marqueeBase.symmetricDifference(hit) : marqueeBase.union(hit)
+        if next != picked { withAnimation(pickAnim) { picked = next } }
+    }
+    func endMarquee() {
+        withAnimation(.easeOut(duration: 0.18)) { marquee = nil }
+    }
+    func togglePick(_ id: String) {
+        selected = nil
+        withAnimation(pickAnim) { if picked.contains(id) { picked.remove(id) } else { picked.insert(id) } }
+    }
+    func addPick(_ id: String) {
+        selected = nil
+        if !picked.contains(id) { withAnimation(pickAnim) { _ = picked.insert(id) } }
+    }
+    /// ⌘A：打开的文件夹里全选；否则选这一页的
+    func pickAll() {
+        selected = nil
+        let all: [String]
+        if let f = openFolder { all = f.apps }
+        else { all = pages.indices.contains(currentPage) ? pages[currentPage].map(\.id) : [] }
+        withAnimation(pickAnim) { picked = Set(all) }
+    }
+    func clearPicks() {
+        guard !picked.isEmpty else { return }
+        withAnimation(pickAnim) { picked = [] }
+    }
+    /// 选中的，按排列里的先后
+    func pickedItems() -> [Item] {
+        if let f = openFolder { return f.apps.filter { picked.contains($0) }.map { .app($0) } }
+        return pages.flatMap { $0 }.filter { picked.contains($0.id) }
+    }
+
+    /// 用选中的 App 新建一个文件夹（右键「用所选的 N 个 App 新建文件夹」）：放在第一个选中的位置，建好打开、名字可以直接改
+    func folderFromPicks() {
+        guard openFolderID == nil else { return }
+        let items = pickedItems()
+        let ids = items.compactMap(\.appID)
+        guard ids.count >= 2, let first = items.first(where: { $0.appID != nil }), let loc = locate(first.id, in: pages) else { return }
+        var ps = pages
+        let at = ps[loc.page].prefix(loc.index).filter { !ids.contains($0.id) }.count
+        for id in ids { _ = removing(id, from: &ps) }
+        let f = Folder(id: UUID().uuidString, name: suggestName(ids[0], ids[1]), apps: ids)
+        ps[loc.page].insert(.folder(f), at: min(at, ps[loc.page].count))
+        picked = []
+        withAnimation(dropSpring) { pages = normalized(ps) }
+        currentPage = pageOf("folder:" + f.id) ?? currentPage
+        save()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            self?.openFolder(f.id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { self?.startRename() }
+        }
+    }
+
+    /// 打开的文件夹里选中的移出来（右键「把所选的移出文件夹」）：放在文件夹后面，文件夹关上让你看到它们落下
+    func picksOutOfFolder() {
+        guard let f = openFolder, let loc = locate("folder:" + f.id, in: pages) else { return }
+        let ids = f.apps.filter { picked.contains($0) }
+        guard !ids.isEmpty else { return }
+        var ps = pages
+        for id in ids { _ = removing(id, from: &ps) }
+        ps[loc.page].insert(contentsOf: ids.map { Item.app($0) }, at: min(loc.index + 1, ps[loc.page].count))
+        closeFolder()
+        withAnimation(dropSpring) { pages = normalized(ps) }
+        if let p = pageOf(ids[0]) { currentPage = p }
+        save()
+    }
+
+    private var dropSpring: Animation {
+        SystemLook.reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.34, dampingFraction: 0.86)
     }
 
     func dragMoved(to p: CGPoint) {
@@ -1462,7 +1726,7 @@ final class LauncherState: ObservableObject {
             if fg.panel.insetBy(dx: -24, dy: -24).contains(p) {
                 let local = CGPoint(x: p.x - fg.panel.minX, y: p.y - fg.panel.minY)
                 let idx = fg.cellIndex(local: local) + folderPage * fg.perPage
-                let count = max(0, (openFolder?.apps.count ?? 1) - 1)
+                let count = openFolder?.apps.filter { !lifted.contains($0) }.count ?? 0
                 propose(.folderGap(min(idx, count)), delay: 0.12)
                 return
             }
@@ -1486,7 +1750,7 @@ final class LauncherState: ObservableObject {
 
         let page = currentPage
         guard pages.indices.contains(page) else { return }
-        let list = pages[page].filter { $0.id != d }
+        let list = pages[page].filter { !lifted.contains($0.id) && $0.id != d }
         let gap = gapIndex(page: page, count: list.count)
         let cellIdx = geo.cellIndex(p)
         var shown: Int?
@@ -1499,7 +1763,7 @@ final class LauncherState: ObservableObject {
             let c = geo.center(cellIdx)
             let half = geo.iconSize * 0.62
             if abs(p.x - c.x) < half && p.y > c.y - half && p.y < c.y + half + Geo.labelBlock * 0.5 {
-                if dragItem?.appID != nil {
+                if dragGroup.allSatisfy({ $0.appID != nil }) {
                     if case .merge(_, _, let tid, _) = target, tid == list[s].id { cancelDwell(); return }
                     propose(.merge(page: page, index: s, id: list[s].id, gap: gap), delay: 0.35)
                 } else {
@@ -1555,10 +1819,10 @@ final class LauncherState: ObservableObject {
         guard np >= 0 else { return }
         if np >= pages.count {
             // 最后一页再往右拖：新开一页
-            guard pages.indices.contains(currentPage), pages[currentPage].contains(where: { $0.id != d }) else { return }
+            guard pages.indices.contains(currentPage), pages[currentPage].contains(where: { !lifted.contains($0.id) && $0.id != d }) else { return }
             pages.append([])
         }
-        let count = pages[np].filter { $0.id != d }.count
+        let count = pages[np].filter { !lifted.contains($0.id) && $0.id != d }.count
         withAnimation(pageSpring) {
             currentPage = np
             target = .gap(page: np, index: count)
@@ -1570,45 +1834,88 @@ final class LauncherState: ObservableObject {
         stopEdgeFlip()
         guard draggingID != nil, !landing else { return }
         var dest: CGPoint?
-        var merging = false
+        var endScale: CGFloat = 1
+        var vanish = false                        // 飞进文件夹：边缩小边淡掉
+        var ghostEnd: [GhostPose]? = nil          // 一起拖的落到哪里（nil = 回到原来的位置）
+        let s = drag.iconSize, n = drag.extras.count
+        /// 落进文件夹图标：第 first 个小格开始，一个个飞进去、缩成小图标
+        func intoFolder(_ c: CGPoint, first: Int, grow: CGFloat) {
+            let (o, sc) = DragModel.miniSlot(first, size: s)
+            dest = CGPoint(x: c.x + o.x * grow, y: c.y + o.y * grow)
+            endScale = sc * grow
+            vanish = true
+            ghostEnd = (0..<n).map { k in
+                let (ok, sk) = DragModel.miniSlot(first + 1 + k, size: s)
+                return GhostPose(start: CGPoint(x: c.x + ok.x * grow, y: c.y + ok.y * grow), scale: sk * grow, opacity: 0)
+            }
+        }
         switch target {
         case .gap(let p, let g) where p == currentPage && g < geo.perPage:
             dest = geo.center(g)
-        case .merge(let p, let i, _, let gap) where p == currentPage:
+            ghostEnd = (0..<n).map { k in
+                let slot = g + 1 + k
+                return slot < geo.perPage ? GhostPose(start: geo.center(slot)) : GhostPose(start: geo.center(g), scale: 0.6, opacity: 0)
+            }
+        case .merge(let p, let i, let tid, let gap) where p == currentPage:
             let slot = (gap != nil && i >= gap!) ? i + 1 : i
-            dest = geo.center(slot)
-            merging = true
+            if tid.hasPrefix("folder:"), let f = findFolder(String(tid.dropFirst(7))) {
+                intoFolder(geo.center(slot), first: f.apps.filter { !lifted.contains($0) }.count, grow: 1.16)   // 文件夹这时放大着
+            } else {
+                intoFolder(geo.center(slot), first: 1, grow: 1)   // 两个 App 合成新文件夹：原来那个是第一个小格
+            }
         case .folderGap(let g):
-            let fg = folderGeo, c = fg.center(g)
-            dest = CGPoint(x: fg.panel.minX + c.x - CGFloat(folderPage) * fg.panel.width, y: fg.panel.minY + c.y)
+            let fg = folderGeo
+            func at(_ i: Int) -> CGPoint {
+                let c = fg.center(i)
+                return CGPoint(x: fg.panel.minX + c.x - CGFloat(folderPage) * fg.panel.width, y: fg.panel.minY + c.y)
+            }
+            dest = at(g)
+            let visible = (folderPage * fg.perPage)..<((folderPage + 1) * fg.perPage)
+            ghostEnd = (0..<n).map { k in visible.contains(g + 1 + k) ? GhostPose(start: at(g + 1 + k)) : GhostPose(start: at(g), scale: 0.6, opacity: 0) }
         case .none where dragFolderID == nil && dragSource.page == currentPage:
             dest = geo.center(dragSource.index)
         default:
             dest = nil
         }
         landing = true
-        withAnimation(.easeOut(duration: 0.15)) {
+        quietInsert = true
+        let group = n > 0
+        let anim: Animation = SystemLook.reduceMotion ? .easeOut(duration: 0.15)
+            : group ? .spring(response: 0.3, dampingFraction: 0.88)
+            : vanish ? .easeInOut(duration: 0.22) : .easeOut(duration: 0.15)
+        withAnimation(anim) {
             if let dest { drag.location = dest }
-            drag.scale = merging ? 0.5 : 1
-            if merging || dest == nil { drag.opacity = 0 }
+            drag.scale = vanish ? endScale : 1
+            if vanish || dest == nil { drag.opacity = 0 }
+            if group {   // 一起拖的从那一摞里散开，飞到各自落下的位置
+                if let ghostEnd { drag.poses = ghostEnd }
+                drag.gather = 0
+            }
         }
         let work = DispatchWorkItem { [weak self] in self?.completeLanding() }
         landingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (group ? 0.27 : vanish ? 0.23 : 0.16), execute: work)
     }
 
     private var landingWork: DispatchWorkItem?
-    private func completeLanding() {
+    private func completeLanding(instant: Bool = false) {
         landingWork?.cancel()
         landingWork = nil
         guard landing else { return }
-        commitDrop()
+        commitDrop(animated: !instant)
         drag.item = nil
+        drag.extras = []
+        drag.poses = []
+        drag.gather = 0
         draggingID = nil
         dragFolderID = nil
         dragItem = nil
+        dragGroup = []
+        lifted = []
         target = .none
         landing = false
+        // 落下的图标重新回到网格里：这一次界面更新时还不弹（替身已经飞到位了），之后照常
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in if self?.landing == false { self?.quietInsert = false } }
         if editingByDrag { editingByDrag = false; setEditing(false) }
     }
 
@@ -1617,7 +1924,7 @@ final class LauncherState: ObservableObject {
         guard landing else { return }
         var t = Transaction()
         t.disablesAnimations = true
-        withTransaction(t) { completeLanding() }
+        withTransaction(t) { completeLanding(instant: true) }
     }
 
     func cancelDrag() {
@@ -1625,11 +1932,17 @@ final class LauncherState: ObservableObject {
         stopEdgeFlip()
         guard draggingID != nil else { return }
         drag.item = nil
+        drag.extras = []
+        drag.poses = []
+        drag.gather = 0
         draggingID = nil
         dragFolderID = nil
         dragItem = nil
+        dragGroup = []
+        lifted = []
         target = .none
         landing = false
+        quietInsert = false
         pages = normalized(pages)
         editingByDrag = false
         editing = false
@@ -1650,36 +1963,51 @@ final class LauncherState: ObservableObject {
         return nil
     }
 
-    private func commitDrop() {
+    private func commitDrop(animated: Bool) {
         guard let d = draggingID else { return }
+        let ids = (dragGroup.isEmpty ? [dragItem ?? .app(d)] : dragGroup).map(\.id)
         var ps = pages
+        var merged = false
         switch target {
         case .gap(let p, let g):
-            guard let item = removing(d, from: &ps) else { break }
+            let items = ids.compactMap { removing($0, from: &ps) }
+            guard !items.isEmpty else { break }
             while ps.count <= p { ps.append([]) }
-            ps[p].insert(item, at: min(g, ps[p].count))
+            ps[p].insert(contentsOf: items, at: min(g, ps[p].count))
         case .merge(_, _, let tid, _):
-            guard let item = removing(d, from: &ps), case .app(let a) = item, let loc = locate(tid, in: ps) else { break }
+            let add = ids.compactMap { removing($0, from: &ps)?.appID }
+            guard !add.isEmpty, let loc = locate(tid, in: ps) else { break }
             switch ps[loc.page][loc.index] {
             case .folder(var f):
-                f.apps.append(a)
+                f.apps.append(contentsOf: add)
                 ps[loc.page][loc.index] = .folder(f)
             case .app(let t):
-                ps[loc.page][loc.index] = .folder(Folder(id: UUID().uuidString, name: suggestName(t, a), apps: [t, a]))
+                ps[loc.page][loc.index] = .folder(Folder(id: UUID().uuidString, name: suggestName(t, add[0]), apps: [t] + add))
             }
+            merged = true
         case .folderGap(let g):
             guard let fid = dragFolderID, let loc = locate("folder:" + fid, in: ps),
-                  case .folder(var f) = ps[loc.page][loc.index], let j = f.apps.firstIndex(of: d) else { break }
-            f.apps.remove(at: j)
-            f.apps.insert(d, at: min(g, f.apps.count))
+                  case .folder(var f) = ps[loc.page][loc.index] else { break }
+            let moving = ids.filter { f.apps.contains($0) }
+            f.apps.removeAll { moving.contains($0) }
+            f.apps.insert(contentsOf: moving, at: min(g, f.apps.count))
             ps[loc.page][loc.index] = .folder(f)
         case .none:
-            if dragFolderID != nil, openFolderID == nil, let item = removing(d, from: &ps) {
+            if dragFolderID != nil, openFolderID == nil {
+                let items = ids.compactMap { removing($0, from: &ps) }
                 while ps.count <= currentPage { ps.append([]) }
-                ps[currentPage].append(item)
+                ps[currentPage].append(contentsOf: items)
             }
         }
-        pages = normalized(ps)
+        // 放进文件夹后选中的都不在外面了，清掉；挪位置的还选着，可以接着拖
+        if merged { picked = [] }
+        quietInsert = !merged   // 新合成的文件夹弹一下出来；挪位置的替身已经飞到位，直接接上
+        let next = normalized(ps)
+        if animated && !SystemLook.reduceMotion {
+            withAnimation(dropSpring) { pages = next }   // 合成文件夹空出来的位置：后面的图标弹簧补上
+        } else {
+            pages = next
+        }
         if let p = pageOf(d) { currentPage = p }
         currentPage = min(currentPage, pages.count - 1)
         save()
@@ -1697,6 +2025,8 @@ final class LauncherState: ObservableObject {
         ContentSearch.shared.warm()
         WebSearch.refresh()   // 浏览器里换了搜索引擎跟着变
         cancelDrag()
+        picked = []
+        marquee = nil
         searchActive = false
         openedForSearch = false
         clipOpen = false
@@ -1713,6 +2043,8 @@ final class LauncherState: ObservableObject {
     }
     func afterHide() {
         cancelDrag()
+        picked = []
+        marquee = nil
         searchActive = false
         searchPull = 0
         clipOpen = false
@@ -2134,15 +2466,27 @@ final class LauncherState: ObservableObject {
 
     /// 打开时看一眼启动台背后，重算图标名字的样子（在后台算，几十毫秒，图标淡入前就好了）。
     /// 没有「屏幕录制」权限、开了「降低透明度」（玻璃不透明了）：用系统文字颜色
-    func refreshLabelInk(screen: CGRect, below window: CGWindowID) {
-        guard !SystemLook.reduceTransparency, Backdrop.allowed else { labelInk = nil; return }
+    /// 同时看背后有多亮（glare）：白色壁纸、白色窗口多时，背景玻璃压暗一点点、玻璃面板加一圈细边和影子，字和图标更清楚。
+    /// 没有「屏幕录制」权限时按窗口位置和壁纸估；开了「降低透明度」（玻璃不透明了）就不用帮
+    func refreshLabelInk(screen: CGRect, below window: CGWindowID, on nsScreen: NSScreen?) {
+        let opaque = SystemLook.reduceTransparency
+        let canSee = !opaque && Backdrop.allowed
+        if !canSee { labelInk = nil }
         let dark = SystemLook.dark, tint = SystemLook.glassTint
         let grid = geo.gridRect, size = geo.size
+        let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let ink = Backdrop.sample(screen: screen, below: window).map { map in
+            let map = canSee ? Backdrop.sample(screen: screen, below: window) : nil
+            let ink = map.map { map in
                 Ink.forBackdrop(map.cells(in: grid, size: size).map { Backdrop.throughGlass($0, dark: dark, tint: tint) })
             }
-            DispatchQueue.main.async { if let self, self.labelInk != ink { self.labelInk = ink } }
+            let lum = map?.meanLum ?? Backdrop.brightness(screen: screen, below: window, dark: dark, wallpaper: wall)
+            let glare = opaque ? 0 : Backdrop.glare(lum)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if canSee, self.labelInk != ink { self.labelInk = ink }
+                if abs(self.glare - glare) > 0.02 { withAnimation(.easeOut(duration: 0.2)) { self.glare = glare } }
+            }
         }
     }
 }

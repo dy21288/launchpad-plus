@@ -45,6 +45,7 @@ struct LauncherView: View {
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { FolderLayer(s: s) }
                     .transition(SystemLook.reduceMotion ? .opacity : .scale(scale: 0.14, anchor: s.folderAnchor).combined(with: .opacity))
             }
+            if let r = s.marquee { MarqueeBox(rect: r) }
             DragLayer(drag: s.drag, s: s)
         }
         .frame(width: g.W, height: g.H, alignment: .topLeading)
@@ -61,8 +62,37 @@ struct LauncherBackground: View {
     var body: some View {
         Rectangle().fill(Color.clear)
             .glassEffect(.regular, in: Rectangle())
+            // 背后很亮（白色壁纸、一屏白色窗口）：玻璃上再压一层很淡的暗色（最多 9%，深色模式 16%），
+            // 白色图标、玻璃面板、搜索框和背景分得开；一般的背景（glare 0）一点不加
+            .overlay(Color.black.opacity((SystemLook.dark ? 0.16 : 0.09) * s.glare))
             .frame(width: s.geo.W, height: s.geo.H)
             .ignoresSafeArea()
+    }
+}
+
+/// 背后很亮时给玻璃加一圈细边和一点影子，边缘看得清；平时（glare 0）什么都不加
+struct GlassRim<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let glare: Double
+    var shadow = true
+    func body(content: Content) -> some View {
+        content
+            .overlay(shape.strokeBorder(Color.black.opacity(0.1 * glare), lineWidth: 0.5))
+            .shadow(color: .black.opacity(shadow ? 0.13 * glare : 0), radius: 9, y: 3)
+    }
+}
+
+/// 框选的选框：和访达一样的半透明框，浅色 / 深色模式都看得清
+struct MarqueeBox: View {
+    let rect: CGRect
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        shape.fill(Color.primary.opacity(0.1))
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.35), lineWidth: 1))
+            .frame(width: max(1, rect.width), height: max(1, rect.height))
+            .position(x: rect.midX, y: rect.midY)
+            .allowsHitTesting(false)
+            .transition(.opacity)
     }
 }
 
@@ -87,12 +117,13 @@ struct MainLayer: View {
         ZStack(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 ForEach(s.tiles) { t in
-                    TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge,
+                    TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
                              pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
-                             editing: editing, deletable: s.isDeletable(t.item), exclude: s.draggingID,
-                             icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, ink: s.labelInk)
+                             editing: editing, deletable: s.isDeletable(t.item), exclude: s.lifted,
+                             icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, ink: s.labelInk, glare: s.glare)
                         .opacity(t.hidden ? 0 : 1)
                         .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
+                        .transition(TileView.transition(quiet: s.quietInsert))
                 }
             }
             .frame(width: g.W, height: g.H, alignment: .topLeading)
@@ -111,35 +142,56 @@ struct TileView: View {
     let name: String
     var selected = false
     var merge = false
+    var picked = false
     var pressed = false
     var badge: String? = nil
     var fresh = false
     var editing = false
     var deletable = false
-    var exclude: String? = nil
+    var exclude: Set<String> = []
     @ObservedObject var icons: IconStore
     let iconSize: CGFloat
     let labelWidth: CGFloat
     var ink: Ink? = nil   // 名字的样子：平时按背后算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
+    var glare: Double = 0
+
+    /// 图标出现 / 消失：新合成的文件夹从小一点弹出来；一起拖的图标被拿起时马上让给飞走的替身
+    static func transition(quiet: Bool) -> AnyTransition {
+        quiet ? .identity : .asymmetric(insertion: .scale(scale: 0.8).combined(with: .opacity),
+                                        removal: .opacity.animation(.easeOut(duration: 0.06)))
+    }
 
     var body: some View {
+        let isFolder = item.folder != nil
         VStack(spacing: 6) {
             ZStack {
-                if selected {   // 方向键选中：图标后面浮起一块系统玻璃（稍微着点色）；往上收一点，不压下面的名字
+                if selected && !picked {   // 方向键选中：图标后面浮起一块系统玻璃（稍微着点色）；往上收一点，不压下面的名字
                     let shape = RoundedRectangle(cornerRadius: iconSize * 0.26, style: .continuous)
                     shape.fill(Color.clear)
                         .glassEffect(.regular.tint(Color.primary.opacity(0.18)), in: shape)
                         .frame(width: iconSize + 16, height: iconSize + 14)
                         .offset(y: -2)
                 }
-                if merge {
-                    RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
-                        .fill(Color.white.opacity(0.3))
-                        .frame(width: iconSize * 0.98, height: iconSize * 0.98)
+                if picked {   // 框选 / ⌘ 点选选中：和访达一样，图标后面一块淡淡的选中色圆角块（多个一起不用玻璃，免得拖慢）
+                    let shape = RoundedRectangle(cornerRadius: iconSize * 0.26, style: .continuous)
+                    shape.fill(Color.accentColor.opacity(0.2))
+                        .overlay(shape.strokeBorder(Color.accentColor.opacity(0.55), lineWidth: 1.5))
+                        .frame(width: iconSize + 16, height: iconSize + 14)
+                        .offset(y: -2)
+                        .transition(.scale(scale: 0.88).combined(with: .opacity))
+                }
+                if merge && !isFolder {
+                    // 要合成文件夹：目标图标后面长出一块液态玻璃底板（和文件夹的一样），图标缩进去，像文件夹张开等着收
+                    let shape = RoundedRectangle(cornerRadius: iconSize * 0.23, style: .continuous)
+                    shape.fill(Color.clear)
+                        .glassEffect(.regular, in: shape)
+                        .modifier(GlassRim(shape: shape, glare: max(glare, 0.35)))
+                        .frame(width: iconSize * 1.02, height: iconSize * 1.02)
+                        .transition(.scale(scale: 0.62).combined(with: .opacity))
                 }
                 icon
                     .colorMultiply(pressed ? Color(white: 0.55) : .white)   // 按下时变暗
-                    .scaleEffect(merge ? 0.82 : 1)
+                    .scaleEffect(merge ? (isFolder ? 1.16 : 0.74) : 1)     // 文件夹张大一点等着收；App 缩进玻璃底板里
             }
             .frame(width: iconSize, height: iconSize)
             .overlay(alignment: .topTrailing) {
@@ -150,7 +202,7 @@ struct TileView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if editing && deletable {
+                if editing && deletable && !merge {
                     DeleteBadge()
                         .offset(x: iconSize * 0.14 - 11, y: iconSize * 0.14 - 11)
                         .transition(.scale(scale: 0.2).combined(with: .opacity))
@@ -158,21 +210,27 @@ struct TileView: View {
             }
             HStack(spacing: 4) {
                 if fresh {   // 新装或刚更新的 App，名字前一个蓝点
-                    Circle().fill(Color(red: 0.04, green: 0.52, blue: 1)).frame(width: 7, height: 7)
+                    Circle().fill(picked ? Color.white : Color(red: 0.04, green: 0.52, blue: 1)).frame(width: 7, height: 7)
                 }
                 Text(name)
                     .font(.system(size: 13))
-                    .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                    .foregroundStyle(picked ? AnyShapeStyle(Color.white) : ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+            .padding(.horizontal, picked ? 6 : 0)
+            .padding(.vertical, picked ? 1 : 0)
+            .background {   // 选中的名字：和访达一样放在选中色的胶囊里，白字
+                if picked { Capsule().fill(Color.accentColor).transition(.opacity) }
+            }
             .frame(maxWidth: max(20, labelWidth))
             .frame(width: max(20, labelWidth), height: 16)
-            .shadow(color: ink?.shadow ?? .clear, radius: ink?.blur ?? 0, y: (ink?.dark ?? true) ? 0 : 1)
+            .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: (ink?.dark ?? true) ? 0 : 1)
         }
-        .modifier(Jiggle(on: editing, seed: item.id))
-        .animation(.easeInOut(duration: 0.18), value: merge)
+        .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
+        .animation(SystemLook.reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.68), value: merge)
         .animation(.easeOut(duration: 0.12), value: selected)
+        .animation(.easeOut(duration: 0.14), value: picked)
         .animation(.easeOut(duration: pressed ? 0.06 : 0.2), value: pressed)
     }
 
@@ -181,7 +239,7 @@ struct TileView: View {
         case .app(let id):
             AppIcon(icons: icons, id: id, size: iconSize)
         case .folder(let f):
-            FolderIcon(apps: f.apps.filter { $0 != exclude }, icons: icons, size: iconSize, flat: editing)
+            FolderIcon(apps: f.apps.filter { !exclude.contains($0) }, icons: icons, size: iconSize, flat: editing && !merge, glare: glare)
         }
     }
 }
@@ -223,6 +281,7 @@ struct FolderIcon: View {
     @ObservedObject var icons: IconStore
     let size: CGFloat
     var flat = false   // 抖动时：液态玻璃转起来每一帧都要重新取背后的画面，会忽大忽小地闪，换成普通的半透明底板
+    var glare: Double = 0
     var body: some View {
         let bg = size * 0.8
         let pad = bg * 0.11, gap = bg * 0.05
@@ -231,8 +290,10 @@ struct FolderIcon: View {
         ZStack {
             if flat {
                 shape.fill(Color.white.opacity(0.26)).overlay(shape.stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+                    .modifier(GlassRim(shape: shape, glare: glare, shadow: false))
             } else {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 文件夹底板：一小块液态玻璃
+                    .modifier(GlassRim(shape: shape, glare: glare, shadow: false))   // 背后很亮时加一圈细边，白底上也看得出是文件夹
             }
             VStack(spacing: gap) {
                 ForEach(0..<3, id: \.self) { r in
@@ -305,10 +366,14 @@ struct SearchBox: View {
         let empty = s.query.isEmpty && !s.composing
         let h = s.geo.searchRect.height
         let strong = SystemLook.increaseContrast      // 系统「增强对比度」开着：提示字和放大镜也用实心
+        // 背后很亮时提示字和放大镜深一点（白底玻璃上浅灰字发虚）
+        let hint: AnyShapeStyle = strong ? AnyShapeStyle(.primary)
+            : s.glare > 0.3 ? AnyShapeStyle(Color.primary.opacity(0.62 + 0.12 * s.glare)) : AnyShapeStyle(.secondary)
         ZStack(alignment: .leading) {
             // 系统液态玻璃圆角条
             let shape = RoundedRectangle(cornerRadius: Geo.searchCorner, style: .continuous)
             shape.fill(Color.clear).glassEffect(.regular, in: shape)
+                .modifier(GlassRim(shape: shape, glare: s.glare))
                 .frame(height: h)
             SearchFieldRep(s: s)
                 .padding(.leading, 44)
@@ -317,11 +382,11 @@ struct SearchBox: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(hint)
                 if empty {
                     Text(L("搜索内容  ↑↓ 最近拷贝", "Search  ↑↓ Recent Copies", "Buscar  ↑↓ Copias recientes", "بحث  ↑↓ النسخ الأخيرة"))
                         .font(.system(size: 19))
-                        .foregroundStyle(strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(hint)
                         .padding(.leading, 6)
                 }
             }
@@ -448,12 +513,13 @@ struct FolderLayer: View {
 
                 ZStack(alignment: .topLeading) {
                     ForEach(s.folderTiles) { t in
-                        TileView(item: t.item, name: s.name(of: t.item), selected: t.selected,
+                        TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, picked: t.picked,
                                  pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
                                  editing: s.editing, deletable: s.isDeletable(t.item),
                                  icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8)
                             .opacity(t.hidden ? 0 : 1)
                             .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
+                            .transition(TileView.transition(quiet: s.quietInsert))
                     }
                 }
                 .frame(width: fg.panel.width, height: fg.panel.height, alignment: .topLeading)
@@ -462,6 +528,7 @@ struct FolderLayer: View {
                 .clipShape(shape)
                 .background {   // 系统液态玻璃
                     shape.fill(Color.clear).glassEffect(.regular, in: shape)
+                        .modifier(GlassRim(shape: shape, glare: s.glare))
                 }
                 .position(x: fg.panel.midX, y: fg.panel.midY)
 
@@ -480,14 +547,93 @@ struct DragLayer: View {
     let s: LauncherState
     var body: some View {
         if let item = drag.item {
-            TileView(item: item, name: s.name(of: item), exclude: nil, icons: s.icons,
-                     iconSize: drag.iconSize, labelWidth: drag.labelWidth, ink: s.labelInk)
-                .scaleEffect(drag.scale)
-                .opacity(drag.opacity)
-                .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
-                .position(x: drag.location.x, y: drag.location.y + Geo.labelBlock / 2)
-                .allowsHitTesting(false)
+            let S = drag.iconSize
+            let anchor = UnitPoint(x: 0.5, y: (S / 2) / (S + Geo.labelBlock))   // 以图标中心缩放（名字在下面）
+            ZStack(alignment: .topLeading) {
+                // 一起拖的：从原位飞过来叠在按住的这个下面（最多露 3 个），松手时散开、飞到各自落下的地方
+                ForEach(Array(zip(drag.extras.prefix(12), drag.poses.prefix(12)).enumerated()), id: \.element.0.id) { k, pair in
+                    let (off, angle) = DragModel.stack(k, S)
+                    GhostIcon(item: pair.0, icons: s.icons, size: S)
+                        .modifier(Gather(progress: drag.gather, pose: pair.1, angle: angle,
+                                         end: CGPoint(x: drag.location.x + off.x * drag.scale, y: drag.location.y + off.y * drag.scale),
+                                         endScale: drag.scale, endOpacity: k < 3 ? drag.opacity : 0))
+                        .zIndex(Double(-k))
+                }
+                TileView(item: item, name: s.name(of: item), icons: s.icons,
+                         iconSize: S, labelWidth: drag.labelWidth, ink: s.labelInk)
+                    .scaleEffect(drag.scale, anchor: anchor)
+                    .opacity(drag.opacity)
+                    .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+                    .position(x: drag.location.x, y: drag.location.y + Geo.labelBlock / 2)
+                    .zIndex(1)
+                if !drag.extras.isEmpty {   // 一共拖着几个：右上角一个选中色的数字，和访达一样
+                    CountBadge(n: drag.extras.count + 1, size: max(20, S * 0.3))
+                        .scaleEffect(drag.gather)
+                        .opacity(Double(drag.gather) * drag.opacity)
+                        .position(x: drag.location.x + S * 0.4 * drag.scale, y: drag.location.y - S * 0.4 * drag.scale)
+                        .zIndex(2)
+                }
+            }
+            .frame(width: s.geo.W, height: s.geo.H, alignment: .topLeading)
+            .allowsHitTesting(false)
         }
+    }
+}
+
+/// 一起拖的图标：只有图标、不带名字（文件夹用普通底板，歪着时液态玻璃会闪）
+struct GhostIcon: View {
+    let item: Item
+    @ObservedObject var icons: IconStore
+    let size: CGFloat
+    var body: some View {
+        switch item {
+        case .app(let id): AppIcon(icons: icons, id: id, size: size)
+        case .folder(let f): FolderIcon(apps: f.apps, icons: icons, size: size, flat: true)
+        }
+    }
+}
+
+/// 聚拢进度 0 = 在 pose（原位 / 落下的位置），1 = 叠在鼠标下面那一摞里。
+/// 位置、大小、不透明度跟着进度一起走；摞的位置跟着鼠标，松手时也跟着按住的那个一起动画过去
+struct Gather: ViewModifier, Animatable {
+    var progress: CGFloat
+    let pose: GhostPose
+    let angle: Double
+    var end: CGPoint
+    var endScale: CGFloat
+    var endOpacity: Double
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<Double, AnimatablePair<CGFloat, CGFloat>>> {
+        get { AnimatablePair(AnimatablePair(progress, endScale), AnimatablePair(endOpacity, AnimatablePair(end.x, end.y))) }
+        set {
+            progress = newValue.first.first; endScale = newValue.first.second
+            endOpacity = newValue.second.first; end = CGPoint(x: newValue.second.second.first, y: newValue.second.second.second)
+        }
+    }
+    func body(content: Content) -> some View {
+        let p = max(0, min(1, progress))
+        content
+            .scaleEffect(pose.scale + (endScale - pose.scale) * p)
+            .rotationEffect(.degrees(angle * Double(p)))
+            .opacity(pose.opacity + (endOpacity - pose.opacity) * Double(p))
+            .shadow(color: .black.opacity(0.22 * Double(p)), radius: 6, y: 3)
+            .position(x: pose.start.x + (end.x - pose.start.x) * progress, y: pose.start.y + (end.y - pose.start.y) * progress)
+    }
+}
+
+struct CountBadge: View {
+    let n: Int
+    let size: CGFloat
+    var body: some View {
+        Text("\(n)")
+            .font(.system(size: size * 0.55, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, size * 0.26)
+            .frame(minWidth: size, minHeight: size, maxHeight: size)
+            .background(Capsule().fill(Color.accentColor))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5))
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
     }
 }
 
@@ -501,6 +647,7 @@ struct SpotlightLayer: View {
         ZStack(alignment: .topLeading) {
             if !lay.rows.isEmpty {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 系统液态玻璃
+                .overlay(shape.strokeBorder(Color.black.opacity(0.1 * s.glare), lineWidth: 0.5))   // 背后很亮时加一圈细边
                 .frame(width: lay.panel.width, height: lay.panel.height)
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
                 .position(x: lay.panel.midX, y: lay.panel.midY)
