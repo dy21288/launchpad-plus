@@ -1,0 +1,939 @@
+// ⌘Tab 切换 App：照系统的做（最近用过的排前面），快按一下直接切、不闪面板；不需要任何授权
+import AppKit
+import SwiftUI
+import Carbon
+import IOKit.hidsystem
+
+// MARK: - 面板
+
+struct SwitchItem: Identifiable {
+    let id: pid_t
+    let app: NSRunningApplication
+    let name: String
+    let icon: NSImage
+    var badge: String?
+}
+
+final class SwitcherModel: ObservableObject {
+    @Published var items: [SwitchItem] = []
+    @Published var selected = 0
+    @Published var iconSize: CGFloat = 96
+}
+
+/// 尺寸照系统 ⌘Tab 量出来的（13 寸 MacBook Air 上图标 128）：格子 1.035s，选中框 1.055s，留白按比例
+struct SwitcherMetrics {
+    let s: CGFloat
+    var pitch: CGFloat { s * 1.035 }
+    var highlight: CGFloat { s * 1.055 }
+    var side: CGFloat { s * 0.16 }
+    var top: CGFloat { s * 0.19 }
+    var gap: CGFloat { 3 }
+    var label: CGFloat { 16 }
+    var bottom: CGFloat { s * 0.05 }
+    var corner: CGFloat { s * 0.26 }   // 液态玻璃面板：大圆角
+    func size(_ n: Int) -> CGSize {
+        CGSize(width: CGFloat(max(1, n)) * pitch + side * 2, height: top + highlight + gap + label + bottom)
+    }
+}
+
+struct SwitcherView: View {
+    @ObservedObject var m: SwitcherModel
+    var body: some View {
+        let M = SwitcherMetrics(s: m.iconSize)
+        let s = M.s
+        HStack(spacing: 0) {
+            ForEach(Array(m.items.enumerated()), id: \.element.id) { i, it in
+                VStack(spacing: M.gap) {
+                    ZStack {
+                        if i == m.selected {   // 选中：和系统一样，图标后面一块偏深的半透明圆角块
+                            RoundedRectangle(cornerRadius: s * 0.24, style: .continuous)
+                                .fill(Color.black.opacity(0.26))
+                                .frame(width: M.highlight, height: M.highlight)
+                        }
+                        Image(nsImage: it.icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: s, height: s)
+                            .overlay(alignment: .topTrailing) {
+                                if let b = it.badge {
+                                    BadgeView(text: b, size: s * 0.38).offset(x: -s * 0.03, y: s * 0.0)
+                                }
+                            }
+                    }
+                    .frame(width: M.pitch, height: M.highlight)
+                    Text(i == m.selected ? it.name : " ")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(width: M.pitch, height: M.label)
+                }
+            }
+        }
+        .padding(.horizontal, M.side)
+        .padding(.top, M.top)
+        .padding(.bottom, M.bottom)
+        // 系统自适应的磨砂液态玻璃：跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
+    }
+}
+
+final class SwitcherPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+    // 系统只给「看起来是当前窗口」的窗口画清透的液态玻璃，别的一律按没激活的样子画（发雾）。
+    // ⌘Tab 弹出时用的是别的 App，这块面板永远不是当前窗口：告诉系统按当前窗口的样子画，和系统 ⌘Tab 一样清透；键盘照样留在原来的 App
+    @objc func hasKeyAppearance() -> Bool { true }
+}
+
+// MARK: - 逻辑
+
+final class Switcher {
+    static let shared = Switcher()
+    let model = SwitcherModel()
+    /// 按住 ⌘Tab 超过这么久才显示面板；快按一下直接切过去，不闪一下面板
+    private let showDelay: TimeInterval = 0.08
+    private let iconSize: CGFloat = 128
+
+    private var panel: SwitcherPanel!
+    private var host: NSHostingView<AnyView>!
+    private var mru: [pid_t] = []
+    private var observers: [NSObjectProtocol] = []
+    private(set) var running = false
+    private var active = false
+    private var shown = false
+    private var poll: Timer?
+    private var showWork: DispatchWorkItem?
+    private var tabDownAt = CFTimeInterval.infinity
+    private var lastRepeat: CFTimeInterval = 0
+    private var mouseStart = CGPoint.zero
+    private var mouseWasDown = false
+
+    // 快捷键编号
+    private let kTab: UInt32 = 100, kShiftTab: UInt32 = 101
+    private let temp: [(UInt32, UInt32, Int)] = [   // 编号, 按键, 修饰键（按着 ⌘ 时才临时接管）
+        (110, 12, cmdKey),                 // Q 退出
+        (112, 53, cmdKey),                 // Esc 取消
+        (113, 123, cmdKey),                // ←
+        (114, 124, cmdKey),                // →
+        (115, 125, cmdKey),                // ↓ 看窗口
+        (116, 126, cmdKey),                // ↑ 看窗口
+        (117, 50, cmdKey),                 // ` 往回
+        (118, 50, cmdKey | shiftKey),      // ⇧` 往前
+        (119, 12, cmdKey | shiftKey),      // ⇧Q 也算退出
+        (121, 53, cmdKey | shiftKey),      // ⇧Esc
+    ]
+
+    // MARK: 系统的 ⌘Tab：接管时关掉，退出时还回去
+
+    private typealias SetHK = @convention(c) (Int32, Bool) -> Int32
+    private typealias IsHK = @convention(c) (Int32) -> Bool
+    private static let setSymbolic: SetHK? = {
+        guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSSetSymbolicHotKeyEnabled") else { return nil }
+        return unsafeBitCast(p, to: SetHK.self)
+    }()
+    private static let isSymbolic: IsHK? = {
+        guard let p = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSIsSymbolicHotKeyEnabled") else { return nil }
+        return unsafeBitCast(p, to: IsHK.self)
+    }()
+    /// 现在被启动台+ 关着的系统快捷键
+    private(set) static var held = Set<Int32>()
+
+    /// 系统快捷键开关：1 ⌘Tab，2 ⌘⇧Tab，64 聚焦搜索 ⌘空格。
+    /// on = 还给系统：按用户在「系统设置 → 键盘 → 键盘快捷键」里自己选的开或关（没改过就是开）
+    static func symbolic(_ id: Int32, _ on: Bool) {
+        if on { held.remove(id) } else { held.insert(id) }
+        _ = setSymbolic?(id, on ? userWants(id) : false)
+    }
+
+    static func systemSwitcher(_ on: Bool) {
+        symbolic(1, on)   // ⌘Tab
+        symbolic(2, on)   // ⌘⇧Tab
+    }
+
+    /// 用户在系统设置里给这个快捷键选的：开 / 关（没设过算开）
+    static func userWants(_ id: Int32) -> Bool {
+        let all = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any]
+        return ((all?[String(id)] as? [String: Any])?["enabled"] as? NSNumber)?.boolValue ?? true
+    }
+
+    /// 系统现在自己管着这个快捷键（启动台+ 卡住时守护进程还回去了）；钩子线程也要用
+    static func systemHas(_ id: Int32) -> Bool { isSymbolic?(id) ?? false }
+
+    /// 关着的又被打开了（启动台+ 卡住时守护进程先还给了系统，或者别的程序改了）：再关回来
+    static func reassert() {
+        guard let isSymbolic else { return }
+        for id in held where isSymbolic(id) { _ = setSymbolic?(id, false) }
+    }
+
+    func start() {
+        guard !running else { return }
+        if panel == nil { makePanel() }
+        Self.systemSwitcher(false)
+        guard registerTabKeys() else {
+            Store.log("⌘Tab 接管失败，已恢复系统切换器")
+            unregisterTabKeys()
+            Self.systemSwitcher(true)
+            return
+        }
+        // 点进远程 / 虚拟机后 ⌘Tab 要交给那边：备用快捷键先撤掉，出来再装回
+        KeyTap.shared.onRemoteChange["switcher"] = { [weak self] inRemote in
+            guard let self, self.running else { return }
+            if inRemote { self.unregisterTabKeys() } else { self.registerTabKeys() }
+        }
+        if KeyTap.shared.inRemote { unregisterTabKeys() }
+        // 有「辅助功能」权限时，在系统最底层接 ⌘Tab：远程控制、虚拟机这类会拦快捷键的 App 在前台时也能切回来
+        KeyTap.shared.onCmdTab = { [weak self] d in self?.press(d) }
+        KeyTap.shared.whileSwitching = { [weak self] code, shift in self?.tapKey(code, shift) ?? false }
+        KeyTap.shared.ensure()
+        seedMRU()
+        let nc = NSWorkspace.shared.notificationCenter
+        observers.append(nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self?.touch(a.processIdentifier)
+        })
+        observers.append(nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self.mru.removeAll { $0 == a.processIdentifier }
+            if self.active { self.refreshItems(keeping: true) }
+        })
+        running = true
+    }
+
+    func stop() {
+        guard running else { return }
+        if active { finish() }
+        KeyTap.shared.onCmdTab = nil
+        KeyTap.shared.whileSwitching = nil
+        KeyTap.shared.onRemoteChange["switcher"] = nil
+        unregisterTabKeys()
+        for o in observers { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        observers = []
+        Self.systemSwitcher(true)
+        running = false
+    }
+
+    /// 备用的 ⌘Tab 快捷键：底层接不到时（没开辅助功能、正在输密码）靠它
+    @discardableResult
+    private func registerTabKeys() -> Bool {
+        let a = HotKeys.register(kTab, code: 48, mods: UInt32(cmdKey)) { [weak self] in self?.press(1) }
+        let b = HotKeys.register(kShiftTab, code: 48, mods: UInt32(cmdKey | shiftKey)) { [weak self] in self?.press(-1) }
+        return a && b
+    }
+    private func unregisterTabKeys() {
+        HotKeys.unregister(kTab)
+        HotKeys.unregister(kShiftTab)
+    }
+
+    private func makePanel() {
+        panel = SwitcherPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 140),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
+        host = NSHostingView(rootView: AnyView(SwitcherView(m: model).environment(\.layoutDirection, .leftToRight)))   // 任何语言都从左往右排
+        host.userInterfaceLayoutDirection = .leftToRight
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+    }
+
+    // MARK: 最近使用顺序
+
+    private func seedMRU() {
+        var order: [pid_t] = []
+        if let f = NSWorkspace.shared.frontmostApplication { order.append(f.processIdentifier) }
+        let wins = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for w in wins where (w[kCGWindowLayer as String] as? Int) == 0 {
+            if let pid = w[kCGWindowOwnerPID as String] as? pid_t, !order.contains(pid) { order.append(pid) }
+        }
+        mru = order
+    }
+
+    private func touch(_ pid: pid_t) {
+        mru.removeAll { $0 == pid }
+        mru.insert(pid, at: 0)
+    }
+
+    private typealias ConnFn = @convention(c) () -> Int32
+    private typealias SpacesFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias OrderedInFn = @convention(c) (Int32, UInt32, UnsafeMutablePointer<UInt8>) -> Int32
+    private static let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+    private static let conn: ConnFn? = sky.flatMap { dlsym($0, "SLSMainConnectionID") }.map { unsafeBitCast($0, to: ConnFn.self) }
+    private static let spaces: SpacesFn? = sky.flatMap { dlsym($0, "SLSCopySpacesForWindows") }.map { unsafeBitCast($0, to: SpacesFn.self) }
+    private static let orderedIn: OrderedInFn? = sky.flatMap { dlsym($0, "SLSWindowIsOrderedIn") }.map { unsafeBitCast($0, to: OrderedInFn.self) }
+
+    /// 有真正窗口的 App：在屏幕上的、在别的桌面或全屏里的、最小化的、隐藏起来（⌘H）的都算；
+    /// 关掉窗口后 App 自己偷偷留着的隐形窗口（Claude、终端、浏览器这类）不算
+    private static func appsWithWindows(_ apps: [NSRunningApplication]) -> Set<pid_t> {
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var out = Set<pid_t>()
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t, !out.contains(pid),
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd),
+                  r.width >= 100, r.height >= 50, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { continue }
+            if (w[kCGWindowIsOnscreen as String] as? Bool) == true { out.insert(pid); continue }
+            // 不在屏幕上：还摆在别的桌面（或全屏）上才算。关掉后留着的隐形窗口已经撤下来了，只是还挂着原来桌面的记号
+            guard let conn, let spaces, let orderedIn, let wid = w[kCGWindowNumber as String] as? Int else { continue }
+            let c = conn()
+            var placed: UInt8 = 0
+            if orderedIn(c, UInt32(wid), &placed) == 0, placed != 0,
+               let s = spaces(c, 7, [wid] as CFArray)?.takeRetainedValue() as? [Any], !s.isEmpty { out.insert(pid) }
+        }
+        // 最小化的、整个 App 隐藏起来的窗口也撤下来了：问一下 App 自己（只问还没算进去的，最多等 0.1 秒）
+        for a in apps where !out.contains(a.processIdentifier) {
+            let ax = AXUIElementCreateApplication(a.processIdentifier)
+            AXUIElementSetMessagingTimeout(ax, 0.1)
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &v) == .success, let wins = v as? [AXUIElement] else { continue }
+            let real = wins.contains { w in
+                var sub: CFTypeRef?, mini: CFTypeRef?
+                AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &mini)
+                if (mini as? Bool) == true { return true }
+                AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &sub)
+                // 隐藏起来时有的 App（比如终端）把普通窗口报成对话框
+                return a.isHidden && [kAXStandardWindowSubrole as String, kAXDialogSubrole as String].contains(sub as? String ?? "")
+            }
+            if real { out.insert(a.processIdentifier) }
+        }
+        return out
+    }
+
+    private func buildItems() -> [SwitchItem] {
+        let me = ProcessInfo.processInfo.processIdentifier
+        // 只列有窗口的 App：后台跑着、没有窗口的（比如 Python、关掉窗口的终端 / Chrome / Claude）不出现
+        let running = NSWorkspace.shared.runningApplications.filter {
+            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != me
+        }
+        var withWindows = Self.appsWithWindows(running)
+        // 启动台+ 自己也照窗口算：平时没窗口不出现；设置窗口开着（或缩在程序坞里）时和别的 App 一样出现
+        if Self.ownWindows.isEmpty == false { withWindows.insert(me) }
+        var apps = (running + [NSRunningApplication.current]).filter { withWindows.contains($0.processIdentifier) }
+        let rank = Dictionary(mru.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        apps.sort { (rank[$0.processIdentifier] ?? Int.max) < (rank[$1.processIdentifier] ?? Int.max) }
+        return apps.map { a in
+            SwitchItem(id: a.processIdentifier, app: a, name: a.localizedName ?? "",
+                       icon: a.icon ?? NSWorkspace.shared.icon(forFile: a.bundleURL?.path ?? "/"),
+                       badge: Badges.label(for: a))
+        }
+    }
+
+    private func refreshItems(keeping: Bool) {
+        let cur = model.items.indices.contains(model.selected) ? model.items[model.selected].id : nil
+        let items = buildItems()
+        guard !items.isEmpty else { finish(); return }
+        model.items = items
+        if keeping, let cur, let i = items.firstIndex(where: { $0.id == cur }) { model.selected = i }
+        model.selected = min(model.selected, items.count - 1)
+        if shown { layoutPanel() }
+    }
+
+    // MARK: 按键
+
+    private func press(_ dir: Int) {
+        tabDownAt = CACurrentMediaTime()
+        lastRepeat = tabDownAt
+        if active { move(dir); return }
+        Badges.reloadNotificationPrefs()
+        let items = buildItems()
+        guard !items.isEmpty else { return }
+        model.items = items
+        model.iconSize = iconSize
+        // 当前在用的排第一个，所以第一下选第二个（上一个用过的）
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if items.first?.id == front {
+            model.selected = dir > 0 ? min(1, items.count - 1) : items.count - 1
+        } else {
+            model.selected = dir > 0 ? 0 : items.count - 1
+        }
+        active = true
+        KeyTap.shared.whileSwitchingActive = true
+        for (id, code, mods) in temp {
+            HotKeys.register(id, code: code, mods: UInt32(mods)) { [weak self] in self?.tempKey(id) }
+        }
+        mouseStart = NSEvent.mouseLocation
+        mouseWasDown = NSEvent.pressedMouseButtons & 1 == 1
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        poll = t
+        if showDelay <= 0 {
+            showPanel()
+        } else {
+            let w = DispatchWorkItem { [weak self] in self?.showPanel() }
+            showWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + showDelay, execute: w)
+        }
+    }
+
+    private func tempKey(_ id: UInt32) {
+        guard active else { return }
+        switch id {
+        case 110, 119:   // 退出选中的 App
+            if let it = current { it.app.terminate() }
+        case 112, 121: finish()
+        case 113, 117: move(-1)
+        case 114, 118: move(1)
+        case 115, 116:   // 切过去并显示它的所有窗口（App Exposé）
+            let it = current
+            finish()
+            if let it {
+                Self.activate(it.app, restore: false)   // 所有窗口里本来就看得到缩下去的
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { Self.dock("com.apple.expose.front.awake") }
+            }
+        default: break
+        }
+    }
+
+    /// 底层接到的切换中按键：Q Esc ← → ↓ ↑ `
+    private func tapKey(_ code: Int, _ shift: Bool) -> Bool {
+        guard active, let id = Self.switchingKey(code, shift) else { return false }
+        tempKey(id)
+        return true
+    }
+
+    /// 切换中按的键对应哪个动作（Q 退出、Esc 取消、方向键、` 往回）；钩子线程也要用
+    static func switchingKey(_ code: Int, _ shift: Bool) -> UInt32? {
+        [12: 110, 53: 112, 123: 113, 124: 114, 125: 115, 126: 116, 50: shift ? 118 : 117][code]
+    }
+
+    private var current: SwitchItem? {
+        model.items.indices.contains(model.selected) ? model.items[model.selected] : nil
+    }
+
+    private func move(_ dir: Int) {
+        let n = model.items.count
+        guard n > 0 else { return }
+        model.selected = ((model.selected + dir) % n + n) % n
+    }
+
+    private func tick() {
+        let flags = CGEventSource.flagsState(.combinedSessionState).union(CGEventSource.flagsState(.hidSystemState))
+        if !flags.contains(.maskCommand) { commit(); return }
+        // 按住 Tab 不放：连续往后（或带 ⇧ 往前）；底层接管时系统的自动连按会直接送过来，不用自己算
+        if KeyTap.shared.running {
+            tabDownAt = .infinity
+        } else if CGEventSource.keyState(.combinedSessionState, key: 48) {
+            let now = CACurrentMediaTime()
+            if now - tabDownAt > 0.35 && now - lastRepeat > 0.07 {
+                lastRepeat = now
+                move(flags.contains(.maskShift) ? -1 : 1)
+            }
+        } else {
+            tabDownAt = .infinity
+        }
+        guard shown else { return }
+        // 鼠标：移动到哪个图标就选哪个，点一下就切过去
+        let p = NSEvent.mouseLocation
+        let f = panel.frame
+        let down = NSEvent.pressedMouseButtons & 1 == 1
+        if f.contains(p) {
+            if hypot(p.x - mouseStart.x, p.y - mouseStart.y) > 2, let i = index(at: p) { model.selected = i }
+            if down && !mouseWasDown, let i = index(at: p) {
+                model.selected = i
+                commit()
+                return
+            }
+        }
+        mouseWasDown = down
+    }
+
+    private func index(at p: CGPoint) -> Int? {
+        let M = SwitcherMetrics(s: model.iconSize)
+        let x = p.x - panel.frame.minX - M.side
+        guard x >= 0 else { return nil }
+        let i = Int(x / M.pitch)
+        return model.items.indices.contains(i) ? i : nil
+    }
+
+    private func commit() {
+        let it = current
+        finish()
+        if let it { Self.activate(it.app) }
+    }
+
+    private func finish() {
+        active = false
+        KeyTap.shared.whileSwitchingActive = false
+        poll?.invalidate()
+        poll = nil
+        showWork?.cancel()
+        showWork = nil
+        for (id, _, _) in temp { HotKeys.unregister(id) }
+        hidePanel()
+    }
+
+    // MARK: 显示
+
+    private func layoutPanel() {
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let f = screen.frame
+        let n = model.items.count
+        // App 多了放不下就整体缩小（和系统一样一排放完），最宽占屏幕 90%
+        var s = iconSize
+        let maxW = f.width * 0.9
+        if SwitcherMetrics(s: s).size(n).width > maxW { s = max(32, maxW / (CGFloat(max(1, n)) * 1.035 + 0.32)) }
+        if model.iconSize != s { model.iconSize = s }
+        let size = SwitcherMetrics(s: s).size(n)
+        panel.setFrame(NSRect(x: f.midX - size.width / 2, y: f.midY - size.height / 2, width: size.width, height: size.height), display: true)
+    }
+
+    private func showPanel() {
+        guard active else { return }
+        shown = true
+        layoutPanel()
+        panel.ignoresMouseEvents = false
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = 0.08
+            panel.animator().alphaValue = 1
+        }
+    }
+
+    private func hidePanel() {
+        guard shown else { return }
+        shown = false
+        panel.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.1
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            guard let self, !self.shown else { return }
+            self.panel.orderOut(nil)
+        })
+    }
+
+    // MARK: 切到前台
+
+    private typealias GetPSN = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+    private typealias SetFront = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, UInt32, UInt32) -> Int32
+    private static let getPSN: GetPSN? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "GetProcessForPID").map { unsafeBitCast($0, to: GetPSN.self) }
+    private static let setFront: SetFront? = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+        .flatMap { dlsym($0, "_SLPSSetFrontProcessWithOptions") }.map { unsafeBitCast($0, to: SetFront.self) }
+
+    /// 直接用系统底层方法把这个进程切到前台
+    static func forceFront(_ pid: pid_t) {
+        guard let getPSN, let setFront else { return }
+        var psn = ProcessSerialNumber()
+        if getPSN(pid, &psn) == noErr { _ = setFront(&psn, 0, 0x200) }
+    }
+
+    /// 启动台+ 自己的正经窗口（设置窗口这些，带标题栏的）；启动台界面、⌘Tab 面板不算
+    static var ownWindows: [NSWindow] {
+        NSApp.windows.filter { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    static func activate(_ app: NSRunningApplication, restore: Bool = true) {
+        // 切到启动台+ 自己：把设置窗口拿到前面（缩在程序坞里的放出来）
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            NSApp.activate(ignoringOtherApps: true)
+            for w in ownWindows {
+                if w.isMiniaturized { w.deminiaturize(nil) }
+                w.makeKeyAndOrderFront(nil)
+            }
+            return
+        }
+        if app.isHidden { app.unhide() }
+        app.activate(options: [.activateAllWindows])
+        if restore { restoreMinimized(app) }
+        // 新系统限制后台程序把别的 App 切到前台：没切过去就用系统底层的方法再切一次
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier,
+                  let getPSN, let setFront else { return }
+            var psn = ProcessSerialNumber()
+            if getPSN(app.processIdentifier, &psn) == noErr { _ = setFront(&psn, 0, 0x200) }
+        }
+    }
+
+    /// 窗口全都缩到程序坞里了（点了黄色按钮）：切过去时放出一个来，不然切过去了也看不到窗口。
+    /// 还有正常摆着的窗口就不动，照常切过去
+    private static func restoreMinimized(_ app: NSRunningApplication) {
+        guard AXIsProcessTrusted() else { return }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.2)
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &v) == .success, let wins = v as? [AXUIElement] else { return }
+        var minimized: [AXUIElement] = []
+        for w in wins {
+            var mini: CFTypeRef?, sub: CFTypeRef?
+            AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &mini)
+            if (mini as? Bool) == true { minimized.append(w); continue }
+            AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &sub)
+            if [kAXStandardWindowSubrole as String, kAXDialogSubrole as String].contains(sub as? String ?? "") { return }
+        }
+        guard let w = minimized.first else { return }   // 排在最前的就是最近用过的那个
+        AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+    }
+
+    private typealias DockNote = @convention(c) (CFString, UnsafeMutableRawPointer?) -> Void
+    private static let dockNote: DockNote? = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_NOW)
+        .flatMap { dlsym($0, "CoreDockSendNotification") }.map { unsafeBitCast($0, to: DockNote.self) }
+    static func dock(_ name: String) { dockNote?(name as CFString, nil) }
+}
+
+// MARK: - 底层按键：在系统最底层接住 ⌘Tab / ⌘空格（要「辅助功能」权限）
+
+/// 在系统底层接 ⌘Tab / ⌘空格，响应更快、更稳。
+/// 远程控制（UU远程等）、虚拟机全屏在前台，或者用鼠标点进过它的窗口：⌘Tab、⌘空格 原样放过去，给被控的那台电脑用。
+/// 窗口模式下只是切过去、还没点进去时照常由启动台+ 处理，还能 ⌘Tab 切回别的 App；全屏的用四指 / 五指滑走就出来了
+final class KeyTap {
+    static let shared = KeyTap()
+
+    /// 点进去了的远程 / 虚拟机 App；前台一换成别的 App 就作废，下次切回来要再点一下
+    private var armedPid: pid_t = 0
+
+    /// 「点进去了」变了就通知：进去时 ⌘Tab、⌘空格 的备用快捷键要撤掉（不然照样被这边截走，那边收不到），出来再装回
+    var onRemoteChange: [String: (Bool) -> Void] = [:]
+    private var wasInRemote = false
+    private func remoteMaybeChanged() {
+        let now = inRemote
+        guard now != wasInRemote else { return }
+        wasInRemote = now
+        sync()
+        for f in onRemoteChange.values { f(now) }
+    }
+
+    private init() {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let self, let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            if a.processIdentifier != self.armedPid { self.armedPid = 0 }
+            self.recheckSoon()
+        }
+        // 切桌面、进出全屏：全屏动画要一会儿，过一下再看
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.recheckSoon()
+        }
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.clicked()
+        }
+    }
+
+    /// 心跳每秒调一次：钩子线程用的「是不是在操作远程」跟上（比如远程 App 自己进了全屏）
+    func refreshRemote() { remoteMaybeChanged() }
+
+    private func recheckSoon() {
+        remoteMaybeChanged()
+        for t in [0.4, 1.2] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { [weak self] in self?.remoteMaybeChanged() } }
+    }
+
+    /// 前台是全屏的远程 / 虚拟机 App（窗口铺满整块屏幕）
+    var remoteFullScreenFront: Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, isRemote(app) else { return false }
+        let pid = app.processIdentifier
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { return false }
+            return NSScreen.screens.contains { abs($0.frame.width - r.width) < 2 && abs($0.frame.height - r.height) < 2 }
+        }
+    }
+
+    /// 正在操作远程 / 虚拟机：前台是它，而且全屏着，或者用鼠标点进过它的窗口
+    var inRemote: Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, isRemote(app) else { return false }
+        return app.processIdentifier == armedPid || remoteFullScreenFront
+    }
+
+    /// 点到的是远程 / 虚拟机 App 的窗口，就算点进去了
+    private func clicked() {
+        let m = NSEvent.mouseLocation
+        let p = CGPoint(x: m.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - m.y)
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let me = ProcessInfo.processInfo.processIdentifier
+        for w in list {
+            guard let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd), r.contains(p),
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01, (w[kCGWindowOwnerPID as String] as? pid_t) != me else { continue }
+            if let pid = w[kCGWindowOwnerPID as String] as? pid_t, let app = NSRunningApplication(processIdentifier: pid), isRemote(app) {
+                armedPid = pid
+                remoteMaybeChanged()   // 本来就在前台：马上算进去了；不在前台的等它切到前台时再算
+            }
+            return
+        }
+    }
+    var onCmdTab: ((Int) -> Void)? { didSet { sync() } }                 // 1 往后，-1 往前
+    var whileSwitching: ((Int, Bool) -> Bool)?                           // 切换中按的其他键（Q Esc 方向键 `）
+    var onCmdSpace: (() -> Void)? { didSet { sync() } }
+    var hotCode: Int64 = 49 { didSet { sync() } }                          // 打开启动台+ 搜索的快捷键（默认 ⌘空格）
+    var hotFlags: CGEventFlags = .maskCommand { didSet { sync() } }
+    var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
+    var whileSwitchingActive = false { didSet { sync() } }                 // ⌘Tab 面板正开着（这时照常处理）
+    private(set) var running = false
+    private var tap: CFMachPort?
+    private var retry: Timer?
+
+    // 钩子在自己的线程上跑：每个按键都先经过它，所以它绝不等主线程（主线程卡住也不拖慢、不吞掉别的按键）。
+    // 放不放行在这里马上定，要做的事（打开搜索、切换 App）交给主线程去做
+    private struct Snap {
+        var hotCode: Int64 = 49, hotFlags: CGEventFlags = .maskCommand
+        var recording = false, switching = false, cmdTab = false, cmdSpace = false, remote = false
+    }
+    private var snap = Snap()                // 主线程改设置时更新，钩子线程读
+    private let snapLock = NSLock()
+    private var swallowUp: Set<Int64> = []   // 只在钩子线程用
+    private var tabHeld = false              // 只在钩子线程用：⌘Tab 吞下后 ⌘ 还按着（主线程还没把面板开起来时，Q Esc 方向键也归切换器）
+
+    private func sync() {
+        snapLock.lock()
+        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, recording: recording, switching: whileSwitchingActive,
+                    cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, remote: wasInRemote)
+        snapLock.unlock()
+    }
+
+    /// 没权限时每 5 秒再试一次：在系统设置里打开「辅助功能」后自动生效
+    func ensure() {
+        guard !running else { return }
+        if start() { return }
+        guard retry == nil else { return }
+        retry = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            if self.running || self.start() { t.invalidate(); self.retry = nil }
+        }
+    }
+
+    private func start() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+            | CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        guard let t = CGEvent.tapCreate(tap: .cghidEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: mask, callback: { _, type, event, _ in
+                                            KeyTap.shared.handle(type, event)
+                                        }, userInfo: nil) else { return false }
+        sync()
+        let src = CFMachPortCreateRunLoopSource(nil, t, 0)
+        let th = Thread {
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+            CGEvent.tapEnable(tap: t, enable: true)
+            CFRunLoopRun()
+        }
+        th.name = "启动台+ 按键"
+        th.qualityOfService = .userInteractive
+        th.start()
+        tap = t
+        running = true
+        return true
+    }
+
+    /// 这个 App 是不是远程控制 / 虚拟机（按用途识别，换别人电脑也能认）；按进程记住，不用每次都查
+    private var remoteCache: [pid_t: Bool] = [:]
+    private func isRemote(_ app: NSRunningApplication) -> Bool {
+        if let v = remoteCache[app.processIdentifier] { return v }
+        var remote = false
+        if let path = app.bundleURL?.path, let info = AppScanner.info(path: path) {
+            remote = info.tags.contains { ["远程", "远程控制", "远程桌面", "虚拟机"].contains($0) }
+        }
+        remoteCache[app.processIdentifier] = remote
+        return remote
+    }
+
+    /// 交给主线程去做；主线程卡住那会儿攒下的不再补做（那时守护进程已经交给系统处理了）
+    private func perform(_ work: @escaping () -> Void) {
+        let t = DispatchTime.now().uptimeNanoseconds
+        DispatchQueue.main.async {
+            guard !Stall.catchingUp, Double(DispatchTime.now().uptimeNanoseconds &- t) / 1e9 < Stall.limit else { return }
+            work()
+        }
+    }
+
+    /// 在钩子线程上跑
+    fileprivate func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(e)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return pass
+        }
+        let f = e.flags
+        if type == .flagsChanged {
+            if !f.contains(.maskCommand) { tabHeld = false }
+            return pass
+        }
+        snapLock.lock()
+        let s = snap
+        snapLock.unlock()
+        if s.recording { return pass }
+        let code = e.getIntegerValueField(.keyboardEventKeycode)
+        let isHot = code == s.hotCode && f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == s.hotFlags
+        let switching = s.switching || tabHeld
+        // 正在操作远程控制 / 虚拟机（全屏或点进去过）：快捷键交给它（发给被控的电脑），启动台+ 不管
+        if type == .keyDown, s.cmdTab || s.cmdSpace, (code == 48 && f.contains(.maskCommand)) || isHot, !switching, s.remote {
+            return pass
+        }
+        if type == .keyDown, isHot, !switching, s.cmdSpace {   // 打开搜索的快捷键（可以自己设）
+            // 主程序卡住、守护进程已经把 ⌘空格 还给了系统聚焦：交给系统
+            if code == 49 && s.hotFlags == .maskCommand && Switcher.systemHas(64) { return pass }
+            swallowUp.insert(code)
+            perform { KeyTap.shared.onCmdSpace?() }
+            return nil
+        }
+        if type == .keyUp {
+            return swallowUp.remove(code) != nil ? nil : pass
+        }
+        guard type == .keyDown, f.contains(.maskCommand), !f.contains(.maskControl), !f.contains(.maskAlternate) else { return pass }
+        let shift = f.contains(.maskShift)
+        if code == 48, s.cmdTab {                                            // ⌘Tab / ⌘⇧Tab
+            if !switching && Switcher.systemHas(1) { return pass }          // 已经还给系统的切换器（主程序卡住时）
+            tabHeld = true
+            swallowUp.insert(code)
+            perform { KeyTap.shared.onCmdTab?(shift ? -1 : 1) }
+            return nil
+        }
+        if switching, Switcher.switchingKey(Int(code), shift) != nil {     // 切换中的 Q Esc 方向键 `
+            swallowUp.insert(code)
+            perform { _ = KeyTap.shared.whileSwitching?(Int(code), shift) }
+            return nil
+        }
+        return pass
+    }
+}
+
+// MARK: - 改键
+
+/// 一条改键：from 换成 to（HID 键码：高 32 位是页，低 32 位是键，比如 0x700000039 = 大写锁定）
+struct KeyMap: Codable, Equatable, Hashable {
+    var from: Int
+    var to: Int
+}
+
+/// 用系统自带的 hidutil 在键盘最底层改键：所有键盘、所有 App、输密码时都有效，不用权限；
+/// 比快捷键、⌘Tab 先生效（快捷键认的是改完以后的键）。重启电脑就失效，所以每次打开都重设；退出时还原
+enum KeyRemap {
+    static let capsLock = 0x700000039
+    private static let probe = 0x70000006F     // F20：录键时大写锁定临时换成它（不然一按大写灯就亮了）
+    private static var applied: [KeyMap]?      // 现在设上去的；nil = 没改过
+    private static var recording = false
+
+    /// 按设置改；从没开过就不碰（免得冲掉别的软件设的）
+    static func apply(_ on: Bool, _ maps: [KeyMap]) {
+        guard !recording else { return }
+        let want = on ? maps.filter { $0.from != $0.to } : []
+        if applied == nil && want.isEmpty { return }
+        guard want != applied else { return }
+        set(want)
+        applied = want
+    }
+
+    /// 别的改键软件（比如 Hyperkey 退出时）可能把键位清掉：再设一次
+    static func reassert() {
+        if !recording, let a = applied, !a.isEmpty { set(a) }
+    }
+
+    /// 正常退出时还原
+    static func restore() {
+        if let a = applied, !a.isEmpty { set([]) }
+        applied = nil
+    }
+
+    /// 守护进程用：主程序意外退出时按设置还原
+    static func restoreIfOn() {
+        let d = AppSettings.shared.data
+        if d.keyMapOn && !d.keyMaps.isEmpty { set([]) }
+    }
+
+    /// 录键：先撤掉所有改键，按到的就是键盘上真正的那个键
+    static func beginRecording() {
+        recording = true
+        set([KeyMap(from: capsLock, to: probe)])
+    }
+
+    static func endRecording() {
+        guard recording else { return }
+        recording = false
+        set(applied ?? [])
+        if applied == nil { applied = [] }
+    }
+
+    /// 录键时按下的是哪个键；修饰键只认按下那一下
+    static func hid(_ e: NSEvent) -> Int? {
+        let code = Int(e.keyCode)
+        if e.type == .keyDown { return code == 90 ? capsLock : table[code] }
+        guard e.type == .flagsChanged else { return nil }
+        let f = e.modifierFlags
+        switch code {
+        case 57: capsLockOff(); return capsLock   // 没换成 F20（极少见）：大写灯已经亮了，关掉
+        case 54, 55: return f.contains(.command) ? table[code] : nil
+        case 56, 60: return f.contains(.shift) ? table[code] : nil
+        case 58, 61: return f.contains(.option) ? table[code] : nil
+        case 59, 62: return f.contains(.control) ? table[code] : nil
+        case 63: return f.contains(.function) ? table[code] : nil
+        default: return nil
+        }
+    }
+
+    /// 按键显示的名字
+    static func name(_ hid: Int) -> String {
+        if let n = named[hid] { return n }
+        guard let code = table.first(where: { $0.value == hid })?.key else { return String(format: "#%llX", hid) }
+        let pad: Set<Int> = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
+        let k = HotKeyText.key(code)
+        return pad.contains(code) ? L("小键盘 ", "Keypad ", "Teclado num. ", "لوحة الأرقام ") + k : k
+    }
+
+    private static var named: [Int: String] {
+        let left = L("左 ", "Left ", "", ""), right = L("右 ", "Right ", "", "")
+        let l2 = L("", "", " izq.", " الأيسر"), r2 = L("", "", " der.", " الأيمن")
+        return [
+            0x700000039: L("⇪ 大写锁定", "⇪ Caps Lock", "⇪ Bloq Mayús", "⇪ \u{2066}Caps Lock\u{2069}"),
+            0x700000028: L("↩ 回车", "↩ Return", "↩ Retorno", "↩ إدخال"),
+            0x700000058: L("⌤ 小键盘回车", "⌤ Enter", "⌤ Intro", "⌤ إدخال"),
+            0x700000029: "⎋ Esc",
+            0x70000002A: L("⌫ 删除", "⌫ Delete", "⌫ Borrar", "⌫ حذف"),
+            0x70000004C: L("⌦ 向前删除", "⌦ Forward Delete", "⌦ Suprimir", "⌦ حذف للأمام"),
+            0x70000002B: "⇥ Tab",
+            0x70000002C: L("空格", "Space", "Espacio", "مسافة"),
+            0x7000000E0: left + "⌃ Control" + l2, 0x7000000E4: right + "⌃ Control" + r2,
+            0x7000000E1: left + "⇧ Shift" + l2, 0x7000000E5: right + "⇧ Shift" + r2,
+            0x7000000E2: left + "⌥ Option" + l2, 0x7000000E6: right + "⌥ Option" + r2,
+            0x7000000E3: left + "⌘ Command" + l2, 0x7000000E7: right + "⌘ Command" + r2,
+            0xFF00000003: "fn 🌐",
+            0x700000050: "←", 0x70000004F: "→", 0x700000052: "↑", 0x700000051: "↓",
+            0x70000004A: "↖ Home", 0x70000004D: "↘ End", 0x70000004B: "⇞ Page Up", 0x70000004E: "⇟ Page Down",
+        ]
+    }
+
+    /// 按键（系统键码）对应的 HID 键码
+    private static let table: [Int: Int] = {
+        let pairs: [(Int, Int)] = [
+            (0, 0x04), (1, 0x16), (2, 0x07), (3, 0x09), (4, 0x0B), (5, 0x0A), (6, 0x1D), (7, 0x1B), (8, 0x06), (9, 0x19),
+            (10, 0x64), (11, 0x05), (12, 0x14), (13, 0x1A), (14, 0x08), (15, 0x15), (16, 0x1C), (17, 0x17), (18, 0x1E), (19, 0x1F),
+            (20, 0x20), (21, 0x21), (22, 0x23), (23, 0x22), (24, 0x2E), (25, 0x26), (26, 0x24), (27, 0x2D), (28, 0x25), (29, 0x27),
+            (30, 0x30), (31, 0x12), (32, 0x18), (33, 0x2F), (34, 0x0C), (35, 0x13), (36, 0x28), (37, 0x0F), (38, 0x0D), (39, 0x34),
+            (40, 0x0E), (41, 0x33), (42, 0x31), (43, 0x36), (44, 0x38), (45, 0x11), (46, 0x10), (47, 0x37), (48, 0x2B), (49, 0x2C),
+            (50, 0x35), (51, 0x2A), (53, 0x29), (54, 0xE7), (55, 0xE3), (56, 0xE1), (57, 0x39), (58, 0xE2), (59, 0xE0), (60, 0xE5),
+            (61, 0xE6), (62, 0xE4), (64, 0x6C), (65, 0x63), (67, 0x55), (69, 0x57), (71, 0x53), (75, 0x54), (76, 0x58), (78, 0x56),
+            (79, 0x6D), (80, 0x6E), (81, 0x67), (82, 0x62), (83, 0x59), (84, 0x5A), (85, 0x5B), (86, 0x5C), (87, 0x5D), (88, 0x5E),
+            (89, 0x5F), (91, 0x60), (92, 0x61), (93, 0x89), (94, 0x87), (95, 0x85), (96, 0x3E), (97, 0x3F), (98, 0x40), (99, 0x3C),
+            (100, 0x41), (101, 0x42), (102, 0x91), (103, 0x44), (104, 0x90), (105, 0x68), (106, 0x6B), (107, 0x69), (109, 0x43), (110, 0x65),
+            (111, 0x45), (113, 0x6A), (114, 0x49), (115, 0x4A), (116, 0x4B), (117, 0x4C), (118, 0x3D), (119, 0x4D), (120, 0x3B), (121, 0x4E),
+            (122, 0x3A), (123, 0x50), (124, 0x4F), (125, 0x51), (126, 0x52),
+        ]
+        var t = Dictionary(uniqueKeysWithValues: pairs.map { ($0.0, 0x700000000 + $0.1) })
+        t[63] = 0xFF00000003   // fn / 🌐
+        return t
+    }()
+
+    private static func capsLockOff() {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard svc != 0 else { return }
+        defer { IOObjectRelease(svc) }
+        var c: io_connect_t = 0
+        guard IOServiceOpen(svc, mach_task_self_, UInt32(kIOHIDParamConnectType), &c) == KERN_SUCCESS else { return }
+        IOHIDSetModifierLockState(c, Int32(kIOHIDCapsLockState), false)
+        IOServiceClose(c)
+    }
+
+    private static func set(_ maps: [KeyMap]) {
+        let list = maps.map { "{\"HIDKeyboardModifierMappingSrc\":\($0.from),\"HIDKeyboardModifierMappingDst\":\($0.to)}" }.joined(separator: ",")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
+        p.arguments = ["property", "--set", "{\"UserKeyMapping\":[\(list)]}"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run(); p.waitUntilExit() } catch { Store.log("键盘映射没设上：\(error.localizedDescription)"); return }
+        if p.terminationStatus != 0 { Store.log("键盘映射没设上：hidutil 返回 \(p.terminationStatus)") }
+    }
+}

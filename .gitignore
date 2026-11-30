@@ -1,0 +1,8 @@
+.DS_Store
+Failed_OCR/
+.layout.json
+.settings.json
+.search_memory.json
+.signing/
+*.zip
+*.dmg

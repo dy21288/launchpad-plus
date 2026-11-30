@@ -1,0 +1,648 @@
+// 界面：背景、图标网格、搜索框、页码点、文件夹、拖动中的图标
+import AppKit
+import SwiftUI
+
+struct LauncherView: View {
+    @ObservedObject var s: LauncherState
+
+    var body: some View {
+        let g = s.geo
+        let folderOpen = s.openFolderID != nil
+        // 最近拷贝露出来多少：上推跟着手指浮出来，开着时下拉跟着手指收起来；背后的图标跟着一点点变暗变糊 / 变清楚
+        let clipP = s.clipOpen ? 1 - Double(s.clipFold) : Double(s.clipPeek)
+        let dimP = folderOpen || s.searching ? 1 : clipP
+        ZStack(alignment: .topLeading) {
+            AppearLayer(a: s.appear, anchor: g.zoomAnchor) {
+                MainLayer(s: s)
+                    .blur(radius: CGFloat(16 * dimP))
+                    .opacity(1 - 0.55 * dimP)
+                    .animation(.easeOut(duration: 0.18), value: s.searching)
+            }
+            if s.searching {
+                AppearLayer(a: s.appear, anchor: g.zoomAnchor) { SpotlightLayer(s: s) }
+                    .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
+            } else if s.clipOpen || s.clipPeek > 0 {
+                // 双指往上推：列表跟着手指从搜索框下面浮出来（推得越多越清楚、越大），推够了弹开，没推够松手淡回去；
+                // 开着时往下拉反过来：跟着手指淡出、缩小、往下沉，拉够了收起，没拉够松手弹回去
+                let p = clipP
+                AppearLayer(a: s.appear, anchor: g.zoomAnchor) { ClipboardLayer(s: s, clips: s.clips) }
+                    .opacity(0.15 + 0.85 * p)
+                    .scaleEffect(CGFloat(0.92 + 0.08 * p), anchor: UnitPoint(x: g.searchRect.midX / max(1, g.W), y: g.searchRect.maxY / max(1, g.H)))
+                    .offset(y: CGFloat(24 * (1 - p)))
+                    .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
+            }
+            // 整个界面只有这一个搜索框，放在网格和搜索列表上面
+            AppearLayer(a: s.appear, anchor: g.zoomAnchor) {
+                SearchBox(s: s)
+                    .frame(width: g.searchRect.width, height: g.searchRect.height)
+                    .scaleEffect(1 + abs(s.searchPull) / 600)   // 双指下拉 / 上推：搜索框跟着手指被拽下来、顶上去一点，稍微放大
+                    .offset(y: s.searchPull)
+                    .position(x: g.searchRect.midX, y: g.searchRect.midY)
+                    .blur(radius: folderOpen ? 16 : 0)
+                    .opacity(folderOpen ? 0.45 : 1)
+            }
+            if folderOpen {
+                AppearLayer(a: s.appear, anchor: g.zoomAnchor) { FolderLayer(s: s) }
+                    .transition(SystemLook.reduceMotion ? .opacity : .scale(scale: 0.14, anchor: s.folderAnchor).combined(with: .opacity))
+            }
+            DragLayer(drag: s.drag, s: s)
+        }
+        .frame(width: g.W, height: g.H, alignment: .topLeading)
+        .ignoresSafeArea()
+        .animation(.easeOut(duration: 0.16), value: s.searching)
+        .animation(.easeOut(duration: 0.18), value: s.searchActive)
+    }
+}
+
+/// 启动台的背景：系统自适应的磨砂液态玻璃铺满整屏，单独一层放在图标下面。
+/// 模糊、透明度、折射全由系统画，跟着「外观 → 液态玻璃」滑块、深浅色和辅助功能「降低透明度」走
+struct LauncherBackground: View {
+    @ObservedObject var s: LauncherState
+    var body: some View {
+        Rectangle().fill(Color.clear)
+            .glassEffect(.regular, in: Rectangle())
+            .frame(width: s.geo.W, height: s.geo.H)
+            .ignoresSafeArea()
+    }
+}
+
+/// 跟着显示进度缩放（只有这一层随手势每帧更新）。淡入淡出由窗口和图标层（AppKit）做，不用 SwiftUI 的透明度：
+/// SwiftUI 那样做第一次打开时图标那一层偶尔会停在看不见的状态
+struct AppearLayer<Content: View>: View {
+    @ObservedObject var a: Appear
+    let content: Content
+    var anchor: UnitPoint = .center
+    init(a: Appear, anchor: UnitPoint = .center, @ViewBuilder content: () -> Content) {
+        self.a = a
+        self.anchor = anchor
+        self.content = content()
+    }
+    var body: some View {
+        content
+            .scaleEffect(1 + (a.exitScale - 1) * (1 - a.progress), anchor: anchor)
+    }
+}
+
+struct MainLayer: View {
+    @ObservedObject var s: LauncherState
+
+    var body: some View {
+        let g = s.geo
+        let count = s.pageCount
+        let page = s.currentPage
+        let editing = s.editing
+        ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                ForEach(s.tiles) { t in
+                    TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge,
+                             pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
+                             editing: editing, deletable: s.isDeletable(t.item), exclude: s.draggingID,
+                             icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, ink: s.labelInk)
+                        .opacity(t.hidden ? 0 : 1)
+                        .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
+                }
+            }
+            .frame(width: g.W, height: g.H, alignment: .topLeading)
+            .offset(x: -CGFloat(page) * g.W + s.pageDrag)
+
+            if count > 1 {
+                PageDots(count: count, current: page, centers: g.dotCenters(count), ink: s.labelInk)
+            }
+        }
+        .frame(width: g.W, height: g.H, alignment: .topLeading)
+    }
+}
+
+struct TileView: View {
+    let item: Item
+    let name: String
+    var selected = false
+    var merge = false
+    var pressed = false
+    var badge: String? = nil
+    var fresh = false
+    var editing = false
+    var deletable = false
+    var exclude: String? = nil
+    @ObservedObject var icons: IconStore
+    let iconSize: CGFloat
+    let labelWidth: CGFloat
+    var ink: Ink? = nil   // 名字的样子：平时按背后算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                if selected {   // 方向键选中：图标后面浮起一块系统玻璃（稍微着点色）；往上收一点，不压下面的名字
+                    let shape = RoundedRectangle(cornerRadius: iconSize * 0.26, style: .continuous)
+                    shape.fill(Color.clear)
+                        .glassEffect(.regular.tint(Color.primary.opacity(0.18)), in: shape)
+                        .frame(width: iconSize + 16, height: iconSize + 14)
+                        .offset(y: -2)
+                }
+                if merge {
+                    RoundedRectangle(cornerRadius: iconSize * 0.24, style: .continuous)
+                        .fill(Color.white.opacity(0.3))
+                        .frame(width: iconSize * 0.98, height: iconSize * 0.98)
+                }
+                icon
+                    .colorMultiply(pressed ? Color(white: 0.55) : .white)   // 按下时变暗
+                    .scaleEffect(merge ? 0.82 : 1)
+            }
+            .frame(width: iconSize, height: iconSize)
+            .overlay(alignment: .topTrailing) {
+                if let badge, !editing {
+                    BadgeView(text: badge, size: iconSize * 0.4)
+                        .offset(x: -iconSize * 0.04, y: -iconSize * 0.01)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if editing && deletable {
+                    DeleteBadge()
+                        .offset(x: iconSize * 0.14 - 11, y: iconSize * 0.14 - 11)
+                        .transition(.scale(scale: 0.2).combined(with: .opacity))
+                }
+            }
+            HStack(spacing: 4) {
+                if fresh {   // 新装或刚更新的 App，名字前一个蓝点
+                    Circle().fill(Color(red: 0.04, green: 0.52, blue: 1)).frame(width: 7, height: 7)
+                }
+                Text(name)
+                    .font(.system(size: 13))
+                    .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: max(20, labelWidth))
+            .frame(width: max(20, labelWidth), height: 16)
+            .shadow(color: ink?.shadow ?? .clear, radius: ink?.blur ?? 0, y: (ink?.dark ?? true) ? 0 : 1)
+        }
+        .modifier(Jiggle(on: editing, seed: item.id))
+        .animation(.easeInOut(duration: 0.18), value: merge)
+        .animation(.easeOut(duration: 0.12), value: selected)
+        .animation(.easeOut(duration: pressed ? 0.06 : 0.2), value: pressed)
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch item {
+        case .app(let id):
+            AppIcon(icons: icons, id: id, size: iconSize)
+        case .folder(let f):
+            FolderIcon(apps: f.apps.filter { $0 != exclude }, icons: icons, size: iconSize, flat: editing)
+        }
+    }
+}
+
+struct Jiggle: ViewModifier {
+    let on: Bool
+    let seed: String
+    func body(content: Content) -> some View {
+        let h = seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff }
+        let phase = Double(h % 628) / 100
+        let speed = 24.0   // 所有图标（包括文件夹）同一个节奏，只错开起步，和系统一样
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !on)) { ctx in
+            let t = ctx.date.timeIntervalSinceReferenceDate
+            content
+                .rotationEffect(.degrees(on ? sin(t * speed + phase) * 1.9 : 0))
+                .offset(x: on ? cos(t * speed * 0.8 + phase) * 0.4 : 0, y: on ? sin(t * speed * 1.1 + phase) * 0.6 : 0)
+        }
+    }
+}
+
+struct AppIcon: View {
+    @ObservedObject var icons: IconStore
+    let id: String
+    let size: CGFloat
+    var body: some View {
+        if let img = icons.images[id] {
+            Image(nsImage: img).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+            RoundedRectangle(cornerRadius: size * 0.18, style: .continuous)
+                .fill(Color.white.opacity(0.12))
+                .frame(width: size * 0.8, height: size * 0.8)
+                .frame(width: size, height: size)
+        }
+    }
+}
+
+struct FolderIcon: View {
+    let apps: [String]
+    @ObservedObject var icons: IconStore
+    let size: CGFloat
+    var flat = false   // 抖动时：液态玻璃转起来每一帧都要重新取背后的画面，会忽大忽小地闪，换成普通的半透明底板
+    var body: some View {
+        let bg = size * 0.8
+        let pad = bg * 0.11, gap = bg * 0.05
+        let mini = (bg - pad * 2 - gap * 2) / 3
+        let shape = RoundedRectangle(cornerRadius: bg * 0.23, style: .continuous)
+        ZStack {
+            if flat {
+                shape.fill(Color.white.opacity(0.26)).overlay(shape.stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+            } else {
+                shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 文件夹底板：一小块液态玻璃
+            }
+            VStack(spacing: gap) {
+                ForEach(0..<3, id: \.self) { r in
+                    HStack(spacing: gap) {
+                        ForEach(0..<3, id: \.self) { c in
+                            let i = r * 3 + c
+                            if i < apps.count {
+                                AppIcon(icons: icons, id: apps[i], size: mini * 1.22).frame(width: mini, height: mini)
+                            } else {
+                                Color.clear.frame(width: mini, height: mini)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: bg, height: bg)
+        .frame(width: size, height: size)
+    }
+}
+
+struct BadgeView: View {
+    let text: String
+    let size: CGFloat
+    var body: some View {
+        Text(text)
+            .font(.system(size: size * 0.5, weight: .medium))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, size * 0.25)
+            .frame(minWidth: size, minHeight: size, maxHeight: size)
+            .background(Capsule().fill(Color(red: 1, green: 0.23, blue: 0.19)))
+            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+    }
+}
+
+struct DeleteBadge: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(Color(white: 0.32).opacity(0.95))
+            Circle().stroke(Color.white.opacity(0.55), lineWidth: 1)
+            Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+        }
+        .frame(width: 22, height: 22)
+        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+    }
+}
+
+struct PageDots: View {
+    let count: Int
+    let current: Int
+    let centers: [CGPoint]
+    var ink: Ink? = nil
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<count, id: \.self) { i in
+                Circle()
+                    .fill((ink?.color ?? Color.primary).opacity(i == current ? ((ink?.dark ?? true) ? 0.8 : 0.95) : ((ink?.dark ?? true) ? 0.25 : 0.35)))
+                    .frame(width: 8, height: 8)
+                    .position(centers[i])
+            }
+        }
+    }
+}
+
+struct SearchBox: View {
+    @ObservedObject var s: LauncherState
+    var body: some View {
+        let empty = s.query.isEmpty && !s.composing
+        let h = s.geo.searchRect.height
+        let strong = SystemLook.increaseContrast      // 系统「增强对比度」开着：提示字和放大镜也用实心
+        ZStack(alignment: .leading) {
+            // 系统液态玻璃圆角条
+            let shape = RoundedRectangle(cornerRadius: Geo.searchCorner, style: .continuous)
+            shape.fill(Color.clear).glassEffect(.regular, in: shape)
+                .frame(height: h)
+            SearchFieldRep(s: s)
+                .padding(.leading, 44)
+                .padding(.trailing, 10)
+            // 放大镜在左边；没打字时光标后面是灰色提示字
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                if empty {
+                    Text(L("搜索内容  ↑↓ 最近拷贝", "Search  ↑↓ Recent Copies", "Buscar  ↑↓ Copias recientes", "بحث  ↑↓ النسخ الأخيرة"))
+                        .font(.system(size: 19))
+                        .foregroundStyle(strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .padding(.leading, 6)
+                }
+            }
+            .padding(.leading, 15)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.18), value: empty)
+        }
+    }
+}
+
+final class SearchTextField: NSTextField {
+    var caretColor: NSColor = .labelColor
+    /// 只有真的进了搜索（打字、空格、回车、点搜索框、双指下拉）才让光标进来。
+    /// 不然窗口一到前台，系统会自动把光标放进窗口里第一个输入框：手势慢慢打开启动台时光标在搜索框里闪，看着像已经进了搜索
+    var canFocus: () -> Bool = { true }
+    override var acceptsFirstResponder: Bool { canFocus() }
+    /// 光标和字一个颜色（系统主文字色），一眼能看出搜索框是激活的
+    func updateCaret() {
+        (currentEditor() as? NSTextView)?.insertionPointColor = caretColor
+    }
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        updateCaret()
+        return ok
+    }
+}
+
+struct SearchFieldRep: NSViewRepresentable {
+    @ObservedObject var s: LauncherState
+
+    func makeCoordinator() -> Coordinator { Coordinator(s) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = SearchTextField()
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: 20)
+        f.textColor = .labelColor
+        let st = s
+        f.canFocus = { [weak st] in st?.searchActive ?? false }
+        f.cell?.usesSingleLineMode = true
+        f.cell?.lineBreakMode = .byTruncatingTail
+        f.delegate = context.coordinator
+        s.searchField = f
+        return f
+    }
+    func updateNSView(_ f: NSTextField, context: Context) {
+        if f.stringValue != s.query, (f.currentEditor() as? NSTextView)?.hasMarkedText() != true { f.stringValue = s.query }
+        (f as? SearchTextField)?.updateCaret()
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        let s: LauncherState
+        init(_ s: LauncherState) { self.s = s }
+        func controlTextDidChange(_ n: Notification) {
+            guard let f = n.object as? NSTextField else { return }
+            s.query = f.stringValue
+            (f as? SearchTextField)?.updateCaret()
+        }
+    }
+}
+
+struct TitleFieldRep: NSViewRepresentable {
+    let s: LauncherState
+    let initial: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(s) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let f = NSTextField(string: initial)
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.alignment = .center
+        f.font = .systemFont(ofSize: 28, weight: .semibold)
+        f.textColor = .labelColor
+        f.cell?.usesSingleLineMode = true
+        f.delegate = context.coordinator
+        f.target = context.coordinator
+        f.action = #selector(Coordinator.commit(_:))
+        s.titleField = f
+        DispatchQueue.main.async {
+            f.window?.makeFirstResponder(f)
+            f.currentEditor()?.selectAll(nil)
+        }
+        return f
+    }
+    func updateNSView(_ f: NSTextField, context: Context) {}
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        let s: LauncherState
+        init(_ s: LauncherState) { self.s = s }
+        @objc func commit(_ sender: NSTextField) { s.finishRename() }
+    }
+}
+
+struct FolderLayer: View {
+    @ObservedObject var s: LauncherState
+
+    var body: some View {
+        let g = s.geo
+        if let f = s.openFolder {
+            let fg = s.folderGeo
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            ZStack(alignment: .topLeading) {
+                Group {
+                    if s.renaming {
+                        TitleFieldRep(s: s, initial: f.name)
+                            .frame(width: fg.title.width, height: 40)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
+                    } else {
+                        let ink = s.labelInk   // 文件夹名直接在背景玻璃上：和图标名字同一套
+                        Text(f.name)
+                            .font(.system(size: 28, weight: .semibold))
+                            .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                            .lineLimit(1)
+                            .frame(width: fg.title.width)
+                            .shadow(color: ink?.shadow ?? .clear, radius: (ink?.blur ?? 0) + 0.5, y: (ink?.dark ?? true) ? 0 : 1)
+                    }
+                }
+                .position(x: fg.title.midX, y: fg.title.midY)
+
+                ZStack(alignment: .topLeading) {
+                    ForEach(s.folderTiles) { t in
+                        TileView(item: t.item, name: s.name(of: t.item), selected: t.selected,
+                                 pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
+                                 editing: s.editing, deletable: s.isDeletable(t.item),
+                                 icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8)
+                            .opacity(t.hidden ? 0 : 1)
+                            .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
+                    }
+                }
+                .frame(width: fg.panel.width, height: fg.panel.height, alignment: .topLeading)
+                .offset(x: -CGFloat(s.folderPage) * fg.panel.width + s.folderDrag)
+                .frame(width: fg.panel.width, height: fg.panel.height, alignment: .topLeading)
+                .clipShape(shape)
+                .background {   // 系统液态玻璃
+                    shape.fill(Color.clear).glassEffect(.regular, in: shape)
+                }
+                .position(x: fg.panel.midX, y: fg.panel.midY)
+
+                if fg.pages > 1 {
+                    PageDots(count: fg.pages, current: s.folderPage,
+                             centers: g.dotCenters(fg.pages, y: fg.panel.maxY - 16, midX: fg.panel.midX))
+                }
+            }
+            .frame(width: g.W, height: g.H, alignment: .topLeading)
+        }
+    }
+}
+
+struct DragLayer: View {
+    @ObservedObject var drag: DragModel
+    let s: LauncherState
+    var body: some View {
+        if let item = drag.item {
+            TileView(item: item, name: s.name(of: item), exclude: nil, icons: s.icons,
+                     iconSize: drag.iconSize, labelWidth: drag.labelWidth, ink: s.labelInk)
+                .scaleEffect(drag.scale)
+                .opacity(drag.opacity)
+                .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+                .position(x: drag.location.x, y: drag.location.y + Geo.labelBlock / 2)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+// MARK: - ⌘空格 搜索结果列表
+
+struct SpotlightLayer: View {
+    @ObservedObject var s: LauncherState
+    var body: some View {
+        let lay = s.spotLayout
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        ZStack(alignment: .topLeading) {
+            if !lay.rows.isEmpty {
+                shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 系统液态玻璃
+                .frame(width: lay.panel.width, height: lay.panel.height)
+                .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
+                .position(x: lay.panel.midX, y: lay.panel.midY)
+            }
+
+            ForEach(Array(lay.headers.enumerated()), id: \.offset) { _, h in
+                Text(h.0)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: h.1.width, height: h.1.height, alignment: .bottomLeading)
+                    .position(x: h.1.midX, y: h.1.midY)
+            }
+            ForEach(Array(lay.rows.enumerated()), id: \.element.0.id) { i, r in
+                SpotRowView(row: r.0, selected: i == s.spotSelected, icons: s.icons)
+                    .frame(width: r.1.width, height: r.1.height)
+                    .position(x: r.1.midX, y: r.1.midY)
+            }
+        }
+        .frame(width: s.geo.W, height: s.geo.H, alignment: .topLeading)
+    }
+}
+
+struct SpotRowView: View {
+    let row: SpotRow
+    let selected: Bool
+    @ObservedObject var icons: IconStore
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                switch row {
+                case .app(let a): AppIcon(icons: icons, id: a.id, size: 34)
+                case .file(let f): Image(nsImage: f.icon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                case .setting(let h): Image(nsImage: SettingsIndex.shared.icon(h)).resizable().interpolation(.high).frame(width: 32, height: 32)
+                case .calc, .convert: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                case .site: Image(systemName: "link").font(.system(size: 20)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .command(let c): Image(systemName: c.symbol).font(.system(size: 20)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                case .web: Image(systemName: "globe").font(.system(size: 21)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .content(let h):
+                    if let img = h.image {   // 联系人头像：圆的
+                        Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 30, height: 30).clipShape(Circle())
+                    } else {
+                        Image(nsImage: h.kind.appIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                    }
+                }
+            }
+            .frame(width: 34, height: 34)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.system(size: 15.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.middle)
+                if let sub {
+                    Text(sub).font(.system(size: 12)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+                        .lineLimit(1).truncationMode(subTruncation)
+                }
+            }
+            Spacer(minLength: 8)
+            if selected {
+                Text(hint).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.85) : Color.clear)
+        )
+        .animation(.easeOut(duration: 0.1), value: selected)
+    }
+    static let calcIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Calculator.app")
+    static let dictIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Dictionary.app")
+
+    private var title: String {
+        switch row {
+        case .calc(let c): return "= " + c.display
+        case .convert(let c): return "= " + c.display
+        case .site(_, let typed): return typed
+        case .command(let c): return c.title
+        case .app(let a): return a.name
+        case .setting(let h): return h.title
+        case .define(let d): return d.word
+        case .file(let f): return f.name
+        case .web(let q): return L("在网上搜索「\(q)」", "Search the web for “\(q)”", "Buscar “\(q)” en la web", "البحث في الويب عن «\(q)»")
+        case .content(let h): return h.title
+        }
+    }
+    private var sub: String? {
+        switch row {
+        case .calc(let c): return c.expr
+        case .convert(let c): return c.input
+        case .site:
+            let b = WebSearch.current.browserName
+            return b.isEmpty ? L("打开这个网站", "Open this website", "Abrir este sitio web", "فتح هذا الموقع")
+                             : L("用 \(b) 打开", "Open in \(b)", "Abrir en \(b)", "فتح في \(b)")
+        case .command(let c):
+            return c.asks ? L("系统命令 · 会先问一下", "System command · asks first", "Comando del sistema · pregunta antes", "أمر النظام · يطلب التأكيد أولًا")
+                          : L("系统命令", "System command", "Comando del sistema", "أمر النظام")
+        case .app(let a): return (a.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+        case .setting(let h): return h.pane.isEmpty ? L("系统设置", "System Settings", "Ajustes del Sistema", "إعدادات النظام") : L("系统设置 › ", "System Settings › ", "Ajustes del Sistema › ", "إعدادات النظام › ") + h.pane
+        case .define(let d): return d.text
+        case .file(let f): return f.folder
+        case .web:
+            let e = WebSearch.current
+            return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
+        case .content(let h): return h.sub
+        }
+    }
+    /// 路径从中间省略（两头都看得到）；解释、算式从后面省略
+    private var subTruncation: Text.TruncationMode {
+        switch row {
+        case .define, .calc, .convert, .content: return .tail
+        default: return .middle
+        }
+    }
+    private var hint: String {
+        switch row {
+        case .calc: return L("↩ 拷贝结果", "↩ Copy Result", "↩ Copiar resultado", "↩ نسخ النتيجة")
+        case .convert: return L("↩ 拷贝数字   ⌘↩ 连单位拷贝", "↩ Copy Number   ⌘↩ Copy with Unit", "↩ Copiar número   ⌘↩ Copiar con unidad", "↩ نسخ الرقم   \u{2066}⌘↩\u{2069} نسخ مع الوحدة")
+        case .site: return L("↩ 打开   ⌘↩ 拷贝网址", "↩ Open   ⌘↩ Copy Address", "↩ Abrir   ⌘↩ Copiar dirección", "↩ فتح   \u{2066}⌘↩\u{2069} نسخ العنوان")
+        case .command: return L("↩ 执行", "↩ Run", "↩ Ejecutar", "↩ تنفيذ")
+        case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")
+        case .file: return L("↩ 打开   ⌘↩ 在访达中显示   ⌘Y 预览", "↩ Open   ⌘↩ Show in Finder   ⌘Y Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   ⌘Y Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   \u{2066}⌘Y\u{2069} معاينة")
+        case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
+        case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
+        case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث")
+        case .content(let h):
+            let open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
+            switch h.kind {
+            case .shortcuts: return L("↩ 运行   ⌘↩ 编辑", "↩ Run   ⌘↩ Edit", "↩ Ejecutar   ⌘↩ Editar", "↩ تشغيل   \u{2066}⌘↩\u{2069} تحرير")
+            case .contacts where h.copy != nil:
+                let isPhone = h.copy?.contains("@") == false
+                return open + "   " + (isPhone ? L("⌘↩ 拷贝号码", "⌘↩ Copy Number", "⌘↩ Copiar número", "\u{2066}⌘↩\u{2069} نسخ الرقم")
+                                               : L("⌘↩ 拷贝邮箱", "⌘↩ Copy Email", "⌘↩ Copiar correo", "\u{2066}⌘↩\u{2069} نسخ البريد"))
+            case .safari: return open + "   " + L("⌘↩ 拷贝链接", "⌘↩ Copy Link", "⌘↩ Copiar enlace", "\u{2066}⌘↩\u{2069} نسخ الرابط")
+            case .notes where h.copy != nil, .messages where h.copy != nil: return open + "   " + L("⌘↩ 拷贝内容", "⌘↩ Copy Text", "⌘↩ Copiar texto", "\u{2066}⌘↩\u{2069} نسخ النص")
+            default: return open
+            }
+        }
+    }
+}

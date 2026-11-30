@@ -1,0 +1,944 @@
+// 设置：只留必须由人决定的几项：要不要代替系统自带的启动台 / ⌘空格 / ⌘Tab、键盘映射、登录时打开、排列
+import AppKit
+import SwiftUI
+import Carbon
+import ServiceManagement
+import CoreImage
+
+struct SettingsData: Codable, Equatable {
+    var replaceSystem = true     // 代替系统启动台：程序坞图标换成自己，接管捏合 / 张开手势
+    var didTakeOver = false      // 第一次运行时已经问过、替换过
+    var switcherOn = true        // 代替系统的 ⌘Tab
+    var spotlightOn = true       // 快捷键打开启动台+ 搜索（默认 ⌘空格，代替系统聚焦）
+    var keyMapOn = false         // 键盘映射：把键盘上的键换成别的键（默认不开）
+    var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
+    var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
+    var hotKeyMods = 256         // 快捷键：修饰键（Carbon 写法，256 = ⌘）
+    var askedPermissions = false // 已经统一请求过权限
+    var askedLogin = false       // 已经问过要不要登录时自动打开
+    var guideDismissed = ""      // 在哪个版本点过权限引导的「以后再说」（这个版本里不再自动弹）
+    var showMenuBar = true       // 启动台开着时让系统显示菜单栏；关着时让系统把它藏起来（全屏）
+    var searchOff: [String] = [] // ⌘空格 搜索里关掉的种类（SpotKind），新加的种类默认打开
+    var searchHiddenApps: [String] = []   // 搜索时不显示的 App（按 App 身份记，没有身份的记路径）
+    var searchHiddenExts: [String] = []   // 搜索时不显示的文件后缀（小写、不带点，比如 py）；默认一个都不屏蔽
+
+    /// 键盘映射默认带一条：大写锁定 → 回车
+    static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000028)]
+    static let maxKeyMaps = 5
+
+    private enum OldKeys: String, CodingKey { case capsOn, capsTo }
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let def = SettingsData()
+        replaceSystem = try c.decodeIfPresent(Bool.self, forKey: .replaceSystem) ?? def.replaceSystem
+        didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
+        switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
+        spotlightOn = try c.decodeIfPresent(Bool.self, forKey: .spotlightOn) ?? def.spotlightOn
+        keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
+        keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
+        // 以前只有「大写锁定键换成…」一项：搬进改键列表
+        let old = try d.container(keyedBy: OldKeys.self)
+        if !c.contains(.keyMaps), let on = try old.decodeIfPresent(Bool.self, forKey: .capsOn) {
+            keyMapOn = on
+            keyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000000 + (try old.decodeIfPresent(Int.self, forKey: .capsTo) ?? 0x28))]
+        }
+        hotKeyCode = try c.decodeIfPresent(Int.self, forKey: .hotKeyCode) ?? def.hotKeyCode
+        hotKeyMods = try c.decodeIfPresent(Int.self, forKey: .hotKeyMods) ?? def.hotKeyMods
+        askedPermissions = try c.decodeIfPresent(Bool.self, forKey: .askedPermissions) ?? def.askedPermissions
+        askedLogin = try c.decodeIfPresent(Bool.self, forKey: .askedLogin) ?? def.askedLogin
+        guideDismissed = try c.decodeIfPresent(String.self, forKey: .guideDismissed) ?? def.guideDismissed
+        showMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showMenuBar) ?? def.showMenuBar
+        searchOff = (try c.decodeIfPresent([String].self, forKey: .searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
+        searchHiddenApps = try c.decodeIfPresent([String].self, forKey: .searchHiddenApps) ?? def.searchHiddenApps
+        searchHiddenExts = try c.decodeIfPresent([String].self, forKey: .searchHiddenExts) ?? def.searchHiddenExts
+    }
+}
+
+/// 打开启动台+ 的快捷键：怎么显示、和底层按键的对应
+enum HotKeyText {
+    static let isDefault = { (code: Int, mods: Int) in code == 49 && mods == cmdKey }
+    static func text(code: Int, mods: Int) -> String {
+        var s = ""
+        if mods & controlKey != 0 { s += "⌃" }
+        if mods & optionKey != 0 { s += "⌥" }
+        if mods & shiftKey != 0 { s += "⇧" }
+        if mods & cmdKey != 0 { s += "⌘" }
+        return s + key(code)
+    }
+    static func key(_ code: Int) -> String {
+        let named: [Int: String] = [49: L("空格", "Space", "Espacio", "مسافة"), 36: "↩", 48: "⇥", 51: "⌫", 53: "⎋", 123: "←", 124: "→", 125: "↓", 126: "↑",
+                                    122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"]
+        if let n = named[code] { return n }
+        // 按当前键盘布局把按键换成字符
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return "#\(code)" }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        var dead: UInt32 = 0, len = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        let st = data.withUnsafeBytes { raw -> OSStatus in
+            UCKeyTranslate(raw.bindMemory(to: UCKeyboardLayout.self).baseAddress!, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
+                           UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &len, &chars)
+        }
+        return st == noErr && len > 0 ? String(utf16CodeUnits: chars, count: len).uppercased() : "#\(code)"
+    }
+    static func carbon(_ f: NSEvent.ModifierFlags) -> Int {
+        (f.contains(.command) ? cmdKey : 0) | (f.contains(.shift) ? shiftKey : 0) | (f.contains(.option) ? optionKey : 0) | (f.contains(.control) ? controlKey : 0)
+    }
+    static func cgFlags(_ mods: Int) -> CGEventFlags {
+        var f: CGEventFlags = []
+        if mods & cmdKey != 0 { f.insert(.maskCommand) }
+        if mods & shiftKey != 0 { f.insert(.maskShift) }
+        if mods & optionKey != 0 { f.insert(.maskAlternate) }
+        if mods & controlKey != 0 { f.insert(.maskControl) }
+        return f
+    }
+}
+
+/// 设置里按键的按钮（快捷键、改键都用它，样子一样）：显示按键，点一下开始录，再点一下取消
+struct KeyButton: View {
+    let title: String
+    let recording: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title).frame(minWidth: 130)
+                .foregroundStyle(recording ? Color.accentColor : Color.primary)
+        }
+    }
+}
+
+/// 录快捷键：点一下，按下新的组合键（要带 ⌘ ⌥ ⌃ 之一）；Esc 或再点一下取消
+struct HotKeyRecorder: View {
+    @ObservedObject var settings: AppSettings
+    let controller: Controller
+    @State private var recording = false
+    @State private var monitor: Any?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if !recording && !HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
+                Button(L("恢复 ⌘空格", "Reset to ⌘Space", "Restablecer ⌘Espacio", "إعادة إلى ⌘مسافة")) {
+                    settings.data.hotKeyCode = 49
+                    settings.data.hotKeyMods = cmdKey
+                }
+                .buttonStyle(.borderless)
+            }
+            KeyButton(title: recording ? L("按下新的快捷键…", "Press new shortcut…", "Pulsa el nuevo atajo…", "اضغط الاختصار الجديد…") : HotKeyText.text(code: settings.data.hotKeyCode, mods: settings.data.hotKeyMods),
+                      recording: recording) { recording ? stop() : start() }
+        }
+        .onDisappear { if recording { stop() } }
+    }
+
+    private func start() {
+        recording = true
+        KeyTap.shared.recording = true
+        HotKeys.unregister(130)   // 录的时候别被现在的快捷键截走
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            if e.keyCode == 53 { stop(); return nil }
+            let mods = HotKeyText.carbon(e.modifierFlags)
+            guard mods & (cmdKey | optionKey | controlKey) != 0 else { NSSound.beep(); return nil }
+            var d = settings.data
+            d.hotKeyCode = Int(e.keyCode)
+            d.hotKeyMods = mods
+            settings.data = d
+            stop()
+            return nil
+        }
+    }
+
+    private func stop() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        recording = false
+        KeyTap.shared.recording = false
+        controller.applySpotlight()
+    }
+}
+
+/// 键盘映射列表：每行「[⇪ 大写锁定] 换成 [↩ 回车]」，两边都是按钮，点哪边按下新的键就改哪边；
+/// 下面只有一个「添加…」：先按要改的键，再按换成的键，最多 5 条。录键时任何键都算数（Esc 也能当目标），再点一下按钮取消
+struct KeyMapEditor: View {
+    @ObservedObject var settings: AppSettings
+    private enum Rec: Equatable { case from, fromOf(Int), to(Int) }   // 正在录：新加的键 / 某条换成别的键 / 某个键换成什么
+    @State private var rec: Rec?
+    @State private var monitor: Any?
+
+    var body: some View {
+        ForEach(settings.data.keyMaps, id: \.from) { m in
+            LabeledContent {
+                HStack(spacing: 8) {
+                    Button { remove(m.from) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).help(L("删除这条映射", "Remove", "Eliminar", "إزالة"))
+                    KeyButton(title: rec == .to(m.from) ? pressKey : KeyRemap.name(m.to),
+                              recording: rec == .to(m.from)) { toggle(.to(m.from)) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    KeyButton(title: rec == .fromOf(m.from) ? pressKey : KeyRemap.name(m.from),
+                              recording: rec == .fromOf(m.from)) { toggle(.fromOf(m.from)) }
+                    Text(L("换成", "→", "→", "←"))
+                }
+            }
+        }
+        let full = settings.data.keyMaps.count >= SettingsData.maxKeyMaps && rec != .from
+        HStack {
+            KeyButton(title: rec == .from ? L("按下要改的键…", "Press the key to remap…", "Pulsa la tecla que quieres cambiar…", "اضغط المفتاح المراد تغييره…")
+                          : full ? L("最多 \(SettingsData.maxKeyMaps) 个", "Up to \(SettingsData.maxKeyMaps)", "Máximo \(SettingsData.maxKeyMaps)", "\(SettingsData.maxKeyMaps) كحد أقصى")
+                          : L("添加…", "Add…", "Añadir…", "إضافة…"),
+                      recording: rec == .from) { toggle(.from) }
+                .disabled(full)
+            Spacer()
+        }
+        .onDisappear { stop() }
+    }
+
+    private var pressKey: String { L("按下新的键…", "Press a key…", "Pulsa una tecla…", "اضغط مفتاحًا…") }
+
+    private func toggle(_ r: Rec) {
+        if rec == r { stop(); return }
+        stop()
+        rec = r
+        KeyTap.shared.recording = true
+        KeyRemap.beginRecording()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { e in
+            guard let hid = KeyRemap.hid(e) else { return e.type == .keyDown ? nil : e }
+            got(hid)
+            return nil
+        }
+    }
+
+    private func got(_ hid: Int) {
+        guard let r = rec else { return }
+        var d = settings.data
+        switch r {
+        case .from:
+            // 已经改过的键：直接接着改它换成什么
+            if !d.keyMaps.contains(where: { $0.from == hid }) { d.keyMaps.append(KeyMap(from: hid, to: hid)) }
+            rec = .to(hid)
+            settings.data = d   // 录键中不会真的去改，录完才生效
+            return
+        case .fromOf(let old):
+            // 这一条改成别的键；别的条已经在改这个键的，让给这一条
+            if hid != old {
+                d.keyMaps.removeAll { $0.from == hid }
+                if let i = d.keyMaps.firstIndex(where: { $0.from == old }) { d.keyMaps[i].from = hid }
+            }
+        case .to(let from):
+            if let i = d.keyMaps.firstIndex(where: { $0.from == from }) { d.keyMaps[i].to = hid }
+        }
+        d.keyMaps.removeAll { $0.from == $0.to }   // 换成自己 = 不改
+        stop()
+        settings.data = d
+    }
+
+    private func remove(_ from: Int) {
+        stop()
+        settings.data.keyMaps.removeAll { $0.from == from }
+    }
+
+    private func stop() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        guard rec != nil else { return }
+        rec = nil
+        KeyTap.shared.recording = false
+        // 中途取消的半条（还没选换成什么）不留
+        if settings.data.keyMaps.contains(where: { $0.from == $0.to }) { settings.data.keyMaps.removeAll { $0.from == $0.to } }
+        KeyRemap.endRecording()
+        KeyRemap.apply(settings.data.keyMapOn, settings.data.keyMaps)
+    }
+}
+
+/// 登录 Mac 时自动打开（系统设置 → 通用 → 登录项）
+enum LoginItem {
+    static var isOn: Bool { SMAppService.mainApp.status == .enabled }
+    /// 打开或关闭；系统要求用户确认时，直接打开「登录项」设置页
+    static func set(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            Store.log("登录时打开设置失败：\(error.localizedDescription)")
+        }
+        if on && SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+}
+
+final class AppSettings: ObservableObject {
+    static let shared = AppSettings()
+    var onChange: (() -> Void)?
+
+    @Published var data: SettingsData {
+        didSet {
+            guard data != oldValue else { return }
+            save()
+            onChange?()
+        }
+    }
+
+    init() {
+        if let d = try? Data(contentsOf: Store.settingsURL), let v = try? JSONDecoder().decode(SettingsData.self, from: d) {
+            data = v
+        } else {
+            data = SettingsData()
+        }
+    }
+
+    func save() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        do { try enc.encode(data).write(to: Store.settingsURL, options: .atomic) }
+        catch { Store.log("保存设置失败：\(error.localizedDescription)") }
+    }
+}
+
+// MARK: - 全局快捷键（不需要任何权限）
+
+/// 可以同时注册多个全局快捷键；按下时直接在主线程回调（不排队，响应最快）
+enum HotKeys {
+    private static var handler: EventHandlerRef?
+    private static var refs: [UInt32: EventHotKeyRef] = [:]
+    private static var actions: [UInt32: () -> Void] = [:]
+
+    @discardableResult
+    static func register(_ id: UInt32, code: UInt32, mods: UInt32, _ action: @escaping () -> Void) -> Bool {
+        unregister(id)
+        if handler == nil {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetEventDispatcherTarget(), { _, event, _ in
+                var hk = EventHotKeyID()
+                GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                  nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+                if Stall.catchingUp { return noErr }   // 卡住那会儿按的：系统已经处理过了，不再补做
+                HotKeys.actions[hk.id]?()
+                return noErr
+            }, 1, &spec, nil, &handler)
+        }
+        var ref: EventHotKeyRef?
+        let st = RegisterEventHotKey(code, mods, EventHotKeyID(signature: OSType(0x5144_5448), id: id),
+                                     GetEventDispatcherTarget(), 0, &ref)
+        guard st == noErr, let ref else { return false }
+        refs[id] = ref
+        actions[id] = action
+        return true
+    }
+
+    static func unregister(_ id: UInt32) {
+        if let r = refs.removeValue(forKey: id) { UnregisterEventHotKey(r) }
+        actions[id] = nil
+    }
+}
+
+// MARK: - 设置窗口
+
+/// 设置的分类（左边一栏）
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general, search, permissions, update, donate, about
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return L("通用", "General", "General", "عام")
+        case .search: return L("搜索", "Search", "Búsqueda", "البحث")
+        case .permissions: return L("权限", "Permissions", "Permisos", "الأذونات")
+        case .update: return L("更新", "Updates", "Actualizar", "التحديثات")
+        case .donate: return L("捐赠", "Donate", "Donar", "التبرع")
+        case .about: return L("关于", "About", "Acerca de", "حول")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .search: return "magnifyingglass"
+        case .permissions: return "hand.raised.fill"
+        case .update: return "arrow.down.circle.fill"
+        case .donate: return "heart.fill"
+        case .about: return "info"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .general, .about: return .gray
+        case .search, .permissions, .update: return .blue
+        case .donate: return .pink
+        }
+    }
+    /// 菜单栏菜单里用的小图标：和设置左边一栏的彩色小方块一样
+    var menuIcon: NSImage {
+        let side: CGFloat = 16
+        let base = NSColor(color)
+        // 图形涂成白色，镂空的地方（比如「更新」圆圈里的箭头）照样透出底色
+        let white = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+            .map { s in
+                NSImage(size: s.size, flipped: false) { r in
+                    s.draw(in: r)
+                    NSColor.white.set()
+                    r.fill(using: .sourceAtop)
+                    return true
+                }
+            }
+        return NSImage(size: NSSize(width: side, height: side), flipped: false) { r in
+            let box = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
+            NSGradient(starting: base.highlight(withLevel: 0.2) ?? base, ending: base)?.draw(in: box, angle: -90)
+            if let s = white {
+                let sz = s.size
+                s.draw(in: NSRect(x: (side - sz.width) / 2, y: (side - sz.height) / 2, width: sz.width, height: sz.height))
+            }
+            return true
+        }
+    }
+}
+
+/// 设置窗口现在在哪一栏（菜单里的「关于启动台+」直接打开「关于」）
+final class SettingsNav: ObservableObject {
+    static let shared = SettingsNav()
+    @Published var pane: SettingsPane? = .general
+}
+
+/// 系统设置那种彩色小方块图标
+struct PaneIcon: View {
+    let pane: SettingsPane
+    var body: some View {
+        Image(systemName: pane.symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(pane.color.gradient))
+    }
+}
+
+/// 设置窗口：和 macOS 27 的系统设置一样，左边分类，右边内容（多了就上下滚动）
+struct SettingsView: View {
+    @ObservedObject var settings: AppSettings
+    let controller: Controller
+    @ObservedObject private var nav = SettingsNav.shared
+    @State private var note = ""
+    @State private var tick = 0   // 每秒刷新一次权限状态：在系统设置里打开后，这里马上变成「已允许」
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var arrangeActions: [(title: String, run: () -> String)] {
+        var list: [(title: String, run: () -> String)] = []
+        list.append((L("备份排列和设置…", "Back Up Layout & Settings…", "Copia de disposición y ajustes…", "نسخ الترتيب والإعدادات…"), { controller.backupLayout() }))
+        list.append((L("从备份恢复…", "Restore from Backup…", "Restaurar desde copia…", "الاستعادة من نسخة احتياطية…"), { controller.restoreFromBackup() }))
+        list.append((L("默认布局…", "Default Layout…", "Disposición predeterminada…", "الترتيب الافتراضي…"), { controller.resetLayout() }))
+        list.append((L("自适应布局…", "Arrange by Use…", "Ordenar por uso…", "الترتيب حسب الاستخدام…"), { controller.usageLayout() }))
+        _ = tick   // 每秒刷新：重新排列后马上出现「恢复」
+        return list
+    }
+
+    private func arrangeButton(_ a: (title: String, run: () -> String)) -> some View {
+        Button { note = a.run() } label: { Text(a.title).frame(maxWidth: .infinity) }
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(SettingsPane.allCases, selection: $nav.pane) { p in
+                Label { Text(p.title) } icon: { PaneIcon(pane: p) }
+                    .tag(p)
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            let p = nav.pane ?? .general
+            Form { content(p) }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .navigationTitle(p.title)
+        }
+        // 窗口背景：系统液态玻璃（磨砂的那种，和系统菜单、聚焦搜索一样），跟着「外观 → 液态玻璃」滑块走
+        .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
+        .frame(minWidth: 680, minHeight: 420)
+        .onReceive(timer) { _ in tick += 1 }
+    }
+
+    @ViewBuilder
+    private func content(_ p: SettingsPane) -> some View {
+        switch p {
+        case .general:
+            Section {
+                Toggle(isOn: $settings.data.replaceSystem) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("启动台", "Launchpad"))
+                        Text(L("触控板上拇指和三指合拢 / 张开，点程序坞图标", "Thumb-and-three-finger pinch / spread on the trackpad, and the Dock icon", "Pellizcar / separar con el pulgar y tres dedos en el trackpad, y el icono del Dock", "ضم / فرد الإبهام وثلاثة أصابع على لوحة التعقب، وأيقونة شريط Dock"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $settings.data.spotlightOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("快捷键", "Keyboard shortcut", "Atajo de teclado", "اختصار لوحة المفاتيح"))
+                        Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if settings.data.spotlightOn {
+                    LabeledContent(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث")) { HotKeyRecorder(settings: settings, controller: controller) }
+                }
+                Toggle(isOn: $settings.data.switcherOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("⌘Tab 切换 App", "⌘Tab app switcher", "Selector de apps ⌘Tab", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069}"))
+                        Text(L("只显示有窗口的 App；切换时按 Q 退出", "Only apps with windows; while switching, Q quits", "Solo apps con ventanas; al cambiar, Q cierra", "التطبيقات ذات النوافذ فقط؛ أثناء التبديل: Q للإنهاء"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                // 打开时列表是空的（以前全删了）：补回默认那条「大写锁定 → 回车」
+                Toggle(isOn: Binding(get: { settings.data.keyMapOn }, set: { on in
+                    var d = settings.data
+                    d.keyMapOn = on
+                    if on && d.keyMaps.isEmpty { d.keyMaps = SettingsData.defaultKeyMaps }
+                    settings.data = d
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
+                        Text(L("比如把大写锁定换成回车，方便一手键盘、一手触控板", "Like Caps Lock to Return: handy with one hand on the keyboard, one on the trackpad", "Como Bloq Mayús a Retorno: cómodo con una mano en el teclado y otra en el trackpad", "مثل \u{2066}Caps Lock\u{2069} إلى الإدخال: مريح بيد على لوحة المفاتيح وأخرى على لوحة التعقب"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if settings.data.keyMapOn { KeyMapEditor(settings: settings) }
+            } header: {
+                Text(L("代替系统自带的", "Replace System Features", "Sustituir funciones del sistema", "استبدال ميزات النظام"))
+            } footer: {
+                Text(L("远程控制、虚拟机全屏时（或在它的窗口里点一下），快捷键和 ⌘Tab 就交给那台电脑。",
+                       "When a remote-control or VM app is full screen (or after you click in its window), the shortcut and ⌘Tab go to that computer.", "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), el atajo y ⌘Tab van a ese ordenador.", "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، يذهب الاختصار و\u{2066}⌘Tab\u{2069} إلى ذلك الكمبيوتر."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle(L("登录 Mac 时自动打开", "Open at login", "Abrir al iniciar sesión", "الفتح عند تسجيل الدخول"), isOn: Binding(get: { _ = tick; return LoginItem.isOn },
+                                                                         set: { LoginItem.set($0); tick += 1; controller.state.autoBackup() }))
+                LabeledContent(L("菜单栏图标", "Menu bar icon", "Icono de la barra de menús", "أيقونة شريط القوائم")) {
+                    Button(L("在系统设置中管理…", "Manage in System Settings…", "Gestionar en Ajustes del Sistema…", "الإدارة في إعدادات النظام…")) {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
+                    }
+                }
+                Toggle(L("打开启动台时显示菜单栏", "Show menu bar while Launchpad is open", "Mostrar la barra de menús con Launchpad abierto", "إظهار شريط القوائم أثناء فتح Launchpad"), isOn: $settings.data.showMenuBar)
+            } footer: {
+                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。",
+                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            Section {
+                // 两列排开
+                let actions = arrangeActions
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                    ForEach(Array(stride(from: 0, to: actions.count, by: 2)), id: \.self) { i in
+                        GridRow {
+                            arrangeButton(actions[i])
+                            if i + 1 < actions.count { arrangeButton(actions[i + 1]) } else { Color.clear.frame(height: 1) }
+                        }
+                    }
+                }
+                if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
+            } header: {
+                Text(L("排列与备份", "Layout & Backup", "Disposición y copia", "الترتيب والنسخ الاحتياطي"))
+            } footer: {
+                Text(L("默认布局适合新电脑：系统 App 在前、按名称排，实用工具收进「其他工具」；自适应布局适合用了一阵的电脑：按最近 30 天用得多少排，几乎不用的收进「其他」。\n备份里有排列和全部设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏）。每天自动备份一次，留 10 天；换默认布局、自适应布局、从备份恢复之前也会先存一份，都能在「从备份恢复」里找回。",
+                       "Default Layout suits a new Mac: Apple apps first, sorted by name, with utilities in “Other Tools”. Arrange by Use suits a Mac you’ve used for a while: apps sorted by use over the past 30 days, with rarely used ones in “Other”.\nBackups include your layout and all settings (what to replace, the shortcut, search options, apps hidden from search, open at login, menu bar). A backup is made daily and kept for 10 days, and one is saved before any rearranging. Find them in Restore from Backup.",
+                       "La disposición predeterminada es ideal para un Mac nuevo: primero las apps de Apple, por nombre, y las utilidades en “Otras herramientas”. Ordenar por uso es ideal para un Mac que ya usas: apps según su uso en los últimos 30 días y las poco usadas en “Otros”.\nLas copias incluyen la disposición y todos los ajustes (qué sustituir, el atajo, las opciones de búsqueda, las apps ocultas en la búsqueda, abrir al iniciar sesión, la barra de menús). Se hace una copia al día durante 10 días y otra antes de reorganizar. Encontrarás las copias en Restaurar desde copia.",
+                       "الترتيب الافتراضي مناسب لجهاز Mac جديد: تطبيقات Apple أولًا حسب الاسم، والأدوات المساعدة في «أدوات أخرى». والترتيب حسب الاستخدام مناسب لجهاز تستخدمه منذ مدة: التطبيقات حسب استخدامها في آخر 30 يومًا، وقليلة الاستخدام في «أخرى».\nتشمل النسخ الاحتياطية الترتيب وكل الإعدادات (ما يُستبدل، والاختصار، وخيارات البحث، والتطبيقات المخفية من البحث، والفتح عند تسجيل الدخول، وشريط القوائم). تُنشأ نسخة يوميًا وتُحفظ 10 أيام، ونسخة قبل أي إعادة ترتيب. تجدها في الاستعادة من نسخة احتياطية."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        case .search:
+            SearchSettingsSections(settings: settings)
+        case .permissions:
+            Section {
+                ForEach(Permissions.items, id: \.name) { p in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.name)
+                            Text(p.why).font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let ok = p.ok() {
+                            if ok {
+                                Label(L("已允许", "Allowed", "Permitido", "مسموح"), systemImage: "checkmark.circle.fill").foregroundStyle(.green).labelStyle(.titleAndIcon)
+                            } else {
+                                Button(L("去允许", "Allow", "Permitir", "السماح")) { p.fix() }
+                            }
+                        } else {
+                            Text(L("不需要", "Not needed", "No necesario", "غير مطلوب")).foregroundStyle(.secondary)
+                        }
+                    }
+                    .id("\(p.name)\(tick)")
+                }
+            } footer: {
+                Text(L("点「去允许」后，在打开的系统设置里把「启动台+」的开关打开；这里会自动变成「已允许」。", "After clicking “Allow”, turn on Launchpad+ in the System Settings page that opens. This will change to “Allowed” automatically.", "Tras hacer clic en “Permitir”, activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esto cambiará a “Permitido” automáticamente.", "بعد النقر على «السماح»، فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. سيتغير هذا إلى «مسموح» تلقائيًا."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        case .update:
+            UpdateSections()
+        case .donate:
+            DonateSections()
+        case .about:
+            AboutSections()
+        }
+    }
+}
+
+// MARK: - 权限：用到的都列在这里，统一请求、统一查看
+
+enum Permissions {
+    struct Item {
+        let name: String
+        let why: String
+        let ok: () -> Bool?     // nil = 这台电脑上不需要
+        let fix: () -> Void
+        var important = false   // 缺了它主要功能就不完整：开机后会弹权限引导
+        var inGuide = true      // 开机的权限引导里列不列（搜索 App 内容用的那几个不列，要用时在设置里开）
+    }
+
+    /// 还有没开的重要权限
+    static var missingImportant: Bool { items.contains { $0.important && $0.ok() == false } }
+
+    private static func open(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
+    private static let privacy = "x-apple.systempreferences:com.apple.preference.security"
+
+    static var items: [Item] {
+        var list: [Item] = []
+        list.append(Item(name: L("辅助功能", "Accessibility", "Accesibilidad", "إمكانية الوصول"), why: L("⌘Tab、⌘空格 响应更快，远程控制、虚拟机在前台时也能用", "Faster ⌘Tab and ⌘Space, even with remote-control or VM apps in front", "⌘Tab y ⌘Espacio más rápidos, incluso con apps de control remoto o máquinas virtuales delante", "\u{2066}⌘Tab\u{2069} و⌘مسافة أسرع، حتى مع تطبيقات التحكم عن بُعد أو الأجهزة الافتراضية في المقدمة"),
+                         ok: { AXIsProcessTrusted() },
+                         fix: {
+                             let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                             _ = AXIsProcessTrustedWithOptions(opts)
+                             open(privacy + "?Privacy_Accessibility")
+                         }, important: true))
+        list.append(Item(name: L("屏幕录制", "Screen Recording", "Grabación de pantalla", "تسجيل الشاشة"),
+                         why: L("可选：打开启动台时看一眼背后的颜色，让图标名字自动选白字或深色字、配合适的阴影。不录屏、不保存；不开就用系统的文字颜色",
+                                "Optional: when Launchpad opens, it checks the colors behind it so app names pick white or dark text with a fitting shadow. Nothing is recorded or saved. Without it, the system text color is used.",
+                                "Opcional: al abrir Launchpad mira los colores de detrás para que los nombres usen texto blanco u oscuro con la sombra adecuada. No se graba ni guarda nada. Sin él se usa el color de texto del sistema.",
+                                "اختياري: عند فتح Launchpad يتحقق من الألوان خلفه لتختار أسماء التطبيقات نصًا أبيض أو داكنًا مع ظل مناسب. لا يُسجَّل أو يُحفظ أي شيء. بدونه يُستخدم لون نص النظام."),
+                         ok: { CGPreflightScreenCaptureAccess() },
+                         fix: { _ = CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") },
+                         inGuide: false))
+        list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
+                         ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
+                         fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }))
+        // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
+        for p in ContentPermission.allCases {
+            list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() }, inGuide: false))
+        }
+        return list
+    }
+
+    /// 没有苹果正式签名：装了新版后，系统里旧的「允许」对新程序不算数（开关看着开着，其实没用，要手动删掉重加）。
+    /// 记住哪些权限以前允许过；现在不算数了，就把系统里那条旧记录清掉，用户只要重新打开一次开关
+    private static var checks: [(service: String, key: String, ok: Bool)] {
+        [("Accessibility", "perm.ok.accessibility", AXIsProcessTrusted())]
+            + ContentPermission.allCases.map { ($0.tcc, "perm.ok." + $0.rawValue, $0.ok) }
+    }
+    /// 运行中随时记下：哪些权限已经允许了（用户常常是用到一半才去开）
+    static func remember() {
+        for c in checks where c.ok { UserDefaults.standard.set(true, forKey: c.key) }
+    }
+    static func clearStale() {
+        let d = UserDefaults.standard
+        for (service, key, ok) in checks {
+            if ok { d.set(true, forKey: key); continue }
+            // 以前允许过；以前的版本没记这个，用过启动台+（接管过）的也当作允许过（只算辅助功能）
+            let legacy = service == "Accessibility"
+            let before = d.object(forKey: key) == nil ? (legacy && AppSettings.shared.data.didTakeOver) : d.bool(forKey: key)
+            guard before, let id = Bundle.main.bundleIdentifier else { continue }
+            d.set(false, forKey: key)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            p.arguments = ["reset", service, id]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+            p.waitUntilExit()
+        }
+    }
+
+    /// 依次触发：系统会弹出各自的确认窗口；已经允许的不会再弹
+    static func requestAll() {
+        #if PERSONAL
+        _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Documents/PY")
+        #endif
+        if ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
+            _ = NSPasteboard.general.string(forType: .string)   // 让系统自己问一次
+        }
+    }
+}
+
+// MARK: - 反馈与捐赠
+
+enum Support {
+    static let email = "vrv@live.com"
+    /// 捐赠收 USDT：每个网络一个地址（选错网络转不过来）
+    static let wallets: [(network: String, address: String)] = [
+        ("TRON (TRC20)", "TTWJoriohELeJHr8bcDPHYn15HrZa3faCk"),
+        ("Arbitrum One", "0xceba66fbf73875ac80a166026228b574ca4e969d"),
+    ]
+
+    /// 捐赠地址的二维码（钱包、交易所 App 扫一下就能填好地址）
+    static func qrImage(_ text: String) -> NSImage? {
+        guard let f = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        f.setValue(Data(text.utf8), forKey: "inputMessage")
+        f.setValue("M", forKey: "inputCorrectionLevel")
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else { return nil }
+        let rep = NSCIImageRep(ciImage: out)
+        let img = NSImage(size: rep.size)
+        img.addRepresentation(rep)
+        return img
+    }
+}
+
+// MARK: - 检查更新：直接问 GitHub 最新发布的是哪一版（不用自己的服务器、不带任何个人信息）；有新的就提醒，点了打开下载页
+
+enum Updater {
+    static let api = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus/releases/latest")!
+    static let page = URL(string: "https://github.com/dy21288/launchpad-plus/releases/latest")!
+    private static let lastKey = "update.lastCheck", toldKey = "update.toldVersion"
+    static var lastCheck: Date? { UserDefaults.standard.object(forKey: lastKey) as? Date }
+
+    /// 版本号比大小：1.10 > 1.9，1.7 > 1.6.1
+    static func newer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+
+    /// GitHub 上最新发布的版本号；没联网、查不到就是 nil
+    static func latest(_ done: @escaping (String?) -> Void) {
+        var r = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: r) { data, resp, _ in
+            var v: String?
+            if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = obj["tag_name"] as? String {
+                v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            }
+            DispatchQueue.main.async { done(v) }
+        }.resume()
+    }
+
+    /// 自动检查：一天最多查一次；同一个新版本只提醒一次；查不到什么都不说
+    static func autoCheck(found: @escaping (String) -> Void) {
+        let d = UserDefaults.standard
+        if let last = d.object(forKey: lastKey) as? Date, Date().timeIntervalSince(last) < 20 * 3600 { return }
+        latest { v in
+            guard let v else { return }
+            d.set(Date(), forKey: lastKey)
+            guard newer(v, than: Controller.version), d.string(forKey: toldKey) != v else { return }
+            d.set(v, forKey: toldKey)
+            found(v)
+        }
+    }
+
+    /// 设置「关于」里的「检查更新…」：不管有没有新版都告诉结果
+    static func manualCheck() {
+        latest { v in
+            guard let v else {
+                tell(L("暂时连不上 GitHub", "Couldn’t reach GitHub", "No se pudo conectar con GitHub", "تعذّر الوصول إلى GitHub"), L("请检查网络后再试。", "Check your connection and try again.", "Comprueba la conexión e inténtalo de nuevo.", "تحقق من اتصالك وحاول مرة أخرى."))
+                return
+            }
+            UserDefaults.standard.set(Date(), forKey: lastKey)
+            if newer(v, than: Controller.version) { offer(v) }
+            else { tell(L("已经是最新版本", "You’re up to date", "Ya tienes la última versión", "لديك أحدث إصدار"), L("启动台+ \(Controller.version) 是现在最新的版本。", "Launchpad+ \(Controller.version) is the latest version.", "Launchpad+ \(Controller.version) es la última versión.", "\u{2066}Launchpad+\u{2069} \(Controller.version) هو أحدث إصدار.")) }
+        }
+    }
+
+    static func offer(_ v: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = L("启动台+ 有新版本 \(v)", "Launchpad+ \(v) is available", "Launchpad+ \(v) está disponible", "يتوفر \u{2066}Launchpad+\u{2069} \(v)")
+        a.informativeText = L("现在用的是 \(Controller.version)。下载后打开安装包，把启动台+ 拖进「应用程序」替换，排列和设置都会保留。",
+                              "You have \(Controller.version). Download it, open the installer and drag Launchpad+ to Applications to replace it. Your layout and settings are kept.", "Tienes la \(Controller.version). Descárgala, abre el instalador y arrastra Launchpad+ a Aplicaciones para reemplazarla. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(Controller.version). نزّل الإصدار الجديد وافتح المثبّت واسحب \u{2066}Launchpad+\u{2069} إلى التطبيقات لاستبداله. سيُحتفظ بترتيبك وإعداداتك.")
+        a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
+        a.addButton(withTitle: L("以后再说", "Later", "Más tarde", "لاحقًا"))
+        if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(page) }
+    }
+
+    private static func tell(_ title: String, _ info: String) {
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = info
+        a.runModal()
+    }
+}
+
+/// 关于启动台+：功能说明、反馈邮件、捐赠（地址、二维码、一键拷贝）
+/// 设置里「关于」那一栏：版本、功能说明、反馈、捐赠
+/// 设置里「更新」那一栏：现在的版本、上次检查时间、手动检查
+struct UpdateSections: View {
+    @State private var tick = 0
+    private let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("启动台+ \(Controller.version)", "Launchpad+ \(Controller.version)")).font(.headline)
+                    Text(lastText).font(.callout).foregroundStyle(.secondary).id(tick)
+                }
+                Spacer(minLength: 8)
+                Button(L("检查更新…", "Check for Updates…", "Buscar actualizaciones…", "التحقق من التحديثات…")) { Updater.manualCheck() }
+            }
+            .padding(.vertical, 4)
+        } footer: {
+            Text(L("每天自动检查一次，有新版本会提醒你，点「去下载」打开 GitHub 下载页。只问 GitHub 最新的版本号，不发送任何个人信息。",
+                   "Launchpad+ checks once a day and lets you know when a new version is out; “Download” opens the GitHub download page. It only asks GitHub for the latest version number and sends no personal information.", "Launchpad+ comprueba una vez al día y te avisa cuando hay una versión nueva; “Descargar” abre la página de descarga de GitHub. Solo pregunta a GitHub el número de la última versión y no envía ningún dato personal.", "يتحقق \u{2066}Launchpad+\u{2069} مرة يوميًا وينبهك عند صدور إصدار جديد، وزر «تنزيل» يفتح صفحة التنزيل على GitHub. يسأل GitHub عن رقم أحدث إصدار فقط ولا يرسل أي معلومات شخصية."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .onReceive(timer) { _ in tick += 1 }
+    }
+
+    private var lastText: String {
+        guard let d = Updater.lastCheck else { return L("还没检查过", "Not checked yet", "Aún no se ha comprobado", "لم يتم التحقق بعد") }
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return L("上次检查：", "Last checked: ", "Última comprobación: ", "آخر تحقق: ") + f.string(from: d)
+    }
+}
+
+/// 设置里「捐赠」那一栏
+struct DonateSections: View {
+    @State private var copied = ""
+
+    var body: some View {
+        Section {
+            Text(L("启动台+ 免费使用。如果它对你有帮助，欢迎捐赠支持后续更新。", "Launchpad+ is free. If it helps you, a donation supports future updates.", "Launchpad+ es gratis. Si te resulta útil, una donación ayuda a futuras actualizaciones.", "\u{2066}Launchpad+\u{2069} مجاني. إن كان مفيدًا لك، فتبرعك يدعم التحديثات القادمة."))
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(Support.wallets, id: \.address) { w in
+            Section {
+                HStack(alignment: .top, spacing: 16) {
+                    if let qr = Support.qrImage(w.address) {
+                        Image(nsImage: qr).interpolation(.none).resizable().frame(width: 112, height: 112)
+                            .padding(8).background(Color.white).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(L("USDT · \(w.network) 网络", "USDT · \(w.network) network", "USDT · red \(w.network)", "USDT · شبكة \(w.network)")).font(.callout.weight(.semibold))
+                        Text(w.address)
+                            .font(.system(size: 10.5, design: .monospaced)).textSelection(.enabled)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        Button(copied == w.address ? L("已拷贝 ✓", "Copied ✓", "Copiado ✓", "تم النسخ ✓") : L("拷贝地址", "Copy Address", "Copiar dirección", "نسخ العنوان")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(w.address, forType: .string)
+                            copied = w.address
+                        }
+                        Text(L("请选择 \(w.network) 网络转账，选错网络将无法找回。", "Send on the \(w.network) network only. Funds sent on another network cannot be recovered.", "Envía solo por la red \(w.network). Los fondos enviados por otra red no se pueden recuperar.", "أرسل عبر شبكة \(w.network) فقط. لا يمكن استرداد الأموال المرسلة عبر شبكة أخرى."))
+                            .font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+struct AboutSections: View {
+    @State private var emailCopied = false
+
+    var body: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 64, height: 64)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(Lang.app).font(.title2.bold())
+                    Text(L("版本 ", "Version ", "Versión ", "الإصدار ") + Controller.version).foregroundStyle(.secondary)
+                    Text(Controller.guideIntro).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        Section {
+            ForEach(Controller.guide, id: \.self) { sec in
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(sec.title).font(.headline)
+                    ForEach(sec.lines, id: \.self) { line in
+                        Text("· " + line).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text(L("功能说明", "Guide", "Guía", "الدليل"))
+        }
+        Section {
+            HStack(spacing: 12) {
+                Text(L("遇到问题或想要新功能，欢迎发邮件到 ", "Found a problem or want a new feature? Email ", "¿Algún problema o quieres una función nueva? Escribe a ", "هل واجهت مشكلة أو تريد ميزة جديدة؟ راسلنا على ") + Support.email)
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button(emailCopied ? L("已拷贝 ✓", "Copied ✓", "Copiado ✓", "تم النسخ ✓") : L("拷贝邮箱", "Copy Email", "Copiar correo", "نسخ البريد الإلكتروني")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(Support.email, forType: .string)
+                    emailCopied = true
+                }
+            }
+        } header: {
+            Text(L("反馈", "Feedback", "Comentarios", "الملاحظات"))
+        }
+    }
+}
+
+// MARK: - 权限引导：缺重要权限时开机弹一次，逐项点「去允许」，状态实时变；都好了自己关
+
+struct PermissionGuideView: View {
+    let done: (_ later: Bool) -> Void
+    @State private var tick = 0
+    @State private var closing = false
+    private let timer = Timer.publish(every: 0.6, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        let items = Permissions.items.filter { $0.ok() != nil && $0.inGuide }
+        let allOK = !Permissions.missingImportant
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(allOK ? L("都准备好了", "All set", "Todo listo", "كل شيء جاهز") : L("启动台+ 还差几个权限", "Launchpad+ needs a few permissions", "Launchpad+ necesita algunos permisos", "يحتاج \u{2066}Launchpad+\u{2069} إلى بعض الأذونات"))
+                        .font(.title3.bold())
+                    Text(allOK ? L("手势、⌘空格、⌘Tab 都能用了。", "Gestures, ⌘Space and ⌘Tab are ready.", "Los gestos, ⌘Espacio y ⌘Tab están listos.", "الإيماءات و⌘مسافة و\u{2066}⌘Tab\u{2069} جاهزة.")
+                               : L("点「去允许」，在打开的系统设置里把「启动台+」的开关打开，这里会自动打勾。",
+                                   "Click “Allow”, then turn on Launchpad+ in the System Settings page that opens. This list updates by itself.", "Haz clic en “Permitir” y activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esta lista se actualiza sola.", "انقر «السماح»، ثم فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. تتحدث هذه القائمة تلقائيًا."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { i, p in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.name)
+                            Text(p.why).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        if p.ok() == true {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
+                        } else {
+                            Button(L("去允许", "Allow", "Permitir", "السماح")) { p.fix() }
+                        }
+                    }
+                    .padding(.vertical, 9)
+                    .id("\(i)-\(tick)")
+                    if i < items.count - 1 { Divider() }
+                }
+            }
+            .padding(.horizontal, 12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+            HStack {
+                if !allOK { Button(L("以后再说", "Later", "Más tarde", "لاحقًا")) { done(true) } }
+                Spacer()
+                Button(allOK ? L("完成", "Done", "Listo", "تم") : L("关闭", "Close", "Cerrar", "إغلاق")) { done(false) }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onReceive(timer) { _ in
+            tick += 1
+            // 重要的都开好了：停一下让人看到打勾，再自己关掉
+            if !Permissions.missingImportant && !closing {
+                closing = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { done(false) }
+            }
+        }
+    }
+}
