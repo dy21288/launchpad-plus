@@ -55,9 +55,20 @@ fi
 # 先等旧的完全退出（它要先把程序坞、手势、触控板设置还给系统，要一两秒），不然 open 会落到正在退出的旧的上
 pkill -x QiDongTai 2>/dev/null || true
 for i in $(seq 1 50); do pgrep -x QiDongTai >/dev/null || break; sleep 0.2; done
+# 守护进程还在收尾时，系统还当旧的没退完：等它也走了再装
+for i in $(seq 1 50); do pgrep -f "/Applications/$APP/Contents/MacOS/" >/dev/null || break; sleep 0.2; done
 rm -rf "/Applications/$APP"
 ditto "$OUT" "/Applications/$APP"
 xattr -dr com.apple.quarantine "/Applications/$APP" 2>/dev/null || true
 rm -rf "$BUILD"
-open "/Applications/$APP"
-echo "✅ 已装好并打开：/Applications/$APP"
+# 偶尔第一下打不开（系统还没反应过来旧的已经退了）：隔一秒再试，最多 5 次
+for i in 1 2 3 4 5; do
+    open "/Applications/$APP" 2>/dev/null && sleep 1 && pgrep -x QiDongTai >/dev/null && break
+    sleep 1
+done
+if pgrep -x QiDongTai >/dev/null; then
+    echo "✅ 已装好并打开：/Applications/$APP"
+else
+    echo "❌ 已装好，但没能打开：/Applications/$APP"
+    exit 1
+fi

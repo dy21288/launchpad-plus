@@ -17,7 +17,6 @@ struct SettingsData: Codable, Equatable {
     var askedPermissions = false // 已经统一请求过权限
     var askedLogin = false       // 已经问过要不要登录时自动打开
     var guideDismissed = ""      // 在哪个版本点过权限引导的「以后再说」（这个版本里不再自动弹）
-    var showMenuBar = true       // 启动台开着时让系统显示菜单栏；关着时让系统把它藏起来（全屏）
     var searchOff: [String] = [] // ⌘空格 搜索里关掉的种类（SpotKind），新加的种类默认打开
     var searchHiddenApps: [String] = []   // 搜索时不显示的 App（按 App 身份记，没有身份的记路径）
     var searchHiddenExts: [String] = []   // 搜索时不显示的文件后缀（小写、不带点，比如 py）；默认一个都不屏蔽
@@ -55,7 +54,6 @@ struct SettingsData: Codable, Equatable {
         askedPermissions = try c.decodeIfPresent(Bool.self, forKey: .askedPermissions) ?? def.askedPermissions
         askedLogin = try c.decodeIfPresent(Bool.self, forKey: .askedLogin) ?? def.askedLogin
         guideDismissed = try c.decodeIfPresent(String.self, forKey: .guideDismissed) ?? def.guideDismissed
-        showMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showMenuBar) ?? def.showMenuBar
         searchOff = (try c.decodeIfPresent([String].self, forKey: .searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
         searchHiddenApps = try c.decodeIfPresent([String].self, forKey: .searchHiddenApps) ?? def.searchHiddenApps
         searchHiddenExts = try c.decodeIfPresent([String].self, forKey: .searchHiddenExts) ?? def.searchHiddenExts
@@ -723,7 +721,6 @@ struct SettingsPaneView: View {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
                     }
                 }
-                Toggle(L("打开启动台时显示菜单栏", "Show menu bar while Launchpad is open", "Mostrar la barra de menús con Launchpad abierto", "إظهار شريط القوائم أثناء فتح Launchpad"), isOn: $settings.data.showMenuBar)
                 // 每页图标只给两种（像系统设置里选显示器分辨率）：默认（7×5，和系统原版一样）、更多（8×5，选中了才写出 8 × 5）。换了以后排列不打乱，一页放不下的挪到后面一页
                 LabeledContent(L("每页图标", "Icons per page", "Iconos por página", "الأيقونات في كل صفحة")) {
                     Picker("", selection: $settings.data.moreIcons) {
@@ -732,8 +729,8 @@ struct SettingsPaneView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             } footer: {
-                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。\n每页默认和系统原版一样；选「更多」每页多放一列，图标稍微小一点，间距比例不变；图标、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大，名字在大屏上适度放大、不会跟图标一样大。换了以后排列不打乱，一页放不下的挪到后面一页。",
-                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.\nPages match the original by default; More adds a column per page, with slightly smaller icons and the same spacing. Icons and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air; names grow more gently on large screens. Switching keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.\nPor defecto las páginas son como en el original; Más añade una columna por página, con iconos algo más pequeños y el mismo espaciado. Iconos y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas; los nombres crecen con más moderación en pantallas grandes. Al cambiar se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة.\nتكون الصفحات افتراضيًا مثل الأصل؛ ويضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا والمسافات نفسها. وتتناسب الأيقونات والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة، وتكبر الأسماء بقدر أقل على الشاشات الكبيرة. عند التبديل يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
+                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时菜单栏显示还是隐藏，跟着系统设置的「菜单栏」。\n每页默认和系统原版一样；选「更多」每页多放一列，图标稍微小一点，间距比例不变；图标、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大，名字在大屏上适度放大、不会跟图标一样大。换了以后排列不打乱，一页放不下的挪到后面一页。",
+                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. Whether the menu bar shows while Launchpad is open follows System Settings → Menu Bar.\nPages match the original by default; More adds a column per page, with slightly smaller icons and the same spacing. Icons and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air; names grow more gently on large screens. Switching keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. Con Launchpad abierto, la barra de menús se muestra u oculta según Ajustes del Sistema → Barra de menús.\nPor defecto las páginas son como en el original; Más añade una columna por página, con iconos algo más pequeños y el mismo espaciado. Iconos y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas; los nombres crecen con más moderación en pantallas grandes. Al cambiar se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. أثناء فتح Launchpad يظهر شريط القوائم أو يختفي حسب إعدادات النظام ← شريط القوائم.\nتكون الصفحات افتراضيًا مثل الأصل؛ ويضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا والمسافات نفسها. وتتناسب الأيقونات والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة، وتكبر الأسماء بقدر أقل على الشاشات الكبيرة. عند التبديل يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {

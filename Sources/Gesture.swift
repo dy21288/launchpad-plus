@@ -340,31 +340,6 @@ enum PinchBlock {
     }
 }
 
-// MARK: - 菜单栏：显示还是藏起来，全交给系统（系统自己的滑动动画、自己算可用区域）
-// 启动台+ 自己不读系统的「自动隐藏菜单栏」（main.swift 末尾那一行），改由这里告诉系统：
-// 平时照系统设置；启动台开着时，设置里要显示就让系统显示，不要就让系统藏起来（鼠标碰到顶边照样滑出来，和全屏 App 一样）。
-// 只管启动台+ 在前台的时候：不动真鼠标、不改系统设置，别的 App 和窗口一点不动
-
-enum MenuBarControl {
-    /// 系统设置里开了自动隐藏菜单栏（启动台+ 自己读到的是 false，所以直接读系统那一份）
-    static var systemAutoHide: Bool {
-        CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
-        return (CFPreferencesCopyValue("_HIHideMenuBar" as CFString, kCFPreferencesAnyApplication,
-                                       kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? Bool) ?? false
-    }
-    /// true = 显示，false = 藏起来，nil = 照系统设置
-    private static var shown: Bool?
-
-    static func set(shown s: Bool?) { shown = s; apply() }
-
-    static func apply() {
-        let hide = shown.map { !$0 } ?? systemAutoHide
-        var o = NSApp.presentationOptions
-        if hide { o.insert(.autoHideMenuBar) } else { o.remove(.autoHideMenuBar) }
-        if o != NSApp.presentationOptions { NSApp.presentationOptions = o }
-    }
-}
-
 // MARK: - 打开时让程序坞「浮」出来：和鼠标碰到屏幕边上时一模一样，浮在窗口上面、不占位置
 // 不去改系统的自动隐藏：一改，系统会重新划分屏幕可用区域，贴边、并排的窗口（Telegram、Chrome、Claude 这些）会被挤开，关掉后也不回来
 
