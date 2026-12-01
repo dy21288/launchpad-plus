@@ -183,7 +183,6 @@ struct ClipboardLayer: View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         ZStack(alignment: .topLeading) {
             shape.fill(Color.clear).glassEffect(.regular, in: shape)
-            .overlay(shape.strokeBorder(Color.black.opacity(0.1 * s.glare), lineWidth: 0.5))   // 背后很亮时加一圈细边
             .frame(width: lay.panel.width, height: lay.panel.height)
             .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
             .position(x: lay.panel.midX, y: lay.panel.midY)

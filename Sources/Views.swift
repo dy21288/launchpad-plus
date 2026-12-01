@@ -8,31 +8,31 @@ struct LauncherView: View {
     var body: some View {
         let g = s.geo
         let folderOpen = s.openFolderID != nil
-        // 最近拷贝露出来多少：开着时上下滑跟着手指收起来（背后图标的变糊变暗在 PagerView 里跟着走）
+        // 最近拷贝露出来多少：开着时往下拉跟着手指收起来（背后图标的变糊变暗在 PagerView 里跟着走）
         let clipP = s.clipOpen ? 1 - Double(s.clipFold) : 0
         let dimP = folderOpen || s.searching ? 1 : clipP
         ZStack(alignment: .topLeading) {
             // 图标网格在下面另一层（GridLayer，由系统图层动画左右滑、变糊变暗）；这里只放页码点
             if s.pageCount > 1 {
                 PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
-                    .opacity(1 - dimP)
+                    .opacity(s.handoff ? 0 : 1 - dimP)   // 交给 Siri AI 时只留搜索框
                     .animation(.smooth(duration: 0.18), value: dimP == 1)
             }
             if s.searching {
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { SpotlightLayer(s: s) }
+                    .opacity(s.handoff ? 0 : 1)
                     .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
             } else if s.clipOpen {
-                // 开着时上下滑：跟着手指淡出、缩小、往下沉，滑够了收起，没滑够松手弹回去
+                // 开着时往下拉：跟着手指淡出、缩小、往下沉，拉够了松手收起，没拉够松手弹回去
                 let p = clipP
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { ClipboardLayer(s: s, clips: s.clips) }
-                    .opacity(0.15 + 0.85 * p)
+                    .opacity(s.handoff ? 0 : 0.15 + 0.85 * p)
                     .scaleEffect(CGFloat(0.92 + 0.08 * p), anchor: UnitPoint(x: g.searchRect.midX / max(1, g.W), y: g.searchRect.maxY / max(1, g.H)))
                     .offset(y: CGFloat(24 * (1 - p)))
                     .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
             }
             // 整个界面只有这一个搜索框，放在网格和搜索列表上面
             AppearLayer(a: s.appear, anchor: g.zoomAnchor) {
-                // 双指上下滑是叫 Siri AI，和搜索框无关：搜索框不跟着手指动
                 SearchBox(s: s)
                     .frame(width: g.searchRect.width, height: g.searchRect.height)
                     .position(x: g.searchRect.midX, y: g.searchRect.midY)
@@ -50,6 +50,7 @@ struct LauncherView: View {
         .ignoresSafeArea()
         .animation(.smooth(duration: 0.16), value: s.searching)
         .animation(.smooth(duration: 0.18), value: s.searchActive)
+        .animation(.smooth(duration: 0.3), value: s.handoff)
     }
 }
 
@@ -59,25 +60,12 @@ struct LauncherBackground: View {
     @ObservedObject var s: LauncherState
     var body: some View {
         Rectangle().fill(Color.clear)
-            .glassEffect(.regular, in: Rectangle())
-            // 系统深色玻璃上再压一层暗色（22%，背后越亮最多 42%），像 Siri AI 那样，白字在白色窗口、白壁纸前也清楚
-            .overlay { let v = SystemLook.darkVeil(s.glare); if v > 0.01 { Color.black.opacity(v) } }
+            .glassEffect(.regular, in: Rectangle())   // 只用系统官方的深色透明玻璃，不另外压暗、不加边
             .frame(width: s.geo.W, height: s.geo.H)
             .ignoresSafeArea()
     }
 }
 
-/// 背后很亮时给玻璃加一圈细边和一点影子，边缘看得清；平时（glare 0）什么都不加
-struct GlassRim<S: InsettableShape>: ViewModifier {
-    let shape: S
-    let glare: Double
-    var shadow = true
-    @ViewBuilder func body(content: Content) -> some View {
-        let edged = content.overlay(shape.strokeBorder(Color.black.opacity(0.1 * glare), lineWidth: 0.5))
-        // 要不要影子每个地方是固定的（文件夹图标不要，几十个影子拖慢翻页），不会来回切换
-        if shadow { edged.shadow(color: .black.opacity(0.13 * glare), radius: 9, y: 3) } else { edged }
-    }
-}
 
 /// 框选的选框：和访达一样的半透明框，浅色 / 深色模式都看得清
 struct MarqueeBox: View {
@@ -116,7 +104,7 @@ struct GridLayer: View {
                 TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
                          pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
                          editing: editing, deletable: s.isDeletable(t.item), exclude: s.lifted,
-                         icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, ink: s.labelInk, glare: s.glare)
+                         icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, ink: s.labelInk)
                     .opacity(t.hidden ? 0 : 1)
                     .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
                     .transition(TileView.transition(quiet: s.quietInsert))
@@ -143,7 +131,6 @@ struct TileView: View {
     let labelWidth: CGFloat
     var labelFont: CGFloat = 13
     var ink: Ink? = nil   // 名字的样子：深色玻璃上按背后亮暗算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
-    var glare: Double = 0
     var labelOpacity: Double = 1   // 拖着走时名字淡出
 
     /// 图标出现 / 消失：新合成的文件夹从小一点弹出来；一起拖的图标被拿起时马上让给飞走的替身
@@ -176,7 +163,6 @@ struct TileView: View {
                     let shape = RoundedRectangle(cornerRadius: iconSize * 0.23, style: .continuous)
                     shape.fill(Color.clear)
                         .glassEffect(.regular, in: shape)
-                        .modifier(GlassRim(shape: shape, glare: max(glare, 0.35)))
                         .frame(width: iconSize * 1.02, height: iconSize * 1.02)
                         .transition(.scale(scale: 0.62).combined(with: .opacity))
                 }
@@ -207,7 +193,7 @@ struct TileView: View {
                     Circle().fill(picked ? Color.white : Color(red: 0.04, green: 0.52, blue: 1)).frame(width: d, height: d)
                 }
                 Text(name)
-                    .font(.system(size: labelFont))
+                    .font(.system(size: labelFont, weight: ink == nil ? .regular : .medium))   // 直接放在背景玻璃上的名字用中等粗细：白字在中灰上不发虚
                     .foregroundStyle(picked ? AnyShapeStyle(Color.white) : ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -220,6 +206,7 @@ struct TileView: View {
             .frame(maxWidth: max(20, labelWidth))
             .frame(width: max(20, labelWidth), height: ceil(labelFont * 1.22))
             .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: ink == nil ? 0 : 1)
+            .shadow(color: picked ? .clear : Color.black.opacity(ink?.halo ?? 0), radius: (ink?.halo ?? 0) > 0 ? 6 : 0)
             .opacity(labelOpacity)
         }
         .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
@@ -234,7 +221,7 @@ struct TileView: View {
         case .app(let id):
             AppIcon(icons: icons, id: id, size: iconSize)
         case .folder(let f):
-            FolderIcon(apps: f.apps.filter { !exclude.contains($0) }, icons: icons, size: iconSize, flat: editing && !merge, glare: glare)
+            FolderIcon(apps: f.apps.filter { !exclude.contains($0) }, icons: icons, size: iconSize, flat: editing && !merge)
         }
     }
 }
@@ -276,7 +263,6 @@ struct FolderIcon: View {
     @ObservedObject var icons: IconStore
     let size: CGFloat
     var flat = false   // 抖动时：液态玻璃转起来每一帧都要重新取背后的画面，会忽大忽小地闪，换成普通的半透明底板
-    var glare: Double = 0
     var body: some View {
         let bg = size * 0.8
         let pad = bg * 0.11, gap = bg * 0.05
@@ -285,10 +271,8 @@ struct FolderIcon: View {
         ZStack {
             if flat {
                 shape.fill(Color.white.opacity(0.26)).overlay(shape.stroke(Color.white.opacity(0.35), lineWidth: 0.5))
-                    .modifier(GlassRim(shape: shape, glare: glare, shadow: false))
             } else {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 文件夹底板：一小块液态玻璃
-                    .modifier(GlassRim(shape: shape, glare: glare, shadow: false))   // 背后很亮时加一圈细边，白底上也看得出是文件夹
             }
             VStack(spacing: gap) {
                 ForEach(0..<3, id: \.self) { r in
@@ -363,31 +347,38 @@ struct SearchBox: View {
         let empty = s.query.isEmpty && !s.composing
         let h = s.geo.searchRect.height
         let strong = SystemLook.increaseContrast      // 系统「增强对比度」开着：提示字和放大镜也用实心
-        // 背后很亮时提示字和放大镜深一点（白底玻璃上浅灰字发虚）
-        let hint: AnyShapeStyle = strong ? AnyShapeStyle(.primary)
-            : s.glare > 0.3 ? AnyShapeStyle(Color.primary.opacity(0.62 + 0.12 * s.glare)) : AnyShapeStyle(.secondary)
+        let hint: AnyShapeStyle = strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
         ZStack(alignment: .leading) {
-            // 系统液态玻璃圆角条
-            let shape = RoundedRectangle(cornerRadius: Geo.searchCorner, style: .continuous)
+            // 系统液态玻璃胶囊（两头半圆，和 Siri AI 的输入条一样；2026-12-01 用户反馈方角不好看，改成胶囊）
+            let shape = Capsule(style: .continuous)
             shape.fill(Color.clear).glassEffect(.regular, in: shape)
-                .modifier(GlassRim(shape: shape, glare: s.glare))
                 .frame(height: h)
             SearchFieldRep(s: s)
-                .padding(.leading, 44)
-                .padding(.trailing, 10)
-            // 放大镜在左边；没打字时光标后面是灰色提示字，只写「搜索」（空搜索框里按 ↑↓ 开最近拷贝照样能用，只是不写在这里）
+                .padding(.leading, 68)   // 打的字和提示字「搜索」左边对齐：26（左边距）+ 28（放大镜那一格）+ 8 + 6
+                .padding(.trailing, 16)
+            // 放大镜在左边；没打字时光标后面是灰色提示字「搜索」，右边靠边再放一行更小更淡的「双指下拉 → Siri」（Siri AI 和普通 Siri 都写 Siri），
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(hint)
+                    .frame(width: 28)
                 if empty {
                     Text(L("搜索", "Search", "Buscar", "بحث"))
-                        .font(.system(size: 19))
+                        .font(.system(size: 22))
                         .foregroundStyle(hint)
                         .padding(.leading, 6)
                 }
+                Spacer(minLength: 12)
+                if empty {
+                    Text(L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"))
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(hint)
+                        .opacity(strong ? 1 : 0.75)
+                        .lineLimit(1)
+                }
             }
-            .padding(.leading, 15)
+            .padding(.leading, 26)   // 两头是半圆：放大镜、右边提示字往里一点，不贴着弧边
+            .padding(.trailing, 32)
             .frame(maxWidth: .infinity, alignment: .leading)
             .allowsHitTesting(false)
             .animation(.smooth(duration: 0.18), value: empty)
@@ -397,13 +388,12 @@ struct SearchBox: View {
 
 final class SearchTextField: NSTextField {
     var caretColor: NSColor = .labelColor
-    /// 只有真的进了搜索（打字、回车、点搜索框）才让光标进来。
-    /// 不然窗口一到前台，系统会自动把光标放进窗口里第一个输入框：手势慢慢打开启动台时光标在搜索框里闪，看着像已经进了搜索
-    var canFocus: () -> Bool = { true }
-    override var acceptsFirstResponder: Bool { canFocus() }
-    /// 光标和字一个颜色（系统主文字色），一眼能看出搜索框是激活的
+    /// 键盘从启动台一打开就接在搜索框上，但只有真的进了搜索（打字、回车、点搜索框）才显示光标，
+    /// 不然手势慢慢打开启动台时光标在搜索框里闪，看着像已经进了搜索
+    var showsCaret: () -> Bool = { true }
+    /// 光标和字一个颜色（系统主文字色），一眼能看出搜索框是激活的；没进搜索时透明
     func updateCaret() {
-        (currentEditor() as? NSTextView)?.insertionPointColor = caretColor
+        (currentEditor() as? NSTextView)?.insertionPointColor = showsCaret() ? caretColor : .clear
     }
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -422,10 +412,10 @@ struct SearchFieldRep: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .systemFont(ofSize: 20)
+        f.font = .systemFont(ofSize: 22)   // 和提示字「搜索」、Siri AI 输入条里的字一样大（2026-12-01 晚上：搜索框改成和 Siri AI 一样 520×86，字从 16 加到 22）
         f.textColor = .labelColor
         let st = s
-        f.canFocus = { [weak st] in st?.searchActive ?? false }
+        f.showsCaret = { [weak st] in st?.searchActive ?? false }
         f.cell?.usesSingleLineMode = true
         f.cell?.lineBreakMode = .byTruncatingTail
         f.delegate = context.coordinator
@@ -504,6 +494,7 @@ struct FolderLayer: View {
                             .lineLimit(1)
                             .frame(width: fg.title.width)
                             .shadow(color: ink?.shadow ?? .clear, radius: (ink?.blur ?? 0) + 0.5, y: ink == nil ? 0 : 1)
+                            .shadow(color: Color.black.opacity(ink?.halo ?? 0), radius: (ink?.halo ?? 0) > 0 ? 8 : 0)
                     }
                 }
                 .position(x: fg.title.midX, y: fg.title.midY)
@@ -525,7 +516,6 @@ struct FolderLayer: View {
                 .clipShape(shape)
                 .background {   // 系统液态玻璃
                     shape.fill(Color.clear).glassEffect(.regular, in: shape)
-                        .modifier(GlassRim(shape: shape, glare: s.glare))
                 }
                 .position(x: fg.panel.midX, y: fg.panel.midY)
 
@@ -645,7 +635,6 @@ struct SpotlightLayer: View {
         ZStack(alignment: .topLeading) {
             if !lay.rows.isEmpty {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 系统液态玻璃
-                .overlay(shape.strokeBorder(Color.black.opacity(0.1 * s.glare), lineWidth: 0.5))   // 背后很亮时加一圈细边
                 .frame(width: lay.panel.width, height: lay.panel.height)
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
                 .position(x: lay.panel.midX, y: lay.panel.midY)
@@ -688,7 +677,7 @@ struct SpotRowView: View {
                     if let img = h.image {   // 联系人头像：圆的
                         Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 34, height: 34).clipShape(Circle())
                     } else {
-                        Image(nsImage: h.kind.appIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                        Image(nsImage: h.square ?? h.kind.appIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                     }
                 }
             }
@@ -777,8 +766,8 @@ struct SpotRowView: View {
                 let isPhone = h.copy?.contains("@") == false
                 return open + "   " + (isPhone ? L("⌘↩ 拷贝号码", "⌘↩ Copy Number", "⌘↩ Copiar número", "\u{2066}⌘↩\u{2069} نسخ الرقم")
                                                : L("⌘↩ 拷贝邮箱", "⌘↩ Copy Email", "⌘↩ Copiar correo", "\u{2066}⌘↩\u{2069} نسخ البريد"))
-            case .safari: return open + "   " + L("⌘↩ 拷贝链接", "⌘↩ Copy Link", "⌘↩ Copiar enlace", "\u{2066}⌘↩\u{2069} نسخ الرابط")
-            case .notes where h.copy != nil, .messages where h.copy != nil: return open + "   " + L("⌘↩ 拷贝内容", "⌘↩ Copy Text", "⌘↩ Copiar texto", "\u{2066}⌘↩\u{2069} نسخ النص")
+            case .safari, .browsers: return open + "   " + L("⌘↩ 拷贝链接", "⌘↩ Copy Link", "⌘↩ Copiar enlace", "\u{2066}⌘↩\u{2069} نسخ الرابط")
+            case .notes where h.copy != nil, .messages where h.copy != nil, .mail where h.copy != nil: return open + "   " + L("⌘↩ 拷贝内容", "⌘↩ Copy Text", "⌘↩ Copiar texto", "\u{2066}⌘↩\u{2069} نسخ النص")
             default: return open
             }
         }

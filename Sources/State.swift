@@ -18,18 +18,24 @@ struct Geo: Equatable {
     static let pitch: CGFloat = 1.7
     static let rowPitch: CGFloat = 1.28
 
-    /// 定每页几列几行（标准 7×5，和系统原版一样；更多 8×5）；名字大小跟着图标自动算，不给调。
-    /// 图标、名字、间距都按 13.3 寸 MacBook Air 上的比例跟着屏幕等比放大：
-    /// Air 上图标 95 点、名字 13.5 点（名字 = 图标的 13.9%）；5K 图标 170、名字 23.5。
-    /// 8×5 列多了图标小一点（Air 上 92 点），列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）
+    /// 定每页几列几行（标准 7×5，和系统原版一样；更多 8×5）。
+    /// 图标、间距按 13.3 寸 MacBook Air 上的比例跟着屏幕等比放大（Air 上图标 97 点，27 寸 5K 171 点，32 寸 6K 206 点）；
+    /// 名字在 Air 上 13 点（和原版启动台一样），大屏上跟着图标放大一半的比例：名字 = 13 × √(图标 ÷ 97)，取到 0.5 点，最大 15.5 点。
+    /// 苹果自己的规矩：Mac 上的字不跟着屏幕放大，访达图标再大、名字最多也只能调到 16 点。名字跟图标一样放大（5K 24 点）、
+    /// 放大一半（5K 18 点）都有 5K 用户说「太安卓」，固定 13.5 在 5K 上又小得不成比例；所以大屏上适度放大、16 点封顶
+    /// （Air 13、14 寸 13.5、16 寸和 4K 14.5～15、5K 和 6K 15.5），字用中等粗细撑住。名字大了多占一点高度，图标跟着收一点，所以算两遍。
+    /// 8×5 列多了图标小一点，名字也跟着小一点；列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）
     mutating func autoFit(cols c: Int, rows r: Int) {
         cols = max(7, c)
         rows = max(5, r)
-        labelFont = 13.5
-        for _ in 0..<3 { labelFont = Geo.autoLabel(baseIcon) }   // 名字大小又影响图标能多大：算几遍就稳了
+        labelFont = Geo.labelBase
+        for _ in 0..<2 { labelFont = Geo.label(for: iconSize) }
     }
-    static func autoLabel(_ icon: CGFloat) -> CGFloat { max(12, (icon * 0.139 * 2).rounded() / 2) }
-    static let searchCorner: CGFloat = 15.5   // 搜索框圆角：和程序坞同样比例（程序坞宽约 71 点、圆角约 22 点）
+    static let labelBase: CGFloat = 13   // Air 上图标 97 点时名字的字号（2026-12-02 我定的：13.5 配中等粗细看着偏重，改 13 试试）
+    static func label(for icon: CGFloat) -> CGFloat {
+        let v = labelBase * (max(icon, 1) / 97).squareRoot()
+        return min(15.5, max(12, (v * 2).rounded() / 2))   // 封顶也跟着基准小半号（16 → 15.5）
+    }
 
     var W: CGFloat { size.width }
     var H: CGFloat { size.height }
@@ -39,15 +45,16 @@ struct Geo: Equatable {
     var areaTop: CGFloat { max(top, 24) }
     var areaMidX: CGFloat { (left + (W - right)) / 2 }
     var areaWidth: CGFloat { W - left - right }
-    /// 全能搜索框：和 Siri AI 的输入条一样宽（27.3 实测 520 点，系统定死的，不跟屏幕变），左右居中；上下在「菜单栏下沿」和「第一排图标顶」正中间。
+    /// 全能搜索框：和 Siri AI 的输入条一样 520×86（27.3 实测，系统定死的，两头全圆，不跟屏幕变），左右居中；
+    /// 上下也和 Siri AI 的输入条一样高：紧贴菜单栏下面（2026-12-02 我要的，截图量的；以前空 14 点，切到 Siri AI 时输入条比搜索框高一截），
+    /// 自己占一条，图标网格从它下面 8 点开始排。
     /// 下面的搜索结果、最近拷贝也是这么宽，每行和 Siri AI 的候选一样高（62 点）
     static let siriWidth: CGFloat = 520
+    static let siriHeight: CGFloat = 86
     static let rowHeight: CGFloat = 62
     var searchRect: CGRect {
-        let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h: CGFloat = 50
-        let firstIconTop = center(0).y - iconSize * 0.4
-        let midY = (areaTop + firstIconTop) / 2
-        return CGRect(x: areaMidX - w / 2, y: midY - h / 2, width: w, height: h)
+        let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h = Geo.siriHeight
+        return CGRect(x: areaMidX - w / 2, y: areaTop, width: w, height: h)
     }
     var dotsY: CGFloat { H - bottom - 36 }
     /// 打开 / 关闭时缩放的中心：图标区域的正中（程序坞在一边时不是屏幕正中）
@@ -58,7 +65,7 @@ struct Geo: Equatable {
         // 每列 pitch 个图标宽（不按屏幕宽度平分，左右不会空得太开；带鱼屏两边留空），整块图标区在启动台区域里居中
         let maxW = CGFloat(cols) * baseIcon * Geo.pitch
         if x1 - x0 > maxW { let mid = (x0 + x1) / 2; x0 = mid - maxW / 2; x1 = mid + maxW / 2 }
-        var y0 = areaTop + 80, y1 = dotsY - 26
+        var y0 = searchRect.maxY + 8, y1 = dotsY - 26   // 从搜索框下面开始，不和搜索框挤在一起
         // 图标被宽度限住时（8 列、屏幕不够宽）：行距跟着图标收，和 7×5 一样的比例，整块上下居中
         let maxH = CGFloat(rows) * (baseIcon * Geo.rowPitch + labelBlock)
         if y1 - y0 > maxH { let mid = (y0 + y1) / 2; y0 = mid - maxH / 2; y1 = mid + maxH / 2 }
@@ -155,8 +162,6 @@ enum SystemLook {
     static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }   // 辅助功能「增强对比度」
     /// 系统现在是深色还是浅色模式（磨砂玻璃跟着它）
     static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
-    /// 启动台深色玻璃上再压的一层暗色：像 Siri AI 那样的深色透明，背后越亮压得越多（22%，最多 42%）
-    static func darkVeil(_ glare: Double) -> Double { 0.22 + 0.2 * glare }
     /// 系统设置「外观 → 液态玻璃」滑块：0 = 清透，1 = 着色。每次打开启动台时重新读
     static var glassTint: Double {
         CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
@@ -166,7 +171,7 @@ enum SystemLook {
     }
 }
 
-// MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定玻璃要不要帮一把、深色玻璃上名字的阴影多浓
+// MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定深色玻璃上名字的阴影多浓
 
 enum Backdrop {
     /// 系统深色磨砂液态玻璃把背后的亮度变成多少（2026-11-30 在本机实测：7 档灰 × 液态玻璃滑块 5 档）。
@@ -193,13 +198,12 @@ enum Backdrop {
         return lerp(tints, rows, tint)
     }
 
-    // MARK: 背后有多亮（白色壁纸、白色窗口多的时候，玻璃和上面的字要多一点对比）
+    // MARK: 背后有多亮（白色壁纸、白色窗口多的时候，名字要多一点对比）
 
     /// 背后平均多亮（WCAG 相对亮度 0～1），不用任何权限：窗口只看摆在哪，
     /// 窗口盖住的地方浅色模式算白（大多数窗口是白底）、深色模式算黑（dark 是系统的深浅色，别的 App 的窗口跟着它），露出来的地方看壁纸
-    static func brightness(screen f: CGRect, region: CGRect? = nil, below window: CGWindowID, dark: Bool, wallpaper: URL?) -> Double {
+    static func brightness(screen f: CGRect, below window: CGWindowID, dark: Bool, wallpaper: URL?) -> Double {
         let primaryH = NSScreen.screens.first?.frame.height ?? f.height
-        let area = region ?? f   // 要看的那一块（屏幕坐标，左下角为原点）
         let opts: CGWindowListOption = window == kCGNullWindowID ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionOnScreenBelowWindow, .excludeDesktopElements]
         let me = ProcessInfo.processInfo.processIdentifier
         let wins = (CGWindowListCopyWindowInfo(opts, window) as? [[String: Any]] ?? []).compactMap { w -> CGRect? in
@@ -209,12 +213,11 @@ enum Backdrop {
             return r
         }
         let wall = wallpaperGrid(wallpaper)
-        let top = CGRect(x: area.minX, y: primaryH - area.maxY, width: area.width, height: area.height)   // 换成左上角为原点
-        let full = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)
+        let full = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)   // 换成左上角为原点
         var sum = 0.0, n = 0.0
         for j in 0..<10 {
             for i in 0..<16 {
-                let p = CGPoint(x: top.minX + (CGFloat(i) + 0.5) / 16 * top.width, y: top.minY + (CGFloat(j) + 0.5) / 10 * top.height)
+                let p = CGPoint(x: full.minX + (CGFloat(i) + 0.5) / 16 * full.width, y: full.minY + (CGFloat(j) + 0.5) / 10 * full.height)
                 if wins.contains(where: { $0.contains(p) }) {
                     sum += dark ? 0.03 : 0.85
                 } else if let wall {
@@ -252,12 +255,6 @@ enum Backdrop {
         wallLock.lock(); wallCache = (key, grid); wallLock.unlock()
         return grid
     }
-
-    /// 亮到什么程度要帮一把：0 = 不用（一般的壁纸、深色窗口），1 = 几乎全白
-    static func glare(_ lum: Double) -> Double {
-        let t = min(1, max(0, (lum - 0.45) / 0.4))
-        return t * t * (3 - 2 * t)
-    }
 }
 
 /// 深色玻璃上直接放的字（图标名字、页码点、文件夹名）的样子：白字配深色阴影，背后越亮字越不透明、阴影越浓越宽
@@ -265,6 +262,7 @@ struct Ink: Equatable {
     var opacity = 1.0           // 字本身的不透明度
     var glow = 0.45             // 阴影的浓淡
     var blur: CGFloat = 1.5     // 阴影的宽度
+    var halo = 0.0              // 外面再罩一圈又宽又淡的暗晕（背后亮时才有，和访达桌面图标名字一样两层：一层贴着字勾边，一层散开垫底）
     var color: Color { .white }
     var shadow: Color { Color.black.opacity(glow) }
 
@@ -278,7 +276,9 @@ struct Ink: Equatable {
 
     /// bg：背后透过深色玻璃之后有多亮（相对亮度），所有名字共用，每次打开重新算
     /// 1. 字的不透明度：对背景保持 7:1 对比度（无障碍最高一级）的前提下尽量透一点，最少 85%
-    /// 2. 阴影：对比度 7 以上最淡（0.25，宽 1），2 以下最浓（0.65，宽 2.5），中间按对数平滑
+    /// 2. 贴着字的阴影：对比度 7 以上最淡（0.3，宽 1），2 以下最浓（0.8，宽 2），中间按对数平滑
+    /// 3. 外面的暗晕：背后暗时没有，背后越亮越明显（最多 0.4，宽 6）。浅色壁纸透过玻璃是中灰，白字对比度只有 2 出头，
+    ///    光靠一层细阴影字发虚（2026-12-02 我发的三张壁纸截图里浅灰那张），垫一圈暗晕字才立得住
     static func onDarkGlass(_ bg: Double) -> Ink {
         var ink = Ink()
         func seen(_ a: Double) -> Double { a + (1 - a) * bg }   // 白字透一点后的实际亮度
@@ -287,8 +287,9 @@ struct Ink: Equatable {
         ink.opacity = min(1, a)
         let c = contrast(seen(ink.opacity), bg)
         let need = min(1, max(0, (log(7) - log(max(c, 1.01))) / (log(7) - log(2))))
-        ink.glow = 0.25 + 0.4 * need
-        ink.blur = CGFloat(1 + 1.5 * need)
+        ink.glow = 0.3 + 0.5 * need
+        ink.blur = CGFloat(1 + need)
+        ink.halo = 0.4 * need
         return ink
     }
 }
@@ -672,8 +673,9 @@ final class LauncherState: ObservableObject {
     @Published var folderAnchor = UnitPoint.center // 文件夹从哪里展开
 
     @Published var composing = false            // 输入法正在拼字
+    @Published var handoff = false              // 正在交给 Siri AI：别的都淡掉，只留搜索框原地等它的输入条盖上来
     @Published var searchActive = false         // 搜索框打开了（直接打字、按回车进来）；默认方向键在图标里选
-    @Published var clipFold: CGFloat = 0 { didSet { if clipFold != oldValue { host?.syncDim(animated: clipFold == 0) } } }   // 最近拷贝开着时双指上下滑还没滑够：收起了多少（0～1）
+    @Published var clipFold: CGFloat = 0 { didSet { if clipFold != oldValue { host?.syncDim(animated: clipFold == 0) } } }   // 最近拷贝开着时双指往下拉还没拉够：收起了多少（0～1）
     var openedForSearch = false                 // 用 ⌘空格 打开的：Esc 直接关掉
     @Published var clipOpen = false { didSet { if clipOpen != oldValue { host?.syncDim() } } }   // 搜索框下面的「最近拷贝」
     var openedForClips = false                  // 用「最近拷贝」快捷键打开的：Esc、再按一次快捷键 直接关掉
@@ -716,7 +718,6 @@ final class LauncherState: ObservableObject {
     @Published var gapSpan = 1
     var dragGroup: [Item] = []                 // 一起拖的，按落下的顺序（按住的那个在最前面）
     var quietInsert = false                    // 落下时图标已经飞到位了：重新出现在网格里时不再弹一下
-    @Published var glare: Double = 0           // 启动台背后有多亮（0～1）：白色壁纸、白色窗口多时加一点点暗、玻璃加边
     var grabOffset = CGPoint.zero
     var dragSource = (page: 0, index: 0)
     var editingByDrag = false
@@ -2102,9 +2103,11 @@ final class LauncherState: ObservableObject {
             (L("词典", "Dictionary", "Diccionario", "القاموس"), def, false),
             (SpotKind.notes.title, rows(.notes), true),
             (SpotKind.messages.title, rows(.messages), true),
+            (SpotKind.mail.title, rows(.mail), true),
             (SpotKind.events.title, rows(.events), true),
             (SpotKind.reminders.title, rows(.reminders), true),
             (L("Safari", "Safari"), rows(.safari), true),
+            (SpotKind.browsers.title, rows(.browsers), true),
             (L("网页", "Web", "Web", "الويب"), web, false),
             (L("文件与文件夹", "Files & Folders", "Archivos y carpetas", "الملفات والمجلدات"), Array(fileHits.prefix(3)).map { SpotRow.file($0) }, true),
         ]
@@ -2295,6 +2298,12 @@ final class LauncherState: ObservableObject {
         switch h.open {
         case .url(let u):
             NSWorkspace.shared.open(u)
+        case .browser(let u, let id):
+            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
+                NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+            } else {
+                NSWorkspace.shared.open(u)
+            }
         case .safari(let u):
             if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
                 NSWorkspace.shared.open([u], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
@@ -2457,9 +2466,8 @@ final class LauncherState: ObservableObject {
         return Array(hits.prefix(30).map { $0.hit })
     }
 
-    /// 打开时看一眼启动台背后有多亮（不用任何权限：窗口摆在哪 + 壁纸估；在后台算，几十毫秒，图标淡入前就好了）：
-    /// glare：白色壁纸、白色窗口多时，背景玻璃压暗一点点、玻璃面板加一圈细边和影子，字和图标更清楚；
-    /// 图标名字：深色玻璃上用白字，背后越亮字越不透明、阴影越浓；开了「降低透明度」（玻璃不透明了）用系统文字颜色
+    /// 打开时看一眼启动台背后有多亮（不用任何权限：窗口摆在哪 + 壁纸估；在后台算，几十毫秒，图标淡入前就好了），定图标名字的样子：
+    /// 启动台固定用深色玻璃：白字，背后越亮字越不透明、阴影越浓；开了「降低透明度」（玻璃不透明了）用系统文字颜色。玻璃本身只用系统官方的，不动它
     func refreshLabelInk(screen: CGRect, below window: CGWindowID, on nsScreen: NSScreen?) {
         let opaque = SystemLook.reduceTransparency
         let onDark = !opaque
@@ -2468,17 +2476,15 @@ final class LauncherState: ObservableObject {
         let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let lum = Backdrop.brightness(screen: screen, below: window, dark: systemDark, wallpaper: wall)
-            let glare = opaque ? 0 : Backdrop.glare(lum)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if onDark {
-                    // 背后平均亮度换回 sRGB 灰度，透过深色玻璃、再压上那层暗色之后有多亮
+                    // 背后平均亮度换回 sRGB 灰度，透过系统深色玻璃之后有多亮
                     let v = lum <= 0.0031308 ? 12.92 * lum : 1.055 * pow(lum, 1 / 2.4) - 0.055
-                    let c = Backdrop.throughGlass(v, tint: tint) * (1 - SystemLook.darkVeil(glare))
+                    let c = Backdrop.throughGlass(v, tint: tint)
                     let ink = Ink.onDarkGlass(Ink.relLum((c, c, c)))
                     if self.labelInk != ink { self.labelInk = ink }
                 }
-                if abs(self.glare - glare) > 0.02 { withAnimation(.smooth(duration: 0.2)) { self.glare = glare } }
             }
         }
     }

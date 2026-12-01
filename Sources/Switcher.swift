@@ -18,7 +18,6 @@ final class SwitcherModel: ObservableObject {
     @Published var items: [SwitchItem] = []
     @Published var selected = 0
     @Published var iconSize: CGFloat = 96
-    @Published var glare: Double = 0   // 面板背后有多亮（0～1）：白色壁纸、白色窗口时玻璃稍微压暗、加细边，名字更清楚
 }
 
 /// 尺寸照系统 ⌘Tab 量出来的（13 寸 MacBook Air 上图标 128）：格子 1.035s，选中框 1.055s，留白按比例
@@ -48,7 +47,7 @@ struct SwitcherView: View {
                     ZStack {
                         if i == m.selected {   // 选中：和系统一样，图标后面一块偏深的半透明圆角块
                             RoundedRectangle(cornerRadius: s * 0.24, style: .continuous)
-                                .fill(Color.black.opacity(0.26 + 0.06 * m.glare))
+                                .fill(Color.black.opacity(0.26))
                                 .frame(width: M.highlight, height: M.highlight)
                         }
                         Image(nsImage: it.icon)
@@ -64,7 +63,7 @@ struct SwitcherView: View {
                     .frame(width: M.pitch, height: M.highlight)
                     Text(i == m.selected ? it.name : " ")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.85 + 0.15 * m.glare))
+                        .foregroundStyle(Color.primary.opacity(0.85))
                         .lineLimit(1)
                         .fixedSize()
                         .frame(width: M.pitch, height: M.label)
@@ -74,11 +73,8 @@ struct SwitcherView: View {
         .padding(.horizontal, M.side)
         .padding(.top, M.top)
         .padding(.bottom, M.bottom)
-        // 系统自适应的磨砂液态玻璃：跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走。
-        // 背后很亮（白色壁纸、白色窗口）时玻璃稍微着一点暗色、加一圈细边，面板和背后分得开（平时一点不加）
-        .glassEffect(m.glare > 0.05 ? .regular.tint(Color.black.opacity(0.09 * m.glare)) : .regular,
-                     in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: M.corner, style: .continuous).strokeBorder(Color.black.opacity(0.1 * m.glare), lineWidth: 0.5))
+        // 只用系统官方的液态玻璃：跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走，不另外加暗、加边
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
     }
 }
 
@@ -198,6 +194,7 @@ final class Switcher {
         // 有「辅助功能」权限时，在系统最底层接 ⌘Tab：远程控制、虚拟机这类会拦快捷键的 App 在前台时也能切回来
         KeyTap.shared.onCmdTab = { [weak self] d in self?.press(d) }
         KeyTap.shared.onCmdDown = { [weak self] in self?.prefetch() }
+        KeyTap.shared.onCmdUp = { [weak self] in if self?.active == true { self?.commit() } }
         KeyTap.shared.whileSwitching = { [weak self] code, shift in self?.tapKey(code, shift) ?? false }
         KeyTap.shared.ensure()
         seedMRU()
@@ -219,6 +216,7 @@ final class Switcher {
         if active { finish() }
         KeyTap.shared.onCmdTab = nil
         KeyTap.shared.onCmdDown = nil
+        KeyTap.shared.onCmdUp = nil
         KeyTap.shared.whileSwitching = nil
         KeyTap.shared.onRemoteChange["switcher"] = nil
         unregisterTabKeys()
@@ -345,28 +343,6 @@ final class Switcher {
         }
     }
 
-    /// 看一眼面板要出现的那一块（屏幕中间）背后有多亮；单独在后台算，不耽误面板出来。来不及就先用上一次的，算好了再换
-    private static let glareQueue = DispatchQueue(label: "qdt.switcher.glare", qos: .userInitiated)
-    private var measuring = false
-    private func measureGlare() {
-        guard !measuring else { return }
-        if SystemLook.reduceTransparency { model.glare = 0; return }
-        measuring = true
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
-        let f = screen.frame
-        let h = iconSize * 1.7
-        let region = CGRect(x: f.midX - f.width * 0.35, y: f.midY - h / 2, width: f.width * 0.7, height: h)
-        let dark = SystemLook.dark
-        let wall = NSWorkspace.shared.desktopImageURL(for: screen)
-        Self.glareQueue.async {
-            let g = Backdrop.glare(Backdrop.brightness(screen: f, region: region, below: kCGNullWindowID, dark: dark, wallpaper: wall))
-            DispatchQueue.main.async {
-                self.measuring = false
-                if abs(self.model.glare - g) > 0.02 { self.model.glare = g }
-            }
-        }
-    }
-
     /// 刚查好的（1 秒内）就用它，用过就作废
     private func takePrefetched() -> Set<pid_t>? {
         if prefetching { Self.listQueue.sync {} }
@@ -410,7 +386,6 @@ final class Switcher {
         lastRepeat = tabDownAt
         if active { move(dir); return }
         Badges.reloadNotificationPrefs()
-        measureGlare()   // 真按了 ⌘Tab 才看背后亮不亮（平时按 ⌘C、⌘V 不看）；面板 0.08 秒后才出来，一般来得及
         let items = buildItems()
         guard !items.isEmpty else { return }
         model.items = items
@@ -570,7 +545,7 @@ final class Switcher {
         guard shown else { return }
         shown = false
         panel.ignoresMouseEvents = true
-        fader.fade(to: 0, spring: 0.1) { [weak self] in
+        fader.fade(to: 0, spring: 0.07) { [weak self] in   // 约 0.1 秒淡完，松手后面板不拖尾
             guard let self, !self.shown else { return }
             self.panel.orderOut(nil)
         }
@@ -607,14 +582,14 @@ final class Switcher {
             return
         }
         if app.isHidden { app.unhide() }
+        // 新系统不让后台程序把别的 App 切到前台（普通的切换请求被拒）：直接用系统底层的方法切，不再先等 0.05 秒看普通的成没成
+        forceFront(app.processIdentifier)
         app.activate(options: [.activateAllWindows])
         if restore { restoreMinimized(app) }
-        // 新系统限制后台程序把别的 App 切到前台：没切过去就用系统底层的方法再切一次
+        // 万一还没到前台，过一下再切一次
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier,
-                  let getPSN, let setFront else { return }
-            var psn = ProcessSerialNumber()
-            if getPSN(app.processIdentifier, &psn) == noErr { _ = setFront(&psn, 0, 0x200) }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier else { return }
+            forceFront(app.processIdentifier)
         }
     }
 
@@ -728,6 +703,7 @@ final class KeyTap {
     var whileSwitching: ((Int, Bool) -> Bool)?                           // 切换中按的其他键（Q Esc 方向键 `）
     var onCmdSpace: (() -> Void)? { didSet { sync() } }
     var onCmdDown: (() -> Void)?   // 按下 ⌘（可能马上要按 Tab）
+    var onCmdUp: (() -> Void)?     // ⌘Tab 切换中松开 ⌘
     var hotCode: Int64 = 49 { didSet { sync() } }                          // 打开启动台+ 搜索的快捷键（默认 ⌘空格）
     var hotFlags: CGEventFlags = .maskCommand { didSet { sync() } }
     var onClip: (() -> Void)? { didSet { sync() } }                       // 打开最近拷贝的快捷键（默认 ⇧⌘V）
@@ -827,6 +803,8 @@ final class KeyTap {
         snapLock.unlock()
         if type == .flagsChanged {
             let cmd = f.contains(.maskCommand)
+            // ⌘Tab 切换中松开 ⌘：马上告诉主线程切过去（不用等每 1/120 秒查一次）
+            if !cmd && cmdDown && (s.switching || tabHeld) { perform { KeyTap.shared.onCmdUp?() } }
             if !cmd { tabHeld = false }
             if cmd && !cmdDown && s.cmdTab && !s.recording && !s.remote { perform { KeyTap.shared.onCmdDown?() } }
             cmdDown = cmd

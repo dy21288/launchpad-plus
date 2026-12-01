@@ -8,7 +8,8 @@ import UniformTypeIdentifiers
 
 enum SpotKind: String, CaseIterable, Identifiable {
     case settings, commands, calc, dict, local, cloud, web
-    case shortcuts, contacts, notes, messages, events, reminders, safari   // 苹果自带 App 里的内容
+    case shortcuts, contacts, notes, messages, mail, events, reminders, safari   // 苹果自带 App 里的内容
+    case browsers   // Chrome 这类浏览器的书签
     var id: String { rawValue }
 
     var title: String {
@@ -24,15 +25,17 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .contacts: return L("联系人", "Contacts", "Contactos", "جهات الاتصال")
         case .notes: return L("备忘录", "Notes", "Notas", "الملاحظات")
         case .messages: return L("信息", "Messages", "Mensajes", "الرسائل")
+        case .mail: return L("邮件", "Mail", "Mail", "البريد")
         case .events: return L("日历", "Calendar", "Calendario", "التقويم")
         case .reminders: return L("提醒事项", "Reminders", "Recordatorios", "التذكيرات")
         case .safari: return L("Safari 书签", "Safari Bookmarks", "Marcadores de Safari", "إشارات Safari")
+        case .browsers: return L("Chrome 等浏览器书签", "Chrome & Other Browser Bookmarks", "Marcadores de Chrome y otros", "إشارات Chrome والمتصفحات الأخرى")
         }
     }
     var note: String {
         switch self {
         case .settings: return L("设置页和里面的选项，比如「蓝牙」「触控板」「不活跃时关闭显示器」", "Settings pages and the options inside them, like “Bluetooth” or “Turn display off when inactive”", "Páginas de ajustes y sus opciones, como “Bluetooth” o “Apagar la pantalla en inactividad”", "صفحات الإعدادات والخيارات داخلها، مثل «Bluetooth» أو «إيقاف الشاشة عند عدم النشاط»")
-        case .commands: return L("打「锁屏」「睡眠」「重启」「关机」「退出登录」「清空废纸篓」回车就执行；重启、关机、退出登录、清空废纸篓会先问一下", "Type “Lock Screen”, “Sleep”, “Restart”, “Shut Down”, “Log Out” or “Empty Trash” and press Return. Restart, Shut Down, Log Out and Empty Trash ask first", "Escribe “Bloquear pantalla”, “Reposo”, “Reiniciar”, “Apagar”, “Cerrar sesión” o “Vaciar Papelera” y pulsa Retorno. Reiniciar, Apagar, Cerrar sesión y Vaciar Papelera preguntan antes", "اكتب «قفل الشاشة» أو «إسكات» أو «إعادة التشغيل» أو «إيقاف التشغيل» أو «تسجيل الخروج» أو «إفراغ سلة المهملات» ثم اضغط رجوع. يُطلب التأكيد أولًا لإعادة التشغيل وإيقاف التشغيل وتسجيل الخروج وإفراغ السلة")
+        case .commands: return L("打「锁屏」「睡眠」「重启」「关机」「退出登录」「清空废纸篓」「深色模式」「屏保」「静音」「推出磁盘」「强制退出」回车就执行；打「退出 微信」这样退出正开着的 App；重启、关机、退出登录、清空废纸篓会先问一下", "Type “Lock Screen”, “Sleep”, “Restart”, “Shut Down”, “Log Out”, “Empty Trash”, “Dark Mode”, “Screen Saver”, “Mute”, “Eject” or “Force Quit” and press Return; type “Quit Safari” to quit a running app. Restart, Shut Down, Log Out and Empty Trash ask first", "Escribe “Bloquear pantalla”, “Reposo”, “Reiniciar”, “Apagar”, “Cerrar sesión”, “Vaciar Papelera”, “Modo oscuro”, “Salvapantallas”, “Silenciar”, “Expulsar” o “Forzar salida” y pulsa Retorno; escribe “Cerrar Safari” para salir de una app abierta. Reiniciar, Apagar, Cerrar sesión y Vaciar Papelera preguntan antes", "اكتب «قفل الشاشة» أو «إسكات» أو «إعادة التشغيل» أو «إيقاف التشغيل» أو «تسجيل الخروج» أو «إفراغ سلة المهملات» أو «الوضع الداكن» أو «شاشة التوقف» أو «كتم الصوت» أو «إخراج» أو «فرض الإنهاء» ثم اضغط زر الرجوع؛ واكتب «إنهاء Safari» لإنهاء تطبيق مفتوح. إعادة التشغيل وإيقاف التشغيل وتسجيل الخروج وإفراغ سلة المهملات تسأل أولًا")
         case .calc: return L("输入算式直接出结果，比如 12*3+5、(1+2)^3、15%；也能换算单位，比如 5km、100斤、30°C、1.5GB、5公里是多少英里", "Type a sum to see the answer, like 12*3+5, (1+2)^3 or 15%. Also converts units, like 5km, 30°C, 1.5GB or 5 km to mi", "Escribe una operación para ver el resultado, como 12*3+5, (1+2)^3 o 15%. También convierte unidades, como 5km, 30°C, 1.5GB o 5 km a mi", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو (1+2)^3 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C أو 1.5GB")
         case .dict: return L("输入一个词，显示词典里的解释", "Type a word to see its definition", "Escribe una palabra para ver su definición", "اكتب كلمة لترى معناها")
         case .local: return L("电脑里的文件和文件夹（系统资料库、隐藏文件、缓存这些不算）", "Files and folders on this Mac (not system library, hidden or cache files)", "Archivos y carpetas de este Mac (sin bibliotecas del sistema, archivos ocultos ni cachés)", "الملفات والمجلدات على هذا الـ Mac (دون مكتبات النظام أو الملفات المخفية أو ملفات التخزين المؤقت)")
@@ -42,9 +45,11 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .contacts: return L("名字、拼音首字母、电话、邮箱、公司", "Names, phone numbers, emails and companies", "Nombres, teléfonos, correos y empresas", "الأسماء وأرقام الهواتف والبريد والشركات")
         case .notes: return L("标题和正文（上了锁的只搜标题）", "Titles and text (locked notes: titles only)", "Títulos y texto (notas bloqueadas: solo títulos)", "العناوين والنص (الملاحظات المقفلة: العناوين فقط)")
         case .messages: return L("短信和 iMessage 的内容，回车跳到那一条", "Text of SMS and iMessage; Return jumps to the message", "Texto de SMS e iMessage; Retorno lleva al mensaje", "نص الرسائل القصيرة وiMessage، وزر الرجوع ينتقل إلى الرسالة")
+        case .mail: return L("「邮件」App 里已经收到本机的邮件：主题、发件人、正文开头，回车跳到那一封", "Mail already downloaded to this Mac in the Mail app: subjects, senders and the start of the text; Return opens the message", "Correos ya descargados en este Mac en la app Mail: asuntos, remitentes y el inicio del texto; Retorno abre el mensaje", "الرسائل التي تم تنزيلها على هذا الـ Mac في تطبيق البريد: المواضيع والمرسلون وبداية النص، وزر الرجوع يفتح الرسالة")
         case .events: return L("前后一年的日程：标题、地点、备注", "Events from a year back to a year ahead: titles, places, notes", "Eventos de un año atrás a un año adelante: títulos, lugares y notas", "الأحداث من سنة مضت إلى سنة قادمة: العناوين والأماكن والملاحظات")
         case .reminders: return L("提醒事项的标题和备注（没完成的排前面）", "Reminder titles and notes (unfinished first)", "Títulos y notas de recordatorios (pendientes primero)", "عناوين التذكيرات وملاحظاتها (غير المكتملة أولًا)")
         case .safari: return L("书签和个人收藏（不搜历史记录）", "Bookmarks and Favorites (not history)", "Marcadores y Favoritos (sin historial)", "الإشارات والمفضلة (دون السجل)")
+        case .browsers: return L("Chrome、Edge、Brave、Arc、Vivaldi 的书签（不搜历史记录），用原来那个浏览器打开", "Bookmarks from Chrome, Edge, Brave, Arc and Vivaldi (not history), opened in the same browser", "Marcadores de Chrome, Edge, Brave, Arc y Vivaldi (sin historial), abiertos en el mismo navegador", "إشارات Chrome وEdge وBrave وArc وVivaldi (دون السجل)، وتُفتح في المتصفح نفسه")
         }
     }
     var symbol: String {
@@ -60,9 +65,11 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .contacts: return "person.crop.circle"
         case .notes: return "note.text"
         case .messages: return "message"
+        case .mail: return "envelope"
         case .events: return "calendar"
         case .reminders: return "checklist"
         case .safari: return "safari"
+        case .browsers: return "bookmark"
         }
     }
     static let fileKinds: [SpotKind] = [.local, .cloud]
@@ -410,8 +417,36 @@ enum SysCommands {
                    words: ["退出登录", "注销", "登出", "log out", "logout", "sign out", "cerrar sesión", "تسجيل الخروج"], asks: true),
         SysCommand(id: "trash", names: ["清空废纸篓…", "Empty Trash…", "Vaciar Papelera…", "إفراغ سلة المهملات…"], symbol: "trash",
                    words: ["清空废纸篓", "废纸篓", "清空回收站", "回收站", "清空垃圾桶", "垃圾桶", "empty trash", "vaciar papelera", "papelera", "إفراغ سلة المهملات", "سلة المهملات"], asks: true),
+        SysCommand(id: "dark", names: ["切换深色 / 浅色外观", "Switch Light / Dark Appearance", "Cambiar aspecto claro / oscuro", "تبديل المظهر الفاتح / الداكن"], symbol: "circle.lefthalf.filled",
+                   words: ["深色模式", "浅色模式", "深色外观", "浅色外观", "暗黑模式", "夜间模式", "切换外观", "dark mode", "light mode", "appearance", "modo oscuro", "modo claro", "الوضع الداكن", "الوضع الفاتح"], asks: false),
+        SysCommand(id: "saver", names: ["启动屏幕保护程序", "Start Screen Saver", "Iniciar salvapantallas", "بدء شاشة التوقف"], symbol: "sparkles.tv",
+                   words: ["屏幕保护程序", "屏幕保护", "屏保", "screen saver", "screensaver", "salvapantallas", "شاشة التوقف"], asks: false),
+        SysCommand(id: "mute", names: ["静音 / 取消静音", "Mute / Unmute", "Silenciar / activar sonido", "كتم / إلغاء كتم الصوت"], symbol: "speaker.slash.fill",
+                   words: ["静音", "取消静音", "关声音", "mute", "unmute", "silenciar", "كتم الصوت", "كتم"], asks: false),
+        SysCommand(id: "eject", names: ["推出所有磁盘", "Eject All Disks", "Expulsar todos los discos", "إخراج كل الأقراص"], symbol: "eject.fill",
+                   words: ["推出所有磁盘", "推出磁盘", "推出", "弹出磁盘", "弹出U盘", "推出U盘", "eject", "eject all", "expulsar", "إخراج"], asks: false),
+        SysCommand(id: "forcequit", names: ["强制退出…", "Force Quit…", "Forzar salida…", "فرض الإنهاء…"], symbol: "xmark.octagon.fill",
+                   words: ["强制退出", "强退", "强制关闭", "force quit", "forzar salida", "فرض الإنهاء"], asks: true),
     ]
     private static let folded: [(SysCommand, [String])] = all.map { c in (c, c.words.map(searchFold)) }
+
+    /// 打「退出 微信」「关闭 chrome」「quit safari」：退出那个正开着的 App（访达、启动台+ 自己不算）。名字对上开头或中间都行，最多列 3 个
+    private static let quitVerbs = ["退出", "关闭", "关掉", "quit ", "close ", "salir de ", "cerrar ", "انهاء "]
+    private static func quitHits(_ q: String) -> [SysCommand] {
+        guard let v = quitVerbs.first(where: { q.hasPrefix($0) }) else { return [] }
+        let name = q.dropFirst(v.count).trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return [] }
+        var out: [SysCommand] = []
+        for a in NSWorkspace.shared.runningApplications where a.activationPolicy == .regular && a != NSRunningApplication.current {
+            guard let id = a.bundleIdentifier, id != "com.apple.finder", let shown = a.localizedName, !out.contains(where: { $0.id == "quit:" + id }) else { continue }
+            let file = a.bundleURL?.deletingPathExtension().lastPathComponent ?? ""
+            guard searchFold(shown).contains(name) || searchFold(file).contains(name) else { continue }
+            out.append(SysCommand(id: "quit:" + id, names: ["退出 " + shown, "Quit " + shown, "Salir de " + shown, "إنهاء " + shown],
+                                  symbol: "xmark.circle.fill", words: [], asks: false))
+            if out.count == 3 { break }
+        }
+        return out
+    }
 
     /// 整个词对上就算；打了一大半也算：中文两个字以上，其他文字五个字母以上
     static func search(_ q: String) -> [SysCommand] {
@@ -423,7 +458,7 @@ enum SysCommands {
             words.contains { w in
                 w.replacingOccurrences(of: " ", with: "") == tight || (w.hasPrefix(q) && q.count >= (cjk ? 2 : 5))
             }
-        }.map { $0.0 }
+        }.map { $0.0 } + quitHits(q)
     }
 
     /// 执行（清空废纸篓要先问，在 Controller 里）
@@ -444,6 +479,40 @@ enum SysCommands {
         case "restart": loginwindow("rrst")
         case "shutdown": loginwindow("rsdn")
         case "logout": loginwindow("logo")
+        case "dark":
+            // 和「系统设置 → 外观」里点深色 / 浅色一样（原来是自动的会变成固定）
+            typealias Get = @convention(c) () -> Bool
+            typealias Set = @convention(c) (Bool) -> Void
+            if let h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+               let g = dlsym(h, "SLSGetAppearanceThemeLegacy"), let s = dlsym(h, "SLSSetAppearanceThemeLegacy") {
+                unsafeBitCast(s, to: Set.self)(!unsafeBitCast(g, to: Get.self)())
+            } else {
+                Store.log("切换深色 / 浅色失败：找不到系统的函数")
+            }
+        case "saver":
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app"), configuration: NSWorkspace.OpenConfiguration())
+        case "mute":
+            run("/usr/bin/osascript", ["-e", "set volume output muted (not (output muted of (get volume settings)))"])
+        case "eject":
+            // 外接的盘、U 盘、打开的磁盘映像（本机内置的盘、网络上的共享不动）
+            let keys: [URLResourceKey] = [.volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsInternalKey]
+            for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
+                guard let v = try? u.resourceValues(forKeys: Set(keys)), v.volumeIsLocal == true,
+                      v.volumeIsEjectable == true || v.volumeIsRemovable == true || v.volumeIsInternal == false, u.path != "/" else { continue }
+                do { try NSWorkspace.shared.unmountAndEjectDevice(at: u) }
+                catch { Store.log("推出磁盘失败 \(u.lastPathComponent)：\(error.localizedDescription)") }
+            }
+        case "forcequit":
+            // 和按 ⌥⌘Esc 一样：打开系统的「强制退出应用程序」窗口
+            let src = CGEventSource(stateID: .privateState)
+            if let d = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: true), let u = CGEvent(keyboardEventSource: src, virtualKey: 53, keyDown: false) {
+                d.flags = [.maskCommand, .maskAlternate]
+                u.flags = [.maskCommand, .maskAlternate]
+                d.post(tap: .cgSessionEventTap)
+                u.post(tap: .cgSessionEventTap)
+            }
+        case let q where q.hasPrefix("quit:"):
+            for a in NSRunningApplication.runningApplications(withBundleIdentifier: String(q.dropFirst(5))) { a.terminate() }
         default: break
         }
     }
@@ -1145,10 +1214,10 @@ struct SearchSettingsSections: View {
         } header: {
             Text(L("App 里的内容", "Inside Apps", "Dentro de las apps", "داخل التطبيقات"))
         } footer: {
-            Text(L("备忘录、信息、Safari 要「完全磁盘访问权限」：点「去允许」，在打开的页面里打开「启动台+」的开关（列表里没有就点 ＋，在「应用程序」里选它）。都只在本机读取，不上传。",
-                   "Notes, Messages and Safari need Full Disk Access: click “Allow” and turn on Launchpad+ in the page that opens (if it isn’t listed, click + and choose it in Applications). Everything is read on this Mac only.",
-                   "Notas, Mensajes y Safari necesitan Acceso total al disco: haz clic en “Permitir” y activa Launchpad+ en la página que se abre (si no aparece, haz clic en + y elígelo en Aplicaciones). Todo se lee solo en este Mac.",
-                   "تحتاج الملاحظات والرسائل وSafari إلى الوصول الكامل إلى القرص: انقر «السماح» وفعّل \u{2066}Launchpad+\u{2069} في الصفحة التي تُفتح (إن لم يكن في القائمة فانقر + واختره من التطبيقات). كل شيء يُقرأ على هذا الـ Mac فقط."))
+            Text(L("备忘录、信息、邮件、Safari 要「完全磁盘访问权限」：点「去允许」，在打开的页面里打开「启动台+」的开关（列表里没有就点 ＋，在「应用程序」里选它）。都只在本机读取，不上传。",
+                   "Notes, Messages, Mail and Safari need Full Disk Access: click “Allow” and turn on Launchpad+ in the page that opens (if it isn’t listed, click + and choose it in Applications). Everything is read on this Mac only.",
+                   "Notas, Mensajes, Mail y Safari necesitan Acceso total al disco: haz clic en “Permitir” y activa Launchpad+ en la página que se abre (si no aparece, haz clic en + y elígelo en Aplicaciones). Todo se lee solo en este Mac.",
+                   "تحتاج الملاحظات والرسائل والبريد وSafari إلى الوصول الكامل إلى القرص: انقر «السماح» وفعّل \u{2066}Launchpad+\u{2069} في الصفحة التي تُفتح (إن لم يكن في القائمة فانقر + واختره من التطبيقات). كل شيء يُقرأ على هذا الـ Mac فقط."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Section {

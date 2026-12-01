@@ -11,6 +11,7 @@ import Compression
 enum ContentOpen: Equatable {
     case url(URL)                            // 用对应的 App 打开到这一条
     case safari(URL)                         // 网页：用 Safari 打开
+    case browser(URL, String)                // 网页：用这个浏览器（App 身份）打开
     case shortcut(id: String, name: String)  // 运行快捷指令
 }
 
@@ -22,6 +23,7 @@ struct ContentHit: Identifiable, Equatable {
     let open: ContentOpen
     var copy: String? = nil      // ⌘↩ 拷贝的内容
     var image: NSImage? = nil    // 联系人头像；没有就用 App 图标
+    var square: NSImage? = nil   // 这一行自己的 App 图标（哪个浏览器的书签）
     static func == (a: ContentHit, b: ContentHit) -> Bool { a.id == b.id && a.title == b.title && a.sub == b.sub }
 }
 
@@ -40,7 +42,7 @@ enum ContentPermission: String, CaseIterable {
     }
     var why: String {
         switch self {
-        case .fullDisk: return L("搜索备忘录、信息、Safari 书签（只在本机读取，不上传）", "Search Notes, Messages and Safari bookmarks (read on this Mac only, never uploaded)", "Buscar en Notas, Mensajes y marcadores de Safari (solo se lee en este Mac, nunca se sube)", "البحث في الملاحظات والرسائل وإشارات Safari (يُقرأ على هذا الـ Mac فقط ولا يُرفع)")
+        case .fullDisk: return L("搜索备忘录、信息、邮件、Safari 书签（只在本机读取，不上传）", "Search Notes, Messages, Mail and Safari bookmarks (read on this Mac only, never uploaded)", "Buscar en Notas, Mensajes y marcadores de Safari (solo se lee en este Mac, nunca se sube)", "البحث في الملاحظات والرسائل وإشارات Safari (يُقرأ على هذا الـ Mac فقط ولا يُرفع)")
         case .contacts: return L("搜索联系人；信息里显示对方名字", "Search contacts and show names in Messages results", "Buscar contactos y mostrar nombres en los resultados de Mensajes", "البحث في جهات الاتصال وإظهار الأسماء في نتائج الرسائل")
         case .calendar: return L("搜索日历里的日程", "Search calendar events", "Buscar eventos del calendario", "البحث في أحداث التقويم")
         case .reminders: return L("搜索提醒事项", "Search reminders", "Buscar recordatorios", "البحث في التذكيرات")
@@ -113,12 +115,12 @@ enum ContentPermission: String, CaseIterable {
 }
 
 extension SpotKind {
-    static let contentKinds: [SpotKind] = [.shortcuts, .contacts, .notes, .messages, .events, .reminders, .safari]
+    static let contentKinds: [SpotKind] = [.shortcuts, .contacts, .notes, .messages, .mail, .events, .reminders, .safari, .browsers]
 
     var permission: ContentPermission? {
         switch self {
         case .contacts: return .contacts
-        case .notes, .messages, .safari: return .fullDisk
+        case .notes, .messages, .mail, .safari: return .fullDisk
         case .events: return .calendar
         case .reminders: return .reminders
         default: return nil
@@ -133,6 +135,7 @@ extension SpotKind {
         case .contacts: id = "com.apple.AddressBook"
         case .notes: id = "com.apple.Notes"
         case .messages: id = "com.apple.MobileSMS"
+        case .mail: id = "com.apple.mail"
         case .events: id = "com.apple.iCal"
         case .reminders: id = "com.apple.reminders"
         case .safari: id = "com.apple.Safari"
@@ -215,9 +218,11 @@ final class ContentSearch {
                 case .contacts: hits = self.findContacts(q, raw: raw)
                 case .notes: hits = self.findNotes(q, raw: raw)
                 case .messages: hits = self.findMessages(q, raw: raw)
+                case .mail: hits = self.findMail(q, raw: raw)
                 case .events: hits = self.findEvents(q)
                 case .reminders: hits = self.findReminders(q)
                 case .safari: hits = self.findSafari(q)
+                case .browsers: hits = self.findBrowsers(q)
                 default: hits = []
                 }
                 if !hits.isEmpty { out[k] = hits }
@@ -234,6 +239,9 @@ final class ContentSearch {
         case .events: if Date().timeIntervalSince(eventsAt) > 1800 { loadEvents() }
         case .reminders: if Date().timeIntervalSince(remindersAt) > 1800 { loadReminders() }
         case .safari: if let s = Self.stamp(Self.safariDir + "/Bookmarks.plist"), s != bookmarksStamp { loadBookmarks(); bookmarksStamp = s }
+        case .browsers:
+            let s = Self.browserFiles().compactMap { Self.stamp($0.path) }.joined(separator: "|")
+            if s != browserStamp { loadBrowsers(); browserStamp = s }
         default: break
         }
     }
@@ -502,6 +510,59 @@ final class ContentSearch {
         return out
     }
 
+    // MARK: 邮件（「邮件」App 收到本机的；每次直接查它的数据库，只读）
+
+    /// ~/Library/Mail 里版本最新的那个文件夹（V10、V11……）里的索引
+    private static var mailDB: String? {
+        let base = NSHomeDirectory() + "/Library/Mail"
+        let vers = ((try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []).compactMap { n -> (Int, String)? in
+            guard n.hasPrefix("V"), let v = Int(n.dropFirst()) else { return nil }
+            return (v, n)
+        }
+        guard let top = vers.max(by: { $0.0 < $1.0 }) else { return nil }
+        let p = base + "/" + top.1 + "/MailData/Envelope Index"
+        return FileManager.default.fileExists(atPath: p) ? p : nil
+    }
+
+    private func findMail(_ q: String, raw: String) -> [ContentHit] {
+        guard let path = Self.mailDB, let db = SQLiteRO(path) else { return [] }
+        let sql = """
+        SELECT m.ROWID, IFNULL(m.subject_prefix, '') || s.subject, a.address, a.comment, su.summary, m.date_received, g.message_id_header
+        FROM messages m
+        JOIN subjects s ON s.ROWID = m.subject
+        LEFT JOIN addresses a ON a.ROWID = m.sender
+        LEFT JOIN summaries su ON su.ROWID = m.summary
+        LEFT JOIN message_global_data g ON g.ROWID = m.global_message_id
+        WHERE m.deleted = 0
+          AND (s.subject LIKE ?1 ESCAPE '\\' OR a.address LIKE ?1 ESCAPE '\\' OR a.comment LIKE ?1 ESCAPE '\\' OR su.summary LIKE ?1 ESCAPE '\\')
+        ORDER BY m.date_received DESC LIMIT 40
+        """
+        let like = "%" + raw.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_") + "%"
+        var out: [ContentHit] = []
+        var seen = Set<String>()   // 同一封邮件在几个邮箱里都有（收件箱、所有邮件），只列一次
+        let ok = db.query(sql, [like]) { r in
+            let header = r.text(6) ?? ""
+            let key = header.isEmpty ? "row\(r.int(0))" : header
+            guard seen.insert(key).inserted else { return true }
+            let subject = (r.text(1) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = r.text(2) ?? "", name = r.text(3) ?? "", summary = r.text(4) ?? ""
+            var bits = [name.isEmpty ? address : name, ContentText.date(Date(timeIntervalSince1970: TimeInterval(r.int(5))))]
+            // 对上的是正文不是主题：把正文里那一段也显示出来
+            if !searchFold(subject).contains(q), searchFold(summary).contains(q) { bits.append(ContentText.snippet(summary, around: raw, width: 50)) }
+            // 跳到那一封：message://<邮件编号>；没有编号的就只打开「邮件」
+            let id = header.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: "@.-_")
+            let url = id.isEmpty ? nil : URL(string: "message://%3C" + (id.addingPercentEncoding(withAllowedCharacters: allowed) ?? "") + "%3E")
+            out.append(ContentHit(id: "ml:" + key, kind: .mail, title: subject.isEmpty ? L("（无主题）", "(No Subject)", "(Sin asunto)", "(بلا موضوع)") : subject,
+                                  sub: bits.filter { !$0.isEmpty }.joined(separator: " · "),
+                                  open: .url(url ?? URL(fileURLWithPath: "/System/Applications/Mail.app")), copy: summary.isEmpty ? nil : summary))
+            return out.count < 4
+        }
+        if !ok { Store.log("读取邮件失败：\(db.error)") }
+        return out
+    }
+
     private func name(forHandle h: String) -> String? {
         if h.contains("@") { return names[h.lowercased()] }
         let d = h.filter(\.isNumber)
@@ -659,6 +720,71 @@ final class ContentSearch {
             out.append(ContentHit(id: "sb:" + b.url, kind: .safari, title: b.title,
                                   sub: [b.folder.isEmpty ? L("书签", "Bookmark", "Marcador", "إشارة") : b.folder, ContentText.shortURL(b.url)].joined(separator: " · "),
                                   open: .safari(u), copy: b.url))
+        }
+        return out
+    }
+
+    // MARK: Chrome 这类浏览器的书签（Chrome、Edge、Brave、Arc、Vivaldi 存法一样；历史记录不搜）
+
+    private static let browserDirs: [(dir: String, id: String, name: String)] = [
+        ("Google/Chrome", "com.google.Chrome", "Chrome"), ("Google/Chrome Beta", "com.google.Chrome.beta", "Chrome Beta"),
+        ("Microsoft Edge", "com.microsoft.edgemac", "Edge"), ("BraveSoftware/Brave-Browser", "com.brave.Browser", "Brave"),
+        ("Arc/User Data", "company.thebrowser.Browser", "Arc"), ("Vivaldi", "com.vivaldi.Vivaldi", "Vivaldi"),
+    ]
+    private struct BrowserMark { let title: String; let url: String; let fold: String; let urlFold: String; let folder: String; let app: String; let appName: String }
+    private var browserMarks: [BrowserMark] = []
+    private var browserStamp: String?
+    private var browserIcons: [String: NSImage] = [:]
+
+    /// 每个装着的浏览器、每个用户（Default、Profile 1……）的书签文件
+    private static func browserFiles() -> [(path: String, id: String, name: String)] {
+        let fm = FileManager.default, base = NSHomeDirectory() + "/Library/Application Support/"
+        var out: [(String, String, String)] = []
+        for b in browserDirs {
+            for prof in (try? fm.contentsOfDirectory(atPath: base + b.dir)) ?? [] where prof == "Default" || prof.hasPrefix("Profile ") {
+                let p = base + b.dir + "/" + prof + "/Bookmarks"
+                if fm.fileExists(atPath: p) { out.append((p, b.id, b.name)) }
+            }
+        }
+        return out
+    }
+
+    private func loadBrowsers() {
+        var list: [BrowserMark] = []
+        for f in Self.browserFiles() {
+            guard let data = FileManager.default.contents(atPath: f.path),
+                  let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let roots = root["roots"] as? [String: Any] else { continue }
+            func walk(_ node: [String: Any], _ folder: String) {
+                if (node["type"] as? String) == "url", let url = node["url"] as? String, url.hasPrefix("http") {
+                    let title = (node["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? url
+                    list.append(BrowserMark(title: title, url: url, fold: searchFold(title), urlFold: url.lowercased(), folder: folder, app: f.id, appName: f.name))
+                }
+                let name = (node["name"] as? String) ?? folder
+                for c in node["children"] as? [[String: Any]] ?? [] { walk(c, name.isEmpty ? folder : name) }
+            }
+            for case let r as [String: Any] in roots.values { walk(r, "") }
+            if browserIcons[f.id] == nil, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: f.id) {
+                browserIcons[f.id] = IconStore.small(NSWorkspace.shared.icon(forFile: app.path))
+            }
+        }
+        browserMarks = list
+    }
+
+    private func findBrowsers(_ q: String) -> [ContentHit] {
+        var scored: [(Int, BrowserMark)] = []
+        for b in browserMarks {
+            if let m = Self.match(b.fold, q) { scored.append((m, b)) }
+            else if q.count >= 3, b.urlFold.contains(q) { scored.append((2, b)) }
+        }
+        scored.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1.title.count < $1.1.title.count }
+        var out: [ContentHit] = []
+        var seen = Set<String>()   // 同一个网页在几个文件夹、几个浏览器里都有，只列一次
+        for (_, b) in scored {
+            guard out.count < 4, let u = URL(string: b.url), seen.insert(b.url).inserted else { continue }
+            out.append(ContentHit(id: "bb:" + b.url, kind: .browsers, title: b.title,
+                                  sub: [b.appName, b.folder, ContentText.shortURL(b.url)].filter { !$0.isEmpty }.joined(separator: " · "),
+                                  open: .browser(u, b.app), copy: b.url, square: browserIcons[b.app]))
         }
         return out
     }
