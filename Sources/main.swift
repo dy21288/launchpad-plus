@@ -928,21 +928,41 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 交给系统的 Siri AI：关掉启动台，替你按一下系统的 ⌘空格；text 不空就把它放进 Siri AI 并提问。
     /// drift：双指滑过来的，启动台顺着手指滑走多远（点，往下为正）；空格、Tab 叫的是 0，原地缩一点淡掉
     func askSiri(_ text: String?, drift: CGFloat = 0) {
-        let useAI = SiriAI.enabled   // 没开 Siri AI：叫普通 Siri
-        let wasActive = NSApp.isActive
-        hide(.siri(drift))   // 启动台很快退开的同时 Siri AI 出来，接得上
-        let go = { [weak self] in
-            guard let self else { return }
-            if useAI {
-                self.siriCalledAt = Date()
-                self.pressSystemCmdSpace()
-                if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { SiriAI.ask(t) }
-            } else {
-                SiriAI.wakeSiri()
+        guard SiriAI.enabled else {
+            // 没开 Siri AI：叫普通 Siri（它是个 App，要等焦点还给原来的 App 再叫，最多等 0.3 秒）
+            let wasActive = NSApp.isActive
+            hide(.siri(drift))
+            if wasActive { afterResignActive(timeout: 0.3) { SiriAI.wakeSiri() } } else { SiriAI.wakeSiri() }
+            return
+        }
+        // Siri AI 一换前台 App 就自己收起来，所以开着时焦点先留在启动台+，马上替你按 ⌘空格，等它关了再还给原来的 App。
+        // 以前是先还焦点再叫：慢的 App（实测 Telegram）要 0.2～0.26 秒才接手，这期间启动台的淡出也卡住不动，看着就是慢（2026-12-01 改）
+        hide(.siri(drift), deactivate: false)
+        siriCalledAt = Date()
+        pressSystemCmdSpace()
+        if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { SiriAI.ask(t) }
+        returnFocusAfterSiri()
+    }
+
+    /// 叫出 Siri AI 以后看着它（每 0.15 秒看一眼）：关掉了（Esc、⌘空格、问完），启动台+ 还在前台就把焦点还给原来的 App；
+    /// 1.5 秒还没出来也还。点了别的 App（它自己就到前台了）、又打开了启动台，就不管
+    private var siriWatch = 0
+    private func returnFocusAfterSiri() {
+        siriWatch += 1
+        let gen = siriWatch, start = Date()
+        var seen = false
+        func check() {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                let up = SiriAI.shown
+                DispatchQueue.main.async {
+                    guard let self, gen == self.siriWatch, !self.visible else { return }
+                    if up { seen = true; check(); return }
+                    if !seen && Date().timeIntervalSince(start) < 1.5 { check(); return }
+                    if NSApp.isActive, self.settingsWindow?.isVisible != true { self.returnFocus() }
+                }
             }
         }
-        // 等焦点还给原来的 App 再叫（Siri AI 和聚焦一样，一换前台 App 就自己收起来）：焦点一还完马上叫，最多等 0.3 秒
-        if wasActive { afterResignActive(timeout: 0.3, go) } else { go() }
+        check()
     }
 
     /// 打开启动台时 Siri AI 的输入条还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⇧⌘V 打开）：把它收起来，
@@ -1247,19 +1267,19 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         if style == .instant { finish(); return }
         if case .siri(let drift) = style {
-            // 切到 Siri AI：图标层顺着手指的方向滑走、微微往后缩，一开始就最快（接住手指的速度）、越走越慢，0.2 秒淡掉；
-            // 背景玻璃留得稍久（先慢后快，0.32 秒）：实测启动台+ 交出去只要 20 毫秒，Siri AI 自己要约 0.2 秒才出来，
-            // 那时背景还剩四成，正好接上它的输入条，中间不空。全部按显示器最高刷新率跑
+            // 切到 Siri AI：图标层顺着手指的方向滑走、微微往后缩，一开始就最快（接住手指的速度）、越走越慢，0.15 秒淡掉；
+            // 背景玻璃留得稍久（先慢后快，0.25 秒）：实测按下 ⌘空格 后 Siri AI 要约 0.25 秒才出来（再用 0.06 秒淡入），
+            // 背景正好在它出来时退完，中间不空。全部按显示器最高刷新率跑
             state.appear.progress = 0
             freezeAlpha()
             if !SystemLook.reduceMotion {
                 let out = CABasicAnimation()
-                out.duration = 0.28
+                out.duration = 0.2
                 out.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.6, 0.3, 1)
                 animateScale(to: siriExitTransform(drift), out)
             }
-            fadeContent(to: 0, duration: 0.2, .easeOut)
-            winFader.fade(to: 0, duration: 0.32, curve: Refresh.bezier(0.4, 0, 0.6, 1), completion: finish)
+            fadeContent(to: 0, duration: 0.15, .easeOut)
+            winFader.fade(to: 0, duration: 0.25, curve: Refresh.bezier(0.4, 0, 0.6, 1), completion: finish)
             return
         }
         let launch = style == .launch
