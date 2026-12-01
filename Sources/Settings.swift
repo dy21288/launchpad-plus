@@ -667,7 +667,7 @@ struct SettingsPaneView: View {
                         Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
                             .font(.footnote).foregroundStyle(.secondary)
                         if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
-                            Text(L("Siri AI：启动台里按空格或双指往下拉；打了字按 Tab 交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, press Tab to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, pulsa Tab para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اضغط Tab لسؤال Siri AI"))
+                            Text(L("Siri AI：启动台里按空格或双指往下拉；打了字再往下拉，交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, swipe down to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, desliza hacia abajo para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اسحب للأسفل لسؤال Siri AI"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -1408,7 +1408,7 @@ struct WelcomeView: View {
     private var siriBox: some View {
         var rows: [(keys: [String], text: String)] = [
             ([Welcome.space, Welcome.swipe], L("在启动台里：启动台让开，切到 Siri AI", "In Launchpad: Launchpad steps aside and Siri AI opens", "En Launchpad: se aparta y se abre Siri AI", "داخل Launchpad: يتنحّى ويُفتح \u{2066}Siri AI\u{2069}")),
-            (["Tab"], L("在搜索里打了字：把这句话交给 Siri AI 回答", "After typing in search: ask Siri AI what you typed", "Tras escribir en la búsqueda: pregunta a Siri AI lo que escribiste", "بعد الكتابة في البحث: اسأل \u{2066}Siri AI\u{2069} عمّا كتبته")),
+            ([Welcome.swipe], L("在搜索里打了字：把这句话交给 Siri AI 回答", "After typing in search: ask Siri AI what you typed", "Tras escribir en la búsqueda: pregunta a Siri AI lo que escribiste", "بعد الكتابة في البحث: اسأل \u{2066}Siri AI\u{2069} عمّا كتبته")),
         ]
         if settings.data.spotlightOn {
             rows.append(([hk], L("Siri AI 浮着时：收起它；再按一次打开启动台", "While Siri AI is up: put it away; press again to open Launchpad", "Con Siri AI abierta: ciérrala; pulsa otra vez para abrir Launchpad", "أثناء ظهور \u{2066}Siri AI\u{2069}: أخفِه؛ واضغط مجددًا لفتح Launchpad")))

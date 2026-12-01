@@ -45,7 +45,7 @@ extension LauncherWindow: QLPreviewPanelDataSource {
 
 final class ComposeTextView: NSTextView {
     var onComposing: ((Bool) -> Void)?
-    /// 键盘从启动台一打开就接在这里，但被启动台自己用掉的键（选图标时的空格、回车、Tab）输入法还是会把字补送过来
+    /// 键盘从启动台一打开就接在这里，但被启动台自己用掉的键（选图标时的空格、回车）输入法还是会把字补送过来
     /// （实测：选中图标按空格预览，搜索框里多出一个空格）。所以没进搜索时、刚用掉一个键的一小会儿里，送来的字和命令一律不收
     var accepts: () -> Bool = { true }
     var dropUntil: TimeInterval = 0
@@ -1103,7 +1103,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 交给系统的 Siri AI：启动台用系统平滑曲线一次淡掉（不挪不缩、不先变淡再等），同时替你按一下系统的 ⌘空格，
     /// Siri AI 用它自己的出场动画（淡入、往下落一点、稍微缩回，约 0.1 秒，它自己的，改不了）在启动台还没淡完时出来，两边自然叠着过渡；
-    /// text 不空就把它放进 Siri AI 并提问。下拉松手、空格、Tab 都走这里
+    /// text 不空就把它放进 Siri AI 并提问。下拉、空格都走这里
     func askSiri(_ text: String?) {
         guard SiriAI.enabled else {
             // 没开 Siri AI：叫普通 Siri（它是个 App，要等焦点还给原来的 App 再叫，最多等 0.3 秒）
@@ -1849,7 +1849,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 落到预览窗口上的也算启动台的（回车打开、空格 / Esc 关预览、方向键换）
             guard e.window === win || e.window is QLPreviewPanel || (e.window == nil && settingsWindow?.isKeyWindow != true) else { return e }
             let r = keyDown(e)
-            if r == nil, [49, 36, 76, 48].contains(e.keyCode) { win.dropInput() }   // 空格、回车、Tab 被启动台用掉了：别让输入法再补进搜索框
+            if r == nil, [49, 36, 76].contains(e.keyCode) { win.dropInput() }   // 空格、回车被启动台用掉了：别让输入法再补进搜索框
             return r
         case .flagsChanged:
             if mine || NSApp.keyWindow === win { flagsChanged(e) }
@@ -2321,7 +2321,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 125: s.spotMove(1); previewFollow(); return nil
                 case 126: s.spotMove(-1); previewFollow(); return nil
                 case 36, 76: s.spotActivate(); return nil
-                case 48 where SiriAI.enabled && !f.contains(.shift): askSiri(s.query); return nil   // Tab：把打的字交给 Siri AI
                 case 53 where previewOpen, 49 where previewOpen: closePreview(); return nil   // 预览开着：Esc、空格先关预览
                 case 53: escape(); return nil
                 default: closePreview(); return typeIntoSearch(e)   // 打字、← → 移动光标
@@ -3177,7 +3176,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Siri AI", lines: [
             "按空格或两指往下滑，换成 Siri AI",
-            "打了字再按 Tab，这句话直接交给它回答",
+            "打了字再两指往下滑，这句话直接交给它回答",
         ]),
         GuideSection(title: "最近拷贝", lines: [
             "按 ⇧⌘V，最近拷过的 9 样都在，选一个回车就能再用",
@@ -3211,7 +3210,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Siri AI", lines: [
             "Press Space or swipe down with two fingers for Siri AI",
-            "Typed something? Press Tab and Siri AI answers it",
+            "Typed something? Swipe down with two fingers and Siri AI answers it",
         ]),
         GuideSection(title: "Recent Copies", lines: [
             "Press ⇧⌘V for your last 9 copies; pick one and press Return to use it again",
@@ -3245,7 +3244,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Siri AI", lines: [
             "Pulsa Espacio o desliza dos dedos hacia abajo para pasar a Siri AI",
-            "¿Ya escribiste algo? Pulsa Tab y Siri AI lo responde",
+            "¿Ya escribiste algo? Desliza dos dedos hacia abajo y Siri AI lo responde",
         ]),
         GuideSection(title: "Copias recientes", lines: [
             "Pulsa ⇧⌘V para ver tus 9 últimas copias; elige una y pulsa Retorno para usarla otra vez",
@@ -3279,7 +3278,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ]),
         GuideSection(title: "Siri AI", lines: [
             "اضغط مسافة أو اسحب بإصبعين للأسفل للانتقال إلى Siri AI",
-            "كتبت شيئًا؟ اضغط Tab ليجيب عنه Siri AI",
+            "كتبت شيئًا؟ اسحب بإصبعين للأسفل ليجيب عنه Siri AI",
         ]),
         GuideSection(title: "النسخ الأخيرة", lines: [
             "اضغط \u{2066}⇧⌘V\u{2069} لعرض آخر 9 عناصر نسختها؛ اختر واحدًا واضغط زر الرجوع لاستخدامه مجددًا",
