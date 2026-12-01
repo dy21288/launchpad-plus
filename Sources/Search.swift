@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 // MARK: - 搜哪些种类（设置里可以逐项关掉）
 
 enum SpotKind: String, CaseIterable, Identifiable {
-    case settings, commands, calc, dict, local, cloud, web, siri
+    case settings, commands, calc, dict, local, cloud, web
     case shortcuts, contacts, notes, messages, events, reminders, safari   // 苹果自带 App 里的内容
     var id: String { rawValue }
 
@@ -20,7 +20,6 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .local: return L("本机文件", "Files on This Mac", "Archivos en este Mac", "الملفات على هذا الـ Mac")
         case .cloud: return L("iCloud 云盘文件", "iCloud Drive Files", "Archivos de iCloud Drive", "ملفات iCloud Drive")
         case .web: return L("网页搜索", "Web Search", "Búsqueda web", "البحث في الويب")
-        case .siri: return L("问 Siri AI", "Ask Siri AI", "Preguntar a Siri AI", "اسأل Siri AI")
         case .shortcuts: return L("快捷指令", "Shortcuts", "Atajos", "الاختصارات")
         case .contacts: return L("联系人", "Contacts", "Contactos", "جهات الاتصال")
         case .notes: return L("备忘录", "Notes", "Notas", "الملاحظات")
@@ -39,7 +38,6 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .local: return L("电脑里的文件和文件夹（系统资料库、隐藏文件、缓存这些不算）", "Files and folders on this Mac (not system library, hidden or cache files)", "Archivos y carpetas de este Mac (sin bibliotecas del sistema, archivos ocultos ni cachés)", "الملفات والمجلدات على هذا الـ Mac (دون مكتبات النظام أو الملفات المخفية أو ملفات التخزين المؤقت)")
         case .cloud: return L("iCloud 云盘里的文件和文件夹", "Files and folders in iCloud Drive", "Archivos y carpetas de iCloud Drive", "الملفات والمجلدات في iCloud Drive")
         case .web: return L("「在网上搜索」那一行（在文件上面），用默认浏览器自己设的搜索引擎；打的是网址（比如 github.com）就直接打开", "The “Search the web” row (above files), using your default browser’s search engine. Typing an address like github.com opens it directly", "La fila “Buscar en la web” (encima de los archivos), con el buscador de tu navegador predeterminado. Si escribes una dirección como github.com, se abre directamente", "سطر «البحث في الويب» (فوق الملفات) بمحرك البحث في متصفحك الافتراضي. وإذا كتبت عنوانًا مثل github.com يُفتح مباشرة")
-        case .siri: return L("「问 Siri AI」那一行：回车把打的字交给系统的 Siri AI 回答；启动台里双指上下滑直接打开 Siri AI", "The “Ask Siri AI” row: Return hands what you typed to Siri AI. Swipe up or down with two fingers in Launchpad to open Siri AI directly", "La fila “Preguntar a Siri AI”: Retorno envía lo que escribiste a Siri AI. Desliza dos dedos arriba o abajo en Launchpad para abrir Siri AI", "سطر «اسأل Siri AI»: زر الرجوع يرسل ما كتبته إلى Siri AI. اسحب بإصبعين للأعلى أو للأسفل داخل Launchpad لفتح Siri AI مباشرة")
         case .shortcuts: return L("按名字找快捷指令，回车运行", "Find shortcuts by name; Return runs them", "Busca atajos por nombre; Retorno los ejecuta", "ابحث عن الاختصارات بالاسم، وزر الرجوع يشغّلها")
         case .contacts: return L("名字、拼音首字母、电话、邮箱、公司", "Names, phone numbers, emails and companies", "Nombres, teléfonos, correos y empresas", "الأسماء وأرقام الهواتف والبريد والشركات")
         case .notes: return L("标题和正文（上了锁的只搜标题）", "Titles and text (locked notes: titles only)", "Títulos y texto (notas bloqueadas: solo títulos)", "العناوين والنص (الملاحظات المقفلة: العناوين فقط)")
@@ -58,7 +56,6 @@ enum SpotKind: String, CaseIterable, Identifiable {
         case .local: return "internaldrive"
         case .cloud: return "icloud"
         case .web: return "globe"
-        case .siri: return "sparkles"
         case .shortcuts: return "square.2.layers.3d"
         case .contacts: return "person.crop.circle"
         case .notes: return "note.text"
@@ -1139,7 +1136,7 @@ struct SearchSettingsSections: View {
             } label: {
                 Label(L("应用程序", "Applications", "Aplicaciones", "التطبيقات"), systemImage: "square.grid.3x3")
             }
-            ForEach([SpotKind.settings, .commands, .calc, .dict, .web] + (SiriAI.available ? [.siri] : []), id: \.self) { row($0) }
+            ForEach([SpotKind.settings, .commands, .calc, .dict, .web], id: \.self) { row($0) }
         } header: {
             Text(L("搜索结果里显示", "Show in Results", "Mostrar en los resultados", "الإظهار في النتائج"))
         }

@@ -368,6 +368,28 @@ enum SiriAI {
         }
     }
 
+    /// Siri AI 浮着的是对话页面（问过以后那一大块，不是只有搜索框）：和系统一样一直浮着，点别处也不收。
+    /// 看它窗口里有没有对话那一块（辅助功能里叫 innerChatSessionView；只有搜索框时是 SpotlightSearchField）
+    static var chatting: Bool {
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.campo").first else { return false }
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        func attr(_ e: AXUIElement, _ a: String) -> AnyObject? {
+            var v: AnyObject?
+            return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+        }
+        func has(_ e: AXUIElement, _ depth: Int) -> Bool {
+            if (attr(e, "AXIdentifier") as? String) == "innerChatSessionView" { return true }
+            guard depth < 3 else { return false }
+            return (attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).contains { has($0, depth + 1) }
+        }
+        return (attr(ax, kAXWindowsAttribute) as? [AXUIElement] ?? []).contains { has($0, 0) }
+    }
+    /// 把键盘交给浮着的 Siri AI 对话页面（和点它一下一样）
+    static func focusChat() {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.campo").first?.activate(options: [])
+    }
+
     /// 等输入框出来（最多 1.5 秒），把 text 粘进去回车提问。借一下剪贴板（标成临时的，最近拷贝不记），用完放回原来的
     static func ask(_ text: String, tries: Int = 30) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -922,7 +944,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)   // 系统最明显的那种轻震
         // 滑走多远看手速：慢慢滑 16 点，甩得越快滑得越远，最多 44 点
         let drift = min(44, max(16, abs(v) * 0.05)) * (y < 0 ? -1 : 1)
-        askSiri(nil, drift: drift)
+        askSiri(state.searching ? state.query : nil, drift: drift)   // 搜索框里有字：直接拿去问 Siri AI
     }
 
     /// 交给系统的 Siri AI：关掉启动台，替你按一下系统的 ⌘空格；text 不空就把它放进 Siri AI 并提问。
@@ -933,6 +955,13 @@ final class Controller: NSObject, NSApplicationDelegate {
             let wasActive = NSApp.isActive
             hide(.siri(drift))
             if wasActive { afterResignActive(timeout: 0.3) { SiriAI.wakeSiri() } } else { SiriAI.wakeSiri() }
+            return
+        }
+        // Siri AI 的对话页面还浮着（打开启动台时没收它）：再按 ⌘空格 会把它关掉，所以不按，启动台让开、键盘交还给它；有字就接着问
+        if SiriAI.shown && SiriAI.chatting {
+            hide(.siri(drift), deactivate: false)
+            SiriAI.focusChat()
+            if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { SiriAI.ask(t) }
             return
         }
         // Siri AI 一换前台 App 就自己收起来，所以开着时焦点先留在启动台+，马上替你按 ⌘空格，等它关了再还给原来的 App。
@@ -965,14 +994,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         check()
     }
 
-    /// 打开启动台时 Siri AI 的输入条还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⇧⌘V 打开）：把它收起来，
-    /// 两个浮在一起不好看、功能也冲突（2026-12-01 我要的）。看它在不在要问窗口服务器（几毫秒），放后台问，不耽误打开；
+    /// 打开启动台时 Siri AI 只有搜索框还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⇧⌘V 打开）：把它收起来，
+    /// 两个搜索框叠在一起不好看、功能也冲突（2026-12-01 我要的）。已经在对话（对话页面浮着）就不收：和系统一样让它浮着，
+    /// 焦点切到启动台（2026-12-01 我改的）。看它在不在要问窗口服务器（几毫秒），放后台问，不耽误打开；
     /// 刚叫了 Siri AI 还没出来（0.6 秒内）就又打开启动台：等它出来再看一次
     private var siriCalledAt = Date.distantPast
     private func dismissSiriForShow() {
         let check = { [weak self] in
             DispatchQueue.global(qos: .userInteractive).async {
-                guard SiriAI.shown else { return }
+                guard SiriAI.shown, !SiriAI.chatting else { return }
                 DispatchQueue.main.async {
                     guard let self, self.visible, SiriAI.shown else { return }
                     self.pressSystemCmdSpace()   // Siri AI 用系统 ⌘空格 开关：按一下收起
@@ -1834,14 +1864,16 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func scroll(_ e: NSEvent) {
         let s = state
         s.finishLanding()
-        guard s.draggingID == nil, !s.searching else { return }
+        guard s.draggingID == nil else { return }
+        // 搜索框里有字时：不翻页（滚轮、左右滑都不管），只认双指上下滑 = 把这些字直接问 Siri AI（2026-12-01 我要的：搜到一半搜不出来时顺手交给它）
+        if s.searching && !e.hasPreciseScrollingDeltas { return }
         let inFolder = s.openFolderID != nil
         if inFolder && s.folderGeo.pages < 2 { return }
         if e.hasPreciseScrollingDeltas {
             if !e.momentumPhase.isEmpty { return }
             let flip: CGFloat = naturalDeltas(e) ? 1 : -1   // 换算成手指方向（页面跟着手指走）
             let d = (abs(e.scrollingDeltaX) >= abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY) * flip
-            if e.phase.isEmpty { wheel(d, inFolder); return }
+            if e.phase.isEmpty { if !s.searching { wheel(d, inFolder) }; return }
             if e.phase.contains(.began) {
                 scrollAccum = 0
                 swipeKind = settling ? .done : .undecided
@@ -1854,7 +1886,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                 // 先看清楚往哪边滑：明显是上下（不在文件夹里、没在排列图标）= 打开 Siri AI，往上往下都一样（最近拷贝开着时 = 收起它）；左右照旧翻页
                 if swipeKind == .undecided, abs(swipeSum.x) + abs(swipeSum.y) > 6 {
                     let vertical = abs(swipeSum.y) > abs(swipeSum.x) * 1.3 && !inFolder && !s.editing
-                    if !vertical {
+                    if s.searching {
+                        swipeKind = vertical ? .pull : .done
+                    } else if !vertical {
                         swipeKind = .page
                         // 前面看方向时攒下的距离一起算上；上一下还没滑停又接着拖：从现在看到的位置接着走，不跳
                         let moved = (abs(swipeSum.x) >= abs(swipeSum.y) ? swipeSum.x : swipeSum.y) - d
@@ -2799,135 +2833,151 @@ final class Controller: NSObject, NSApplicationDelegate {
         let lines: [String]
     }
 
-    /// 「关于」里的功能说明（中文、英文各一份，按系统语言挑）
+    /// 「关于」里的功能说明（中文、英文、西语、阿语各一份，按系统语言挑）：一行一件事，大白话，不讲细节
     static var guideIntro: String { ["zh": guideIntroZh, "es": guideIntroEs, "ar": guideIntroAr][Lang.code] ?? guideIntroEn }
     static var guide: [GuideSection] { ["zh": guideZh, "es": guideEs, "ar": guideAr][Lang.code] ?? guideEn }
 
-    private static let guideIntroZh = "找回 Mac 上的「启动台」，另带 ⌘Tab 切换和 ⌘空格 搜索。适用于 macOS 27 及以后。"
+    private static let guideIntroZh = "把「启动台」找回来，还带 ⌘Tab 切换 App 和 ⌘空格 搜索。需要 macOS 27 或更新版本。"
     private static let guideZh: [GuideSection] = [
         GuideSection(title: "打开", lines: [
-            "拇指和三指合拢打开，张开关闭；也可以按 ⌘空格 或点程序坞图标",
-            "触控屏上手指左右划翻页、上下划打开 Siri AI，长按图标开始排列",
+            "拇指和三指捏合打开，张开关闭",
+            "也可以按 ⌘空格，或点程序坞里的图标",
         ]),
         GuideSection(title: "整理", lines: [
-            "拖动排位置，拖到另一个图标上建文件夹",
-            "在空白处按住拖出选框（和访达一样，或按住 ⌘ 点）选好几个，一起拖走、一起放进文件夹",
-            "按住 Option 点 ✕ 删除；设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排",
+            "拖动图标换位置，拖到另一个图标上就变成文件夹",
+            "在空白处拉一个框，能一次选好几个",
+            "按住 Option 点 ✕，删除 App",
         ]),
         GuideSection(title: "搜索", lines: [
-            "打字搜 App、设置、文件、网页，还能算算式、换算单位（5km、100斤）、查词典",
-            "打网址直接打开；打「锁屏」「睡眠」「关机」直接执行；文件按 ⌘Y 预览",
-            "也能搜备忘录、信息、联系人、日历、提醒事项、快捷指令、Safari（在设置里允许后）",
-            "支持拼音首字母，打错字也能找到；常选的排第一",
-            "Siri AI：启动台里按空格或双指上下滑就切过去（没开 Siri AI 就叫出 Siri），它浮在桌面上时按 ⌘空格 收起；搜索里打了字按 Tab 交给 Siri AI",
+            "打字就能搜 App、文件、设置和网页",
+            "还能算数、换算单位、打开网址，打「锁屏」「关机」直接执行",
+            "备忘录、信息、联系人这些也能搜（先在设置里允许）",
+        ]),
+        GuideSection(title: "Siri AI", lines: [
+            "按空格，或两指上下滑，切到 Siri AI",
+            "搜索框里打了字，按 Tab 直接问 Siri AI",
+            "按 ⌘空格 收起",
         ]),
         GuideSection(title: "最近拷贝", lines: [
-            "按 ⇧⌘V（设置里可以改）或在空搜索框里按 ↑↓ 打开最近拷贝；回车拷贝那一条，再自己 ⌘V 粘贴",
+            "按 ⇧⌘V 看最近拷贝过的 9 条，选中的点击或者按下 Enter 即可",
         ]),
         GuideSection(title: "⌘Tab", lines: [
-            "只列有窗口的 App；切换时 Q 退出",
+            "只显示开着窗口的 App；按住 ⌘ 再按 Q，关掉选中的 App",
         ]),
         GuideSection(title: "键盘映射", lines: [
-            "在设置里把任意键换成别的键，比如大写锁定换成回车",
+            "在设置里把一个键换成另一个，比如大写锁定变成回车",
         ]),
         GuideSection(title: "还原", lines: [
-            "退出启动台+ 就全部还给系统；只联网检查更新，不收集数据",
+            "退出启动台+，一切恢复成系统原样",
+            "只联网检查更新，不收集任何数据",
         ]),
     ]
 
-    private static let guideIntroEn = "Brings Launchpad back to your Mac, plus ⌘Tab switching and ⌘Space search. For macOS 27 and later."
+    private static let guideIntroEn = "Brings Launchpad back to your Mac, plus ⌘Tab app switching and ⌘Space search. Requires macOS 27 or later."
     private static let guideEn: [GuideSection] = [
         GuideSection(title: "Open", lines: [
-            "Pinch with thumb and three fingers to open, spread to close; or press ⌘Space or click the Dock icon",
-            "On a touch screen, swipe sideways to change pages, up or down for Siri AI, and touch and hold an icon to arrange",
+            "Pinch with your thumb and three fingers to open; spread to close",
+            "Or press ⌘Space, or click the icon in the Dock",
         ]),
         GuideSection(title: "Arrange", lines: [
-            "Drag to move, drop onto another icon to make a folder",
-            "Drag a box on empty space (or ⌘-click) to select several, then move them or drop them into a folder together",
-            "Hold Option and click ✕ to delete; in Settings, Default Layout starts fresh and Arrange by Use sorts apps by how much you use them",
+            "Drag an icon to move it; drop it on another icon to make a folder",
+            "Drag a box on empty space to select several at once",
+            "Hold Option and click ✕ to delete an app",
         ]),
         GuideSection(title: "Search", lines: [
-            "Type to find apps, settings, files and the web, do sums, convert units (5km, 30°C) or look up words",
-            "Type an address to open it; type “Lock Screen”, “Sleep” or “Shut Down” to run it; press ⌘Y to preview a file",
-            "Also searches Notes, Messages, Contacts, Calendar, Reminders, Shortcuts and Safari (allow it in Settings)",
-            "Finds apps even with a typo, and puts what you usually pick first",
-            "Siri AI: press Space or swipe up or down with two fingers in Launchpad to switch to it (or to Siri if Siri AI is off); press ⌘Space to put it away; after typing, press Tab to ask Siri AI",
+            "Just type to find apps, files, settings and web results",
+            "It also does math, converts units, opens web addresses, and runs “Lock Screen” or “Shut Down”",
+            "Can search Notes, Messages, Contacts and more (allow it in Settings first)",
+        ]),
+        GuideSection(title: "Siri AI", lines: [
+            "Press Space, or swipe up or down with two fingers, to switch to Siri AI",
+            "After typing in the search field, press Tab to ask Siri AI",
+            "Press ⌘Space to put it away",
         ]),
         GuideSection(title: "Recent Copies", lines: [
-            "Press ⇧⌘V (change it in Settings) or ↑↓ in the empty search field to open recent copies; Return copies one, then paste with ⌘V",
+            "Press ⇧⌘V to see your last 9 copies; click one or press Return",
         ]),
         GuideSection(title: "⌘Tab", lines: [
-            "Shows only apps with windows; press Q to quit",
+            "Shows only apps with open windows; hold ⌘ and press Q to quit the selected app",
         ]),
         GuideSection(title: "Key Mapping", lines: [
-            "Turn any key into another in Settings, like Caps Lock into Return",
+            "Turn one key into another in Settings, like Caps Lock into Return",
         ]),
         GuideSection(title: "Restore", lines: [
-            "Quit Launchpad+ to give everything back to the system. Only goes online to check for updates; no data collection",
+            "Quit Launchpad+ and everything goes back to how macOS was",
+            "Only goes online to check for updates; collects no data",
         ]),
     ]
 
-    private static let guideIntroEs = "Recupera Launchpad en tu Mac, con cambio de apps ⌘Tab y búsqueda ⌘Espacio. Para macOS 27 y posteriores."
+    private static let guideIntroEs = "Recupera Launchpad en tu Mac, con cambio de apps ⌘Tab y búsqueda ⌘Espacio. Requiere macOS 27 o posterior."
     private static let guideEs: [GuideSection] = [
         GuideSection(title: "Abrir", lines: [
-            "Pellizca con el pulgar y tres dedos para abrir y sepáralos para cerrar; o pulsa ⌘Espacio o haz clic en el icono del Dock",
-            "En una pantalla táctil, desliza a los lados para cambiar de página, arriba o abajo para Siri AI, y mantén pulsado un icono para organizar",
+            "Pellizca con el pulgar y tres dedos para abrir; sepáralos para cerrar",
+            "O pulsa ⌘Espacio, o haz clic en el icono del Dock",
         ]),
         GuideSection(title: "Organizar", lines: [
-            "Arrastra para mover y suelta sobre otro icono para crear una carpeta",
-            "Arrastra un recuadro en un espacio vacío (o haz ⌘clic) para seleccionar varias y moverlas o meterlas juntas en una carpeta",
-            "Mantén Opción y haz clic en ✕ para eliminar; en Ajustes, Disposición predeterminada lo deja como en un Mac nuevo y Ordenar por uso coloca las apps según cuánto las usas",
+            "Arrastra un icono para moverlo; suéltalo sobre otro para crear una carpeta",
+            "Arrastra un recuadro en un espacio vacío para seleccionar varios a la vez",
+            "Mantén Opción y haz clic en ✕ para eliminar una app",
         ]),
         GuideSection(title: "Buscar", lines: [
-            "Escribe para encontrar apps, ajustes, archivos y la web, hacer cálculos, convertir unidades (5km, 30°C) o consultar palabras",
-            "Escribe una dirección para abrirla; escribe “Bloquear pantalla”, “Reposo” o “Apagar” para ejecutarlo; pulsa ⌘Y para previsualizar un archivo",
-            "También busca en Notas, Mensajes, Contactos, Calendario, Recordatorios, Atajos y Safari (permítelo en Ajustes)",
-            "Encuentra apps aunque escribas mal, y pone primero lo que sueles elegir",
-            "Siri AI: pulsa Espacio o desliza dos dedos arriba o abajo en Launchpad para pasar a ella (o a Siri si Siri AI está desactivada); pulsa ⌘Espacio para cerrarla; tras escribir, pulsa Tab para preguntar a Siri AI",
+            "Escribe y encuentra apps, archivos, ajustes y resultados web",
+            "También calcula, convierte unidades, abre direcciones web y ejecuta “Bloquear pantalla” o “Apagar”",
+            "Puede buscar en Notas, Mensajes, Contactos y más (permítelo antes en Ajustes)",
+        ]),
+        GuideSection(title: "Siri AI", lines: [
+            "Pulsa Espacio, o desliza dos dedos arriba o abajo, para pasar a Siri AI",
+            "Tras escribir en la búsqueda, pulsa Tab para preguntar a Siri AI",
+            "Pulsa ⌘Espacio para cerrarla",
         ]),
         GuideSection(title: "Copias recientes", lines: [
-            "Pulsa ⇧⌘V (puedes cambiarlo en Ajustes) o ↑↓ con la búsqueda vacía para ver lo que copiaste; Retorno copia uno y luego pegas con ⌘V",
+            "Pulsa ⇧⌘V para ver tus 9 últimas copias; haz clic en una o pulsa Retorno",
         ]),
         GuideSection(title: "⌘Tab", lines: [
-            "Solo muestra apps con ventanas; pulsa Q para salir",
+            "Solo muestra apps con ventanas abiertas; mantén ⌘ y pulsa Q para salir de la app seleccionada",
         ]),
         GuideSection(title: "Asignación de teclas", lines: [
-            "En Ajustes puedes convertir cualquier tecla en otra, como Bloq Mayús en Retorno",
+            "En Ajustes puedes convertir una tecla en otra, como Bloq Mayús en Retorno",
         ]),
         GuideSection(title: "Restaurar", lines: [
-            "Sal de Launchpad+ y todo vuelve al sistema. Solo se conecta para buscar actualizaciones; no recopila datos",
+            "Sal de Launchpad+ y todo vuelve a ser como en macOS",
+            "Solo se conecta para buscar actualizaciones; no recopila datos",
         ]),
     ]
 
-    private static let guideIntroAr = "يعيد Launchpad إلى جهاز Mac، مع التبديل بين التطبيقات بـ \u{2066}⌘Tab\u{2069} والبحث بـ ⌘مسافة. لنظام \u{2066}macOS 27\u{2069} والأحدث."
+    private static let guideIntroAr = "يعيد Launchpad إلى جهاز Mac، مع التبديل بين التطبيقات بـ \u{2066}⌘Tab\u{2069} والبحث بـ ⌘مسافة. يتطلب \u{2066}macOS 27\u{2069} أو أحدث."
     private static let guideAr: [GuideSection] = [
         GuideSection(title: "الفتح", lines: [
-            "اضمم الإبهام وثلاثة أصابع للفتح وافردها للإغلاق، أو اضغط ⌘مسافة أو انقر أيقونة شريط Dock",
-            "على شاشة اللمس: اسحب جانبيًا لتغيير الصفحة، وللأعلى أو للأسفل لـ Siri AI، والمس أيقونة مطولًا للترتيب",
+            "اضمم الإبهام وثلاثة أصابع للفتح، وافردها للإغلاق",
+            "أو اضغط ⌘مسافة، أو انقر الأيقونة في شريط Dock",
         ]),
         GuideSection(title: "الترتيب", lines: [
-            "اسحب لنقل الأيقونة، وأفلتها فوق أيقونة أخرى لإنشاء مجلد",
-            "اسحب مستطيلًا في مساحة فارغة (أو انقر مع \u{2066}⌘\u{2069}) لتحديد عدة أيقونات ونقلها أو وضعها في مجلد معًا",
-            "اضغط Option مع الاستمرار وانقر ✕ للحذف؛ وفي الإعدادات يعيد «الترتيب الافتراضي» كل شيء كجهاز جديد، ويرتب «الترتيب حسب الاستخدام» التطبيقات حسب مدى استخدامك لها",
+            "اسحب الأيقونة لنقلها، وأفلتها فوق أيقونة أخرى لإنشاء مجلد",
+            "اسحب مستطيلًا في مساحة فارغة لتحديد عدة أيقونات معًا",
+            "اضغط Option مع الاستمرار وانقر ✕ لحذف تطبيق",
         ]),
         GuideSection(title: "البحث", lines: [
-            "اكتب للعثور على التطبيقات والإعدادات والملفات والويب، أو لإجراء عملية حسابية أو تحويل الوحدات (5km و30°C) أو معرفة معنى كلمة",
-            "اكتب عنوانًا لفتحه، واكتب «قفل الشاشة» أو «إسكات» أو «إيقاف التشغيل» لتنفيذه، واضغط \u{2066}⌘Y\u{2069} لمعاينة ملف",
-            "ويبحث أيضًا في الملاحظات والرسائل وجهات الاتصال والتقويم والتذكيرات والاختصارات وSafari (اسمح بذلك في الإعدادات)",
-            "يجد التطبيقات حتى مع خطأ في الكتابة، ويضع ما تختاره عادةً أولًا",
-            "Siri AI: اضغط مسافة أو اسحب بإصبعين للأعلى أو للأسفل داخل Launchpad للانتقال إليه (أو إلى Siri إن كان Siri AI متوقفًا)؛ واضغط ⌘مسافة لإخفائه؛ وبعد الكتابة اضغط Tab لسؤال Siri AI",
+            "اكتب فقط للعثور على التطبيقات والملفات والإعدادات ونتائج الويب",
+            "ويجري الحسابات ويحوّل الوحدات ويفتح عناوين الويب وينفّذ «قفل الشاشة» أو «إيقاف التشغيل»",
+            "ويمكنه البحث في الملاحظات والرسائل وجهات الاتصال وغيرها (اسمح بذلك أولًا في الإعدادات)",
+        ]),
+        GuideSection(title: "Siri AI", lines: [
+            "اضغط مسافة، أو اسحب بإصبعين للأعلى أو للأسفل، للانتقال إلى Siri AI",
+            "بعد الكتابة في حقل البحث، اضغط Tab لسؤال Siri AI",
+            "اضغط ⌘مسافة لإخفائه",
         ]),
         GuideSection(title: "النسخ الأخيرة", lines: [
-            "اضغط \u{2066}⇧⌘V\u{2069} (يمكن تغييره من الإعدادات) أو ↑↓ وحقل البحث فارغ لعرض ما نسخته مؤخرًا؛ زر الرجوع ينسخ عنصرًا ثم الصق بـ \u{2066}⌘V\u{2069}",
+            "اضغط \u{2066}⇧⌘V\u{2069} لعرض آخر 9 عناصر نسختها؛ انقر عنصرًا أو اضغط زر الرجوع",
         ]),
         GuideSection(title: "⌘Tab", lines: [
-            "يعرض التطبيقات ذات النوافذ فقط، اضغط Q للإنهاء",
+            "يعرض فقط التطبيقات التي لها نوافذ مفتوحة؛ اضغط ⌘ مع الاستمرار ثم Q لإنهاء التطبيق المحدد",
         ]),
         GuideSection(title: "تعيين المفاتيح", lines: [
-            "حوّل أي مفتاح إلى آخر من الإعدادات، مثل \u{2066}Caps Lock\u{2069} إلى الإدخال",
+            "حوّل مفتاحًا إلى آخر من الإعدادات، مثل \u{2066}Caps Lock\u{2069} إلى الإدخال",
         ]),
         GuideSection(title: "الاستعادة", lines: [
-            "أنهِ \u{2066}Launchpad+\u{2069} ليعود كل شيء إلى النظام. يتصل بالإنترنت فقط للتحقق من التحديثات ولا يجمع أي بيانات",
+            "أنهِ \u{2066}Launchpad+\u{2069} ليعود كل شيء كما كان في macOS",
+            "يتصل بالإنترنت فقط للتحقق من التحديثات، ولا يجمع أي بيانات",
         ]),
     ]
 

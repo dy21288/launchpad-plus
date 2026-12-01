@@ -375,13 +375,13 @@ struct SearchBox: View {
             SearchFieldRep(s: s)
                 .padding(.leading, 44)
                 .padding(.trailing, 10)
-            // 放大镜在左边；没打字时光标后面是灰色提示字
+            // 放大镜在左边；没打字时光标后面是灰色提示字，只写「搜索」（空搜索框里按 ↑↓ 开最近拷贝照样能用，只是不写在这里）
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(hint)
                 if empty {
-                    Text(L("搜索内容  ↑↓ 最近拷贝", "Search  ↑↓ Recent Copies", "Buscar  ↑↓ Copias recientes", "بحث  ↑↓ النسخ الأخيرة"))
+                    Text(L("搜索", "Search", "Buscar", "بحث"))
                         .font(.system(size: 19))
                         .foregroundStyle(hint)
                         .padding(.leading, 6)
@@ -677,27 +677,26 @@ struct SpotRowView: View {
             Group {
                 switch row {
                 case .app(let a): AppIcon(icons: icons, id: a.id, size: 34)
-                case .file(let f): Image(nsImage: f.icon).resizable().interpolation(.high).frame(width: 32, height: 32)
-                case .setting(let h): Image(nsImage: SettingsIndex.shared.icon(h)).resizable().interpolation(.high).frame(width: 32, height: 32)
-                case .calc, .convert: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
-                case .site: Image(systemName: "link").font(.system(size: 20)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
-                case .command(let c): Image(systemName: c.symbol).font(.system(size: 20)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
-                case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
-                case .web: Image(systemName: "globe").font(.system(size: 21)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
-                case .siri: Image(nsImage: SiriAI.icon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                case .file(let f): Image(nsImage: f.icon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .setting(let h): Image(nsImage: SettingsIndex.shared.icon(h)).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .calc, .convert: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .site: Image(systemName: "link").font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .command(let c): Image(systemName: c.symbol).font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .web: Image(systemName: "globe").font(.system(size: 23)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .content(let h):
                     if let img = h.image {   // 联系人头像：圆的
-                        Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 30, height: 30).clipShape(Circle())
+                        Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 34, height: 34).clipShape(Circle())
                     } else {
-                        Image(nsImage: h.kind.appIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
+                        Image(nsImage: h.kind.appIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                     }
                 }
             }
-            .frame(width: 34, height: 34)
+            .frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 15.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.middle)
+                Text(title).font(.system(size: 16.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.middle)
                 if let sub {
-                    Text(sub).font(.system(size: 12)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
+                    Text(sub).font(.system(size: 12.5)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary)
                         .lineLimit(1).truncationMode(subTruncation)
                 }
             }
@@ -728,7 +727,6 @@ struct SpotRowView: View {
         case .define(let d): return d.word
         case .file(let f): return f.name
         case .web(let q): return L("在网上搜索「\(q)」", "Search the web for “\(q)”", "Buscar “\(q)” en la web", "البحث في الويب عن «\(q)»")
-        case .siri(let q): return L("问 Siri AI「\(q)」", "Ask Siri AI “\(q)”", "Preguntar a Siri AI “\(q)”", "اسأل Siri AI «\(q)»")
         case .content(let h): return h.title
         }
     }
@@ -750,7 +748,6 @@ struct SpotRowView: View {
         case .web:
             let e = WebSearch.current
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
-        case .siri: return L("交给系统的 Siri AI 回答", "Let Siri AI answer", "Deja que responda Siri AI", "دع Siri AI يجيب")
         case .content(let h): return h.sub
         }
     }
@@ -772,7 +769,6 @@ struct SpotRowView: View {
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث")
-        case .siri: return L("↩ 提问", "↩ Ask", "↩ Preguntar", "↩ اسأل")
         case .content(let h):
             let open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
             switch h.kind {

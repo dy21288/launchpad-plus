@@ -19,10 +19,10 @@ struct ClipItem: Identifiable {
 final class ClipboardHistory: ObservableObject {
     static let shared = ClipboardHistory()
     @Published private(set) var items: [ClipItem] = []
-    static let shown = 8          // 列表里显示几条
+    static let shown = 9          // 列表里显示几条，也只记这么多（看不到的不留）
     private var lastCount = NSPasteboard.general.changeCount
     private var timer: Timer?
-    private let keep = 20
+    private let keep = ClipboardHistory.shown
     private let maxBytes = 8_000_000      // 一次拷贝超过 8 MB 就不记（读到超了马上停，不往下读）
     private let imageLimit = 100_000_000  // 只有图片的拷贝放宽：Telegram 这类拷的图是没压缩的 TIFF，原图、截图常有十几到几十 MB，读进来压缩了再留
     private let budget = 150_000_000      // 整个列表最多占这么多内存，超了从最旧的删
@@ -229,8 +229,8 @@ struct ClipRowView: View {
             }
             .frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.tail)
-                Text(sub).font(.system(size: 12)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).lineLimit(1)
+                Text(title).font(.system(size: 16.5)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.tail)
+                Text(sub).font(.system(size: 12.5)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             if selected {

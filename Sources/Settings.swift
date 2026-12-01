@@ -1414,10 +1414,10 @@ struct WelcomeView: View {
             rows.append(([hk], L("Siri AI 浮着时：收起它；再按一次打开启动台", "While Siri AI is up: put it away; press again to open Launchpad", "Con Siri AI abierta: ciérrala; pulsa otra vez para abrir Launchpad", "أثناء ظهور \u{2066}Siri AI\u{2069}: أخفِه؛ واضغط مجددًا لفتح Launchpad")))
         }
         rows.append(([Welcome.pinch],
-                     L("Siri AI 浮着时打开启动台（捏合、点程序坞图标、按最近拷贝快捷键都算）：Siri AI 自动收起，不会叠在一起",
-                       "Opening Launchpad while Siri AI is up (pinch, Dock icon or the Recent Copies shortcut): Siri AI closes by itself, so they never stack",
-                       "Abrir Launchpad con Siri AI abierta (pellizco, icono del Dock o atajo de Copias recientes): Siri AI se cierra sola y nunca se superponen",
-                       "فتح Launchpad أثناء ظهور \u{2066}Siri AI\u{2069} (بالضم أو أيقونة Dock أو اختصار النسخ الأخيرة): يُغلق \u{2066}Siri AI\u{2069} تلقائيًا فلا يتراكبان")))
+                     L("Siri AI 浮着时打开启动台：只有搜索框就收起它；正在对话就让对话页面浮着，键盘交给启动台",
+                       "Opening Launchpad while Siri AI is up: its search bar closes; a conversation stays afloat and the keyboard moves to Launchpad",
+                       "Abrir Launchpad con Siri AI abierta: su barra de búsqueda se cierra; una conversación sigue flotando y el teclado pasa a Launchpad",
+                       "فتح Launchpad أثناء ظهور \u{2066}Siri AI\u{2069}: يُغلق شريط البحث؛ وتبقى المحادثة عائمة وتنتقل لوحة المفاتيح إلى Launchpad")))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(nsImage: SiriAI.icon).resizable().frame(width: 28, height: 28)

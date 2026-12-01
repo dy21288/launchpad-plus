@@ -39,9 +39,12 @@ struct Geo: Equatable {
     var areaTop: CGFloat { max(top, 24) }
     var areaMidX: CGFloat { (left + (W - right)) / 2 }
     var areaWidth: CGFloat { W - left - right }
-    /// 全能搜索框：和中间三列图标一样宽（两边对齐图标外沿），左右居中；上下在「菜单栏下沿」和「第一排图标顶」正中间
+    /// 全能搜索框：和 Siri AI 的输入条一样宽（27.3 实测 520 点，系统定死的，不跟屏幕变），左右居中；上下在「菜单栏下沿」和「第一排图标顶」正中间。
+    /// 下面的搜索结果、最近拷贝也是这么宽，每行和 Siri AI 的候选一样高（62 点）
+    static let siriWidth: CGFloat = 520
+    static let rowHeight: CGFloat = 62
     var searchRect: CGRect {
-        let w = min(640, max(360, cell.width * 2 + iconSize)), h: CGFloat = 50
+        let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h: CGFloat = 50
         let firstIconTop = center(0).y - iconSize * 0.4
         let midY = (areaTop + firstIconTop) / 2
         return CGRect(x: areaMidX - w / 2, y: midY - h / 2, width: w, height: h)
@@ -312,7 +315,6 @@ enum SpotRow: Identifiable {
     case file(FileHit)
     case content(ContentHit)   // 苹果自带 App 里的内容（备忘录、信息、联系人……）
     case web(String)
-    case siri(String)          // 问 Siri AI：把打的字交给系统的 Siri AI
     var id: String {
         switch self {
         case .calc: return "c:"
@@ -325,7 +327,6 @@ enum SpotRow: Identifiable {
         case .file(let f): return "f:" + f.id
         case .content(let h): return "x:" + h.id
         case .web(let q): return "w:" + q
-        case .siri(let q): return "i:" + q
         }
     }
     /// 选了会被记住、下次排前面的（结果是跟着打字马上出来的，不会等一下再冒出来把位置挤掉）
@@ -2072,7 +2073,7 @@ final class LauncherState: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return lay }
         let sr = geo.searchRect
-        let rowH: CGFloat = 48, headH: CGFloat = 28, pad: CGFloat = 8
+        let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
         let top = sr.maxY + 8
         let maxH = geo.H - geo.bottom - top - 36
         let topID = topRow?.id
@@ -2085,7 +2086,6 @@ final class LauncherState: ObservableObject {
         let sets = settingHits.map { SpotRow.setting($0) }.filter { $0.id != topID }
         let def = defineHit.map { [SpotRow.define($0)] } ?? []
         let web = SpotKind.web.isOn ? [SpotRow.web(q)] : []
-        let siri = SiriAI.enabled && SpotKind.siri.isOn ? [SpotRow.siri(q)] : []
         func rows(_ k: SpotKind) -> [SpotRow] { (contentHits[k] ?? []).prefix(3).map { SpotRow.content($0) } }
         // 每一组：标题、内容；App 内容的组可以缩
         let appsTitle = L("应用程序", "Applications", "Aplicaciones", "التطبيقات")
@@ -2105,7 +2105,6 @@ final class LauncherState: ObservableObject {
             (SpotKind.events.title, rows(.events), true),
             (SpotKind.reminders.title, rows(.reminders), true),
             (L("Safari", "Safari"), rows(.safari), true),
-            ("Siri AI", siri, false),
             (L("网页", "Web", "Web", "الويب"), web, false),
             (L("文件与文件夹", "Files & Folders", "Archivos y carpetas", "الملفات والمجلدات"), Array(fileHits.prefix(3)).map { SpotRow.file($0) }, true),
         ]
@@ -2152,11 +2151,11 @@ final class LauncherState: ObservableObject {
     var clipLayout: ClipLayout {
         var lay = ClipLayout()
         let sr = geo.searchRect
-        let rowH: CGFloat = 52, headH: CGFloat = 28, pad: CGFloat = 8
+        let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
         let top = sr.maxY + 8
         lay.header = CGRect(x: sr.minX + 18, y: top + pad, width: sr.width - 36, height: headH)
         var y = top + pad + headH
-        let room = Int((geo.H - geo.bottom - 24 - y - pad) / rowH)   // 小屏幕放不下 8 条就少放几条
+        let room = Int((geo.H - geo.bottom - 24 - y - pad) / rowH)   // 小屏幕放不下 9 条就少放几条（多出来的还记着，屏幕大了又显示）
         let n = clips.items.isEmpty ? 0 : max(1, min(ClipboardHistory.shown, room, clips.items.count))
         for _ in 0..<n {
             lay.rows.append(CGRect(x: sr.minX + pad, y: y, width: sr.width - pad * 2, height: rowH))
@@ -2265,8 +2264,6 @@ final class LauncherState: ObservableObject {
         case .web(let q):
             WebSearch.open(q)   // 默认浏览器自己设的搜索引擎
             host?.hide(.launch, deactivate: false)
-        case .siri(let q):
-            host?.askSiri(q)
         case .content(let h):
             contentActivate(h, alt: reveal)
         }
