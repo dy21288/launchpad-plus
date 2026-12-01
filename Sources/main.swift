@@ -5,7 +5,8 @@ import Carbon
 import ServiceManagement
 import Quartz
 
-final class LauncherWindow: NSWindow {
+/// 用「不激活的面板」这种窗口：别的 App 全屏时，普通 App 的普通窗口上不了它那块全屏画面（实测只有这种能上），启动台就出不来
+final class LauncherWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     /// 系统只给「看起来是当前窗口」的窗口画清透的液态玻璃：手势打开到一半、App 还没到前台时，玻璃也一直按当前窗口的样子画，不会中途变一下
@@ -817,7 +818,10 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func makeWindows() {
         let frame = (NSScreen.main ?? NSScreen.screens[0]).frame
-        win = LauncherWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        win = LauncherWindow(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        win.hidesOnDeactivate = false
+        win.isFloatingPanel = false
+        win.becomesKeyOnlyIfNeeded = false
         win.isOpaque = false
         win.backgroundColor = .clear
         win.hasShadow = false
