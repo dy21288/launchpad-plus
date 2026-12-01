@@ -60,8 +60,7 @@ struct LauncherBackground: View {
     var body: some View {
         Rectangle().fill(Color.clear)
             .glassEffect(.regular, in: Rectangle())
-            // 深色玻璃（默认）：系统深色玻璃上再压一层暗色（22%，背后越亮最多 42%），像 Siri AI 那样，白字在白色窗口、白壁纸前也清楚；
-            // 不开深色玻璃时只在背后很亮时压一点点（最多 9%，深色模式 16%）
+            // 系统深色玻璃上再压一层暗色（22%，背后越亮最多 42%），像 Siri AI 那样，白字在白色窗口、白壁纸前也清楚
             .overlay { let v = SystemLook.darkVeil(s.glare); if v > 0.01 { Color.black.opacity(v) } }
             .frame(width: s.geo.W, height: s.geo.H)
             .ignoresSafeArea()

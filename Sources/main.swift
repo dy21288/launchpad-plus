@@ -717,7 +717,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.isReleasedWhenClosed = false
         win.animationBehavior = .none
         win.acceptsMouseMovedEvents = true
-        applyGlassLook()
+        win.appearance = NSAppearance(named: .darkAqua)   // 启动台一直是像 Siri AI 那样的深色透明玻璃（玻璃、搜索框、文件夹、搜索列表都是深色，字是白的）
         // 背景（系统液态玻璃）和图标分两层：整个窗口淡入的同时，图标那层再单独淡入，
         // 刚开始窗口还半透明时图标几乎看不见，不会和桌面叠在一起显得发虚，也看不到图标缩放时的位移
         let base = NSView(frame: NSRect(origin: .zero, size: frame.size))
@@ -798,7 +798,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         g.left = l
         g.right = r
         g.bottom = b
-        g.autoFit(cols: settings.data.pageCols, rows: settings.data.pageRows)
+        g.autoFit(cols: settings.data.pageCols, rows: SettingsData.pageRows)
         if g != state.geo {
             let perChanged = g.perPage != state.geo.perPage
             state.geo = g
@@ -811,12 +811,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         let f = screen.frame
         if win.frame != f { win.setFrame(f, display: false) }
         pageJump()   // 屏幕宽度变了：第几页对应的位置也跟着变
-    }
-
-    /// 深色玻璃：启动台窗口一直用系统的深色样子（玻璃、搜索框、文件夹、搜索列表都变成深色透明玻璃，字是白的）；关掉就跟着系统
-    private func applyGlassLook() {
-        win?.appearance = settings.data.darkGlass ? NSAppearance(named: .darkAqua) : nil
-        if visible, let w = win { state.refreshLabelInk(screen: w.frame, below: CGWindowID(w.windowNumber), on: w.screen) }
     }
 
     // MARK: 翻页、变糊变暗（图标网格那层的系统动画）
@@ -2563,8 +2557,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
         applyKeyMap()
         if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
-        if old == nil || old!.darkGlass != d.darkGlass { applyGlassLook() }
-        if old == nil || old!.showMenuBar != d.showMenuBar || old!.pageCols != d.pageCols || old!.pageRows != d.pageRows {
+        if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])   // 列数行数变了：启动台开着的话马上跟着变
         }
         scheduleBackup()   // 设置也在备份里：改了就更新当天的自动备份

@@ -24,15 +24,15 @@ struct SettingsData: Codable, Equatable {
     var clipHotOn = true         // 快捷键直接打开「最近拷贝」
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
     var clipHotMods = 768        // 最近拷贝的快捷键：修饰键（Carbon 写法，768 = ⇧⌘）
-    var pageCols = 7             // 每页几列（最少 7）
-    var pageRows = 5             // 每页几行（最少 5）
-    var darkGlass = true         // 深色透明玻璃（像 Siri AI 那样），白字更清楚；关掉就跟着系统浅色 / 深色
+    var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
+    var pageCols: Int { moreIcons ? 8 : 7 }
+    static let pageRows = 5
 
     /// 键盘映射默认带一条：大写锁定 → 回车
     static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000028)]
     static let maxKeyMaps = 5
 
-    private enum OldKeys: String, CodingKey { case capsOn, capsTo }
+    private enum OldKeys: String, CodingKey { case capsOn, capsTo, pageCols, pageRows }
 
     init() {}
     init(from d: Decoder) throws {
@@ -62,15 +62,10 @@ struct SettingsData: Codable, Equatable {
         clipHotOn = try c.decodeIfPresent(Bool.self, forKey: .clipHotOn) ?? def.clipHotOn
         clipHotCode = try c.decodeIfPresent(Int.self, forKey: .clipHotCode) ?? def.clipHotCode
         clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
-        pageCols = min(SettingsData.colRange.upperBound, max(SettingsData.colRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .pageCols) ?? def.pageCols))
-        pageRows = min(SettingsData.rowRange.upperBound, max(SettingsData.rowRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .pageRows) ?? def.pageRows))
-
-        darkGlass = try c.decodeIfPresent(Bool.self, forKey: .darkGlass) ?? def.darkGlass
+        // 以前能自己选几列几行：比 7×5 多的算「更多」
+        let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
+        moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
     }
-
-
-    static let colRange = 7...14   // 最少和系统原版一样 7 列 × 5 行
-    static let rowRange = 5...9
 }
 
 /// 打开启动台+ 的快捷键：怎么显示、和底层按键的对应
@@ -729,37 +724,16 @@ struct SettingsPaneView: View {
                     }
                 }
                 Toggle(L("打开启动台时显示菜单栏", "Show menu bar while Launchpad is open", "Mostrar la barra de menús con Launchpad abierto", "إظهار شريط القوائم أثناء فتح Launchpad"), isOn: $settings.data.showMenuBar)
-                Toggle(isOn: $settings.data.darkGlass) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("深色玻璃", "Dark glass", "Cristal oscuro", "زجاج داكن"))
-                        Text(L("像 Siri AI 那样的深色透明玻璃，白字在亮背景上也看得清；关掉就跟着系统的浅色 / 深色", "Dark translucent glass like Siri AI, so white names stay readable on bright backgrounds. Off follows the system’s light or dark look", "Cristal translúcido oscuro como Siri AI: los nombres blancos se leen bien sobre fondos claros. Desactivado sigue el aspecto claro u oscuro del sistema", "زجاج داكن شفاف مثل Siri AI لتبقى الأسماء البيضاء واضحة فوق الخلفيات الفاتحة. عند الإيقاف يتبع مظهر النظام الفاتح أو الداكن"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                // 每页几列几行：默认 7×5（和系统原版一样），最少 7×5；带鱼屏可以多加几列。改了以后排列不打乱，一页放不下的挪到后面一页
+                // 每页图标只给两种（像系统设置里选显示器分辨率）：标准 7×5（和系统原版一样）、更多 8×5。换了以后排列不打乱，一页放不下的挪到后面一页
                 LabeledContent(L("每页图标", "Icons per page", "Iconos por página", "الأيقونات في كل صفحة")) {
-                    HStack(spacing: 6) {
-                        Picker("", selection: $settings.data.pageCols) {
-                            ForEach(Array(SettingsData.colRange), id: \.self) { Text("\($0)").tag($0) }
-                        }.labelsHidden().fixedSize()
-                        Text(L("列 ×", "columns ×", "columnas ×", "أعمدة ×"))
-                        Picker("", selection: $settings.data.pageRows) {
-                            ForEach(Array(SettingsData.rowRange), id: \.self) { Text("\($0)").tag($0) }
-                        }.labelsHidden().fixedSize()
-                        Text(L("行", "rows", "filas", "صفوف"))
-                        if settings.data.pageCols != SettingsData().pageCols || settings.data.pageRows != SettingsData().pageRows {
-                            Button(L("标准", "Default", "Estándar", "افتراضي")) {
-                                var d = settings.data
-                                d.pageCols = SettingsData().pageCols
-                                d.pageRows = SettingsData().pageRows
-                                settings.data = d
-                            }.buttonStyle(.borderless)
-                        }
-                    }
+                    Picker("", selection: $settings.data.moreIcons) {
+                        Text(L("标准 7 × 5", "Default 7 × 5", "Estándar 7 × 5", "قياسي 7 × 5")).tag(false)
+                        Text(L("更多 8 × 5", "More 8 × 5", "Más 8 × 5", "أكثر 8 × 5")).tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             } footer: {
-                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。\n每页默认和系统原版一样 7 列 × 5 行（带鱼屏可以多加几列，最少 7 × 5）；图标、名字、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大。改了列数行数，排列不打乱，一页放不下的挪到后面一页。",
-                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.\nLike the original, each page holds 7 × 5 icons by default (add columns on an ultrawide; 7 × 5 at least). Icons, names and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air. Changing columns or rows keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.\nComo el original, cada página tiene 7 × 5 iconos por defecto (en una ultrapanorámica puedes añadir columnas; 7 × 5 como mínimo). Iconos, nombres y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas. Al cambiar columnas o filas se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة.\nمثل الأصل، تضم كل صفحة 7 × 5 أيقونات افتراضيًا (يمكن إضافة أعمدة في الشاشات العريضة؛ 7 × 5 على الأقل). وتتناسب الأيقونات والأسماء والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة. عند تغيير الأعمدة أو الصفوف يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
+                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。\n每页默认和系统原版一样 7 列 × 5 行，选「更多」是 8 列 × 5 行（图标稍微小一点，间距比例不变）；图标、名字、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大。换了以后排列不打乱，一页放不下的挪到后面一页。",
+                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.\nLike the original, each page holds 7 × 5 icons by default; More fits 8 × 5 with slightly smaller icons and the same spacing. Icons, names and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air. Switching keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.\nComo el original, cada página tiene 7 × 5 iconos por defecto; Más muestra 8 × 5 con iconos algo más pequeños y el mismo espaciado. Iconos, nombres y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas. Al cambiar se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة.\nمثل الأصل، تضم كل صفحة 7 × 5 أيقونات افتراضيًا؛ ويعرض «أكثر» 8 × 5 بأيقونات أصغر قليلًا والمسافات نفسها. وتتناسب الأيقونات والأسماء والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة. عند التبديل يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {

@@ -7,7 +7,7 @@ import SwiftUI
 struct Geo: Equatable {
     var size = CGSize(width: 1440, height: 900)
     var top: CGFloat = 25, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
-    var cols = 7, rows = 5                // 默认和系统原版一样 7 列 × 5 行；设置里可以加（带鱼屏可以多几列）
+    var cols = 7, rows = 5                // 标准和系统原版一样 7 列 × 5 行；设置里选「更多」是 8 列 × 5 行
     var scale: CGFloat = 1
     var labelFont: CGFloat = 13           // 图标名字的字号（按图标大小自动算，设置里也可以自己定）
 
@@ -18,9 +18,10 @@ struct Geo: Equatable {
     static let pitch: CGFloat = 1.7
     static let rowPitch: CGFloat = 1.28
 
-    /// 定每页几列几行（默认和系统原版一样 7×5，设置里可以加，最少 7×5）；名字大小跟着图标自动算，不给调。
+    /// 定每页几列几行（标准 7×5，和系统原版一样；更多 8×5）；名字大小跟着图标自动算，不给调。
     /// 图标、名字、间距都按 13.3 寸 MacBook Air 上的比例跟着屏幕等比放大：
-    /// Air 上图标 97 点、名字 13.5 点（名字 = 图标的 13.9%）；5K 图标 172、名字 24；6K 图标 206、名字 28.5。列、行加多了图标跟着变小
+    /// Air 上图标 95 点、名字 13.5 点（名字 = 图标的 13.9%）；5K 图标 170、名字 23.5。
+    /// 8×5 列多了图标小一点（Air 上 92 点），列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）
     mutating func autoFit(cols c: Int, rows r: Int) {
         cols = max(7, c)
         rows = max(5, r)
@@ -54,7 +55,10 @@ struct Geo: Equatable {
         // 每列 pitch 个图标宽（不按屏幕宽度平分，左右不会空得太开；带鱼屏两边留空），整块图标区在启动台区域里居中
         let maxW = CGFloat(cols) * baseIcon * Geo.pitch
         if x1 - x0 > maxW { let mid = (x0 + x1) / 2; x0 = mid - maxW / 2; x1 = mid + maxW / 2 }
-        let y0 = areaTop + 80, y1 = dotsY - 26
+        var y0 = areaTop + 80, y1 = dotsY - 26
+        // 图标被宽度限住时（8 列、屏幕不够宽）：行距跟着图标收，和 7×5 一样的比例，整块上下居中
+        let maxH = CGFloat(rows) * (baseIcon * Geo.rowPitch + labelBlock)
+        if y1 - y0 > maxH { let mid = (y0 + y1) / 2; y0 = mid - maxH / 2; y1 = mid + maxH / 2 }
         return CGRect(x: x0, y: y0, width: max(200, x1 - x0), height: max(200, y1 - y0))
     }
     var cell: CGSize { CGSize(width: gridRect.width / CGFloat(cols), height: gridRect.height / CGFloat(rows)) }
@@ -148,8 +152,8 @@ enum SystemLook {
     static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }   // 辅助功能「增强对比度」
     /// 系统现在是深色还是浅色模式（磨砂玻璃跟着它）
     static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
-    /// 深色玻璃上再压的一层暗色：像 Siri AI 那样的深色透明，背后越亮压得越多
-    static func darkVeil(_ glare: Double) -> Double { AppSettings.shared.data.darkGlass ? 0.22 + 0.2 * glare : (dark ? 0.16 : 0.09) * glare }
+    /// 启动台深色玻璃上再压的一层暗色：像 Siri AI 那样的深色透明，背后越亮压得越多（22%，最多 42%）
+    static func darkVeil(_ glare: Double) -> Double { 0.22 + 0.2 * glare }
     /// 系统设置「外观 → 液态玻璃」滑块：0 = 清透，1 = 着色。每次打开启动台时重新读
     static var glassTint: Double {
         CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
@@ -162,17 +166,10 @@ enum SystemLook {
 // MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定玻璃要不要帮一把、深色玻璃上名字的阴影多浓
 
 enum Backdrop {
-    /// 系统磨砂液态玻璃把背后的亮度变成多少（2026-11-30 在本机实测：7 档灰 × 液态玻璃滑块 5 档，浅色 / 深色各一张表）。
-    /// 浅色模式玻璃往白里拉（黑底透过来也有 0.48），深色模式往黑里压（白底透过来只有 0.64）；滑块往「着色」拉，两边都更明显
+    /// 系统深色磨砂液态玻璃把背后的亮度变成多少（2026-11-30 在本机实测：7 档灰 × 液态玻璃滑块 5 档）。
+    /// 往黑里压（白底透过来只有 0.64），滑块往「着色」拉压得更多
     private static let levels: [Double] = [0, 0.15, 0.3, 0.5, 0.7, 0.85, 1]
     private static let tints: [Double] = [0, 0.25, 0.5, 0.75, 1]
-    private static let light: [[Double]] = [
-        [0.483, 0.578, 0.671, 0.784, 0.886, 0.947, 0.997],
-        [0.544, 0.629, 0.710, 0.811, 0.899, 0.953, 0.997],
-        [0.603, 0.678, 0.747, 0.834, 0.912, 0.959, 0.997],
-        [0.692, 0.747, 0.804, 0.870, 0.928, 0.966, 0.997],
-        [0.774, 0.814, 0.854, 0.902, 0.947, 0.975, 0.997],
-    ]
     private static let dark: [[Double]] = [
         [0.171, 0.310, 0.436, 0.552, 0.619, 0.640, 0.639],
         [0.171, 0.310, 0.432, 0.541, 0.596, 0.607, 0.592],
@@ -187,10 +184,9 @@ enum Backdrop {
         let t = (x - xs[i]) / (xs[i + 1] - xs[i])
         return ys[i] + (ys[i + 1] - ys[i]) * t
     }
-    /// 背后某个颜色分量（0~1）透过玻璃后是多少
-    static func throughGlass(_ v: Double, dark isDark: Bool, tint: Double) -> Double {
-        let table = isDark ? dark : light
-        let rows = table.map { lerp(levels, $0, v) }
+    /// 背后某个颜色分量（0~1）透过深色玻璃后是多少
+    static func throughGlass(_ v: Double, tint: Double) -> Double {
+        let rows = dark.map { lerp(levels, $0, v) }
         return lerp(tints, rows, tint)
     }
 
@@ -655,7 +651,7 @@ final class LauncherState: ObservableObject {
     var ghosts: [String: Ghost] = [:]
 
     @Published var geo = Geo()
-    @Published var labelInk: Ink?   // 图标名字、页码点、文件夹名的样子：深色玻璃上每次打开按背后亮暗算；nil = 用系统文字颜色
+    @Published var labelInk: Ink?   // 图标名字、页码点、文件夹名的样子：每次打开按背后亮暗算；nil = 用系统文字颜色（开了「降低透明度」）
     @Published var currentPage = 0 { didSet { if currentPage != oldValue { host?.pageChanged() } } }
     /// 手指拖着翻页时偏了多少（点）。不经过 SwiftUI：图标层自己用系统图层动画挪（翻页时整屏图标不用每一帧重算）
     var pageDrag: CGFloat = 0
@@ -2466,10 +2462,10 @@ final class LauncherState: ObservableObject {
 
     /// 打开时看一眼启动台背后有多亮（不用任何权限：窗口摆在哪 + 壁纸估；在后台算，几十毫秒，图标淡入前就好了）：
     /// glare：白色壁纸、白色窗口多时，背景玻璃压暗一点点、玻璃面板加一圈细边和影子，字和图标更清楚；
-    /// 图标名字：深色玻璃上用白字，背后越亮字越不透明、阴影越浓；没开深色玻璃、开了「降低透明度」（玻璃不透明了）用系统文字颜色
+    /// 图标名字：深色玻璃上用白字，背后越亮字越不透明、阴影越浓；开了「降低透明度」（玻璃不透明了）用系统文字颜色
     func refreshLabelInk(screen: CGRect, below window: CGWindowID, on nsScreen: NSScreen?) {
         let opaque = SystemLook.reduceTransparency
-        let onDark = AppSettings.shared.data.darkGlass && !opaque
+        let onDark = !opaque
         if !onDark { labelInk = nil }
         let systemDark = SystemLook.dark, tint = SystemLook.glassTint
         let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
@@ -2481,7 +2477,7 @@ final class LauncherState: ObservableObject {
                 if onDark {
                     // 背后平均亮度换回 sRGB 灰度，透过深色玻璃、再压上那层暗色之后有多亮
                     let v = lum <= 0.0031308 ? 12.92 * lum : 1.055 * pow(lum, 1 / 2.4) - 0.055
-                    let c = Backdrop.throughGlass(v, dark: true, tint: tint) * (1 - SystemLook.darkVeil(glare))
+                    let c = Backdrop.throughGlass(v, tint: tint) * (1 - SystemLook.darkVeil(glare))
                     let ink = Ink.onDarkGlass(Ink.relLum((c, c, c)))
                     if self.labelInk != ink { self.labelInk = ink }
                 }
