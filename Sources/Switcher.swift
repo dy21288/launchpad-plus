@@ -563,14 +563,14 @@ final class Switcher {
         layoutPanel()
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
-        fader.fade(to: 1, duration: 0.08, curve: Refresh.easeOut)   // 按显示器最高刷新率逐帧淡入
+        fader.fade(to: 1, spring: 0.08)   // 按显示器最高刷新率逐帧淡入
     }
 
     private func hidePanel() {
         guard shown else { return }
         shown = false
         panel.ignoresMouseEvents = true
-        fader.fade(to: 0, duration: 0.1, curve: Refresh.easeOut) { [weak self] in
+        fader.fade(to: 0, spring: 0.1) { [weak self] in
             guard let self, !self.shown else { return }
             self.panel.orderOut(nil)
         }

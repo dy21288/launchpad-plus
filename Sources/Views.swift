@@ -16,7 +16,7 @@ struct LauncherView: View {
             if s.pageCount > 1 {
                 PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
                     .opacity(1 - dimP)
-                    .animation(.easeOut(duration: 0.18), value: dimP == 1)
+                    .animation(.smooth(duration: 0.18), value: dimP == 1)
             }
             if s.searching {
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { SpotlightLayer(s: s) }
@@ -48,8 +48,8 @@ struct LauncherView: View {
         }
         .frame(width: g.W, height: g.H, alignment: .topLeading)
         .ignoresSafeArea()
-        .animation(.easeOut(duration: 0.16), value: s.searching)
-        .animation(.easeOut(duration: 0.18), value: s.searchActive)
+        .animation(.smooth(duration: 0.16), value: s.searching)
+        .animation(.smooth(duration: 0.18), value: s.searchActive)
     }
 }
 
@@ -150,7 +150,7 @@ struct TileView: View {
     /// 图标出现 / 消失：新合成的文件夹从小一点弹出来；一起拖的图标被拿起时马上让给飞走的替身
     static func transition(quiet: Bool) -> AnyTransition {
         quiet ? .identity : .asymmetric(insertion: .scale(scale: 0.8).combined(with: .opacity),
-                                        removal: .opacity.animation(.easeOut(duration: 0.06)))
+                                        removal: .opacity.animation(.smooth(duration: 0.06)))
     }
 
     var body: some View {
@@ -225,9 +225,9 @@ struct TileView: View {
         }
         .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
         .animation(SystemLook.reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.68), value: merge)
-        .animation(.easeOut(duration: 0.12), value: selected)
-        .animation(.easeOut(duration: 0.14), value: picked)
-        .animation(.easeOut(duration: pressed ? 0.06 : 0.2), value: pressed)
+        .animation(.smooth(duration: 0.12), value: selected)
+        .animation(.smooth(duration: 0.14), value: picked)
+        .animation(.smooth(duration: pressed ? 0.06 : 0.2), value: pressed)
     }
 
     @ViewBuilder private var icon: some View {
@@ -391,7 +391,7 @@ struct SearchBox: View {
             .padding(.leading, 15)
             .frame(maxWidth: .infinity, alignment: .leading)
             .allowsHitTesting(false)
-            .animation(.easeOut(duration: 0.18), value: empty)
+            .animation(.smooth(duration: 0.18), value: empty)
         }
     }
 }
@@ -713,7 +713,7 @@ struct SpotRowView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(selected ? Color.accentColor.opacity(0.85) : Color.clear)
         )
-        .animation(.easeOut(duration: 0.1), value: selected)
+        .animation(.smooth(duration: 0.1), value: selected)
     }
     static let calcIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Calculator.app")
     static let dictIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Dictionary.app")

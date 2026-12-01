@@ -82,8 +82,15 @@ enum Refresh {
             return ((ay * t + by) * t + cy) * t
         }
     }
-    static let easeOut = bezier(0, 0, 0.58, 1)
     static let easeIn = bezier(0.42, 0, 1, 1)
+    /// 系统的「平滑」弹簧（不回弹，和 SwiftUI 的 .smooth、CASpringAnimation 的 bounce 0 同一条）：d 是看起来的时长。
+    /// 给逐帧淡入淡出用：返回跑到停稳（差不到千分之一）要多久，和那段时间里的曲线（0 → 1）
+    static func smooth(_ d: Double) -> (duration: Double, curve: (Double) -> Double) {
+        let w = 2 * Double.pi / max(d, 0.01), end = 9.23 / w
+        func x(_ t: Double) -> Double { 1 - (1 + w * t) * exp(-w * t) }
+        let full = x(end)
+        return (end, { u in x(u * end) / full })
+    }
 }
 
 /// 整个窗口淡入淡出：按这块显示器的最高刷新率一帧一帧改窗口透明度
@@ -114,6 +121,12 @@ final class WindowFader: NSObject {
         l.preferredFrameRateRange = Refresh.range(screen)
         l.add(to: .main, forMode: .common)
         link = l
+    }
+
+    /// 用系统「平滑」弹簧淡到 value（d = 看起来的时长）
+    func fade(to value: CGFloat, spring d: Double, completion: (() -> Void)? = nil) {
+        let s = Refresh.smooth(d)
+        fade(to: value, duration: s.duration, curve: s.curve, completion: completion)
     }
 
     /// 停下（手势接手、反过来走）：透明度停在现在的样子，原来的收尾不再做
@@ -1131,15 +1144,25 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 图标层淡入淡出：从现在看到的透明度接着走，按显示器最高刷新率跑
     private func fadeContent(to v: CGFloat, duration: Double, _ timing: CAMediaTimingFunctionName) {
+        let a = CABasicAnimation()
+        a.duration = duration
+        a.timingFunction = CAMediaTimingFunction(name: timing)
+        fadeContent(to: v, a)
+    }
+    /// 用系统「平滑」弹簧淡（d = 看起来的时长）
+    private func fadeContent(to v: CGFloat, spring d: Double) {
+        let a = CASpringAnimation(perceptualDuration: d, bounce: 0)
+        a.duration = a.settlingDuration
+        fadeContent(to: v, a)
+    }
+    private func fadeContent(to v: CGFloat, _ a: CABasicAnimation) {
         guard let layer = content.layer else { content.alphaValue = v; return }
         let from = (layer.presentation() ?? layer).opacity
         layer.removeAnimation(forKey: "fade")
         content.alphaValue = v
-        let a = CABasicAnimation(keyPath: "opacity")
+        a.keyPath = "opacity"
         a.fromValue = from
         a.toValue = Float(v)
-        a.duration = duration
-        a.timingFunction = CAMediaTimingFunction(name: timing)
         a.preferredFrameRateRange = Refresh.range(win.screen)
         layer.add(a, forKey: "fade")
     }
@@ -1170,8 +1193,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         ensureFront(tries: 6)
         let remain = 1 - state.appear.progress
         freezeAlpha()
-        winFader.fade(to: 1, duration: 0.06 + 0.1 * Double(remain), curve: Refresh.easeOut)   // 渐显短一点，少透出后面的桌面
-        fadeContent(to: 1, duration: 0.16 + 0.08 * Double(remain), .easeOut)                  // 图标比背景晚一点点出来
+        winFader.fade(to: 1, spring: 0.06 + 0.1 * Double(remain))   // 渐显短一点，少透出后面的桌面
+        fadeContent(to: 1, spring: 0.16 + 0.08 * Double(remain))     // 图标比背景晚一点点出来
         state.appear.progress = 1
         let spring = CASpringAnimation(perceptualDuration: 0.22 + 0.1 * Double(remain), bounce: 0.14)
         spring.duration = spring.settlingDuration

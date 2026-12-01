@@ -1485,7 +1485,7 @@ final class LauncherState: ObservableObject {
     func setEditing(_ on: Bool) {
         if !on { editingByDrag = false }
         guard editing != on else { return }
-        withAnimation(.easeInOut(duration: 0.15)) { editing = on }
+        withAnimation(.smooth(duration: 0.15)) { editing = on }
     }
 
     // MARK: 文件夹
@@ -1535,7 +1535,7 @@ final class LauncherState: ObservableObject {
         guard let loc = locate("folder:" + fid, in: pages), case .folder(let f) = pages[loc.page][loc.index] else { return }
         var ps = pages
         ps[loc.page].replaceSubrange(loc.index...loc.index, with: f.apps.map { Item.app($0) })
-        withAnimation(.easeInOut(duration: 0.2)) { pages = normalized(ps) }
+        withAnimation(dropSpring) { pages = normalized(ps) }   // 拆开的图标弹簧散开、后面的补上
         save()
     }
 
@@ -1579,7 +1579,7 @@ final class LauncherState: ObservableObject {
         drag.labelOpacity = 1
         // 拿起来：像 iPhone 那样带一点弹性地浮起放大，名字淡出
         withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.24, dampingFraction: 0.72)) { drag.scale = 1.12 }
-        withAnimation(.easeOut(duration: 0.14)) { drag.labelOpacity = 0 }
+        withAnimation(.smooth(duration: 0.14)) { drag.labelOpacity = 0 }
         // 一起拖的从网格里拿掉，剩下的弹簧补位；它们的替身同时从原位飞到鼠标下面叠成一摞。
         // 「拖的是哪个」「拿掉哪些」「空位在哪」放在同一个弹簧里一起变：分开变的话第一帧后面的图标会先瞬移一格再补位
         let spring = dropSpring
@@ -1589,7 +1589,7 @@ final class LauncherState: ObservableObject {
             target = folderID == nil ? .gap(page: page, index: at) : .folderGap(at)
         }
         if !others.isEmpty { withAnimation(spring) { drag.gather = 1 } }
-        if !editing { editingByDrag = true; withAnimation(.easeInOut(duration: 0.15)) { editing = true } }
+        if !editing { editingByDrag = true; withAnimation(.smooth(duration: 0.15)) { editing = true } }
     }
 
     /// 某个图标现在在屏幕上的中心（窗口坐标）；不在这一页、这一层就是 nil
@@ -1617,7 +1617,7 @@ final class LauncherState: ObservableObject {
         return pages[currentPage].prefix(geo.perPage).enumerated().map { ($1.id, rect(geo.center($0), geo.iconSize)) }
     }
 
-    private var pickAnim: Animation { .easeOut(duration: 0.14) }
+    private var pickAnim: Animation { .smooth(duration: 0.14) }
 
     func beginMarquee(_ mode: PickMode) {
         marqueeBase = mode == .replace ? [] : picked
@@ -1632,7 +1632,7 @@ final class LauncherState: ObservableObject {
         if next != picked { withAnimation(pickAnim) { picked = next } }
     }
     func endMarquee() {
-        withAnimation(.easeOut(duration: 0.18)) { marquee = nil }
+        withAnimation(.smooth(duration: 0.18)) { marquee = nil }
     }
     func togglePick(_ id: String) {
         selected = nil
@@ -2177,10 +2177,10 @@ final class LauncherState: ObservableObject {
     func openClips() {
         clipSelected = 0
         clipFold = 0
-        withAnimation(.easeOut(duration: 0.16)) { clipOpen = true }
+        withAnimation(.smooth(duration: 0.16)) { clipOpen = true }
     }
     func closeClips() {
-        withAnimation(.easeOut(duration: 0.14)) { clipOpen = false }
+        withAnimation(.smooth(duration: 0.14)) { clipOpen = false }
     }
     func clipMove(_ d: Int) {
         let n = clipLayout.rows.count
@@ -2485,7 +2485,7 @@ final class LauncherState: ObservableObject {
                     let ink = Ink.onDarkGlass(Ink.relLum((c, c, c)))
                     if self.labelInk != ink { self.labelInk = ink }
                 }
-                if abs(self.glare - glare) > 0.02 { withAnimation(.easeOut(duration: 0.2)) { self.glare = glare } }
+                if abs(self.glare - glare) > 0.02 { withAnimation(.smooth(duration: 0.2)) { self.glare = glare } }
             }
         }
     }

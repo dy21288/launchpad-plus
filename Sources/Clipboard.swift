@@ -2,15 +2,18 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import CryptoKit
 
 struct ClipItem: Identifiable {
     let id = UUID()
-    let data: [[NSPasteboard.PasteboardType: Data]]   // 原样保存，拷回去格式不丢
+    let data: [[NSPasteboard.PasteboardType: Data]]   // 原样保存，拷回去格式不丢（太大的只留小格式和一份压缩过的图）
     let text: String?
-    let image: NSImage?
+    let image: NSImage?                                // 列表里的小图（缩好的，原图不留在内存里）
+    let imageSize: CGSize?                             // 原图多大（标题里显示）
     let files: [URL]
     let date: Date
     let key: String                                    // 去重用
+    var bytes: Int { data.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } } + (text?.utf8.count ?? 0) }
 }
 
 final class ClipboardHistory: ObservableObject {
@@ -20,7 +23,10 @@ final class ClipboardHistory: ObservableObject {
     private var lastCount = NSPasteboard.general.changeCount
     private var timer: Timer?
     private let keep = 20
-    private let maxBytes = 8_000_000   // 一次拷贝超过 8 MB 就不记（读到超了马上停，不往下读）
+    private let maxBytes = 8_000_000      // 一次拷贝超过 8 MB 就不记（读到超了马上停，不往下读）
+    private let imageLimit = 100_000_000  // 只有图片的拷贝放宽：Telegram 这类拷的图是没压缩的 TIFF，原图、截图常有十几到几十 MB，读进来压缩了再留
+    private let budget = 150_000_000      // 整个列表最多占这么多内存，超了从最旧的删
+    private let work = DispatchQueue(label: "qdt.clipboard", qos: .utility)   // 压缩、缩小图、算去重在这里做，按拷贝的先后排队
 
     /// 一读就可能很大、或者要对方先导出整个文件的格式：视频、音频、压缩包、磁盘映像、文件承诺（照片、浏览器里拷的视频常是这种）。一律不读
     static func heavy(_ t: NSPasteboard.PasteboardType) -> Bool {
@@ -60,6 +66,8 @@ final class ClipboardHistory: ObservableObject {
         if types.contains(where: { skip.contains($0.rawValue) }) { return }
 
         let files = (pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let imageOnly = files.isEmpty && !types.contains(.string) && NSImage.canInit(with: pb)   // 只看格式，还没读内容
+        let limit = imageOnly ? imageLimit : maxBytes
         var saved: [[NSPasteboard.PasteboardType: Data]] = []
         var total = 0
         for item in pb.pasteboardItems ?? [] {
@@ -68,7 +76,7 @@ final class ClipboardHistory: ObservableObject {
                 if !files.isEmpty ? !Self.fileTypes.contains(t.rawValue) : Self.heavy(t) { continue }
                 guard let data = item.data(forType: t) else { continue }
                 total += data.count
-                if total > maxBytes { return }   // 太大了：这次不记，后面的也不读
+                if total > limit { return }   // 太大了：这次不记，后面的也不读
                 d[t] = data
             }
             if !d.isEmpty { saved.append(d) }
@@ -77,16 +85,73 @@ final class ClipboardHistory: ObservableObject {
 
         let text = files.isEmpty ? pb.string(forType: .string) : nil
         let hasText = !(text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        let image = files.isEmpty && !hasText ? NSImage(pasteboard: pb) : nil
-        guard !files.isEmpty || hasText || image != nil else { return }
+        let isImage = files.isEmpty && !hasText && NSImage.canInit(with: pb)
+        guard !files.isEmpty || hasText || isImage else { return }
 
-        let key: String
-        if !files.isEmpty { key = "f:" + files.map(\.path).joined(separator: "|") }
-        else if hasText, let text { key = "t:" + text }
-        else { key = "i:\(total):\(saved.first?.values.first?.prefix(64).base64EncodedString() ?? "")" }
-        items.removeAll { $0.key == key }
-        items.insert(ClipItem(data: saved, text: hasText ? text : nil, image: image, files: files, date: Date(), key: key), at: 0)
-        if items.count > keep { items.removeLast(items.count - keep) }
+        let big = total > maxBytes, date = Date()
+        work.async { [weak self] in
+            var data = saved
+            var image: NSImage?, size: CGSize?, key: String
+            if isImage {
+                guard let src = Self.imageData(saved.first ?? [:]), let full = NSImage(data: src.data) else { return }
+                size = full.size
+                image = Self.thumbnail(full)
+                if big { data = Self.compact(saved, image: src) }
+                key = "i:" + SHA256.hash(data: src.data).map { String(format: "%02x", $0) }.joined()   // 同一张图分两次写进剪贴板也只记一条
+            } else {
+                key = !files.isEmpty ? "f:" + files.map(\.path).joined(separator: "|") : "t:" + (text ?? "")
+            }
+            let clip = ClipItem(data: data, text: hasText ? text : nil, image: image, imageSize: size, files: files, date: date, key: key)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.items.removeAll { $0.key == key }
+                self.items.insert(clip, at: 0)
+                if self.items.count > self.keep { self.items.removeLast(self.items.count - self.keep) }
+                var bytes = self.items.reduce(0) { $0 + $1.bytes }
+                while bytes > self.budget, self.items.count > 1 { bytes -= self.items.removeLast().bytes }
+            }
+        }
+    }
+
+    /// 一次拷贝里那张图：优先用本来就压缩过的（PNG、JPEG、HEIC），没有就用 TIFF，再没有就找系统能打开的别的格式
+    private static func imageData(_ d: [NSPasteboard.PasteboardType: Data]) -> (type: NSPasteboard.PasteboardType, data: Data)? {
+        let order: [NSPasteboard.PasteboardType] = [.png, .init("public.jpeg"), .init("public.heic"), .tiff]
+        if let t = order.first(where: { d[$0]?.isEmpty == false }) { return (t, d[t]!) }
+        let readable = Set(NSImage.imageTypes)   // 系统能直接打开的图片格式（含 PDF）
+        guard let e = d.first(where: { !$0.value.isEmpty && readable.contains($0.key.rawValue) }) else { return nil }
+        return (e.key, e.value)
+    }
+
+    /// 太大的图不原样留：每种 1 MB 以内的小格式照留（Telegram 自己认的格式这些），再放一份图：
+    /// 本来就压缩过的原样放，只有 TIFF 的（Telegram 这类）重新存成无损压缩的 TIFF，各个 App 都认（2560×1600 的截图 16 MB → 1～2 MB）
+    private static func compact(_ items: [[NSPasteboard.PasteboardType: Data]],
+                                image src: (type: NSPasteboard.PasteboardType, data: Data)) -> [[NSPasteboard.PasteboardType: Data]] {
+        var out = items.map { $0.filter { $0.value.count <= 1_000_000 } }
+        if src.type == .tiff, let rep = NSBitmapImageRep(data: src.data),
+           let lzw = rep.tiffRepresentation(using: .lzw, factor: 0), lzw.count < src.data.count {
+            out[0][.tiff] = lzw
+        } else {
+            out[0][src.type] = src.data
+        }
+        return out
+    }
+
+    /// 列表里那张小图：缩成 76×76 像素（38 点、2 倍屏），铺满、裁掉多的
+    private static func thumbnail(_ img: NSImage) -> NSImage? {
+        let s = img.size, side: CGFloat = 38
+        guard s.width > 0, s.height > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 76, pixelsHigh: 76, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = NSSize(width: side, height: side)
+        let k = side / min(s.width, s.height), w = s.width * k, h = s.height * k
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        img.draw(in: NSRect(x: (side - w) / 2, y: (side - h) / 2, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+        let t = NSImage(size: rep.size)
+        t.addRepresentation(rep)
+        return t
     }
 
     /// 拷回剪贴板（原样）
@@ -176,7 +241,7 @@ struct ClipRowView: View {
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(selected ? Color.accentColor.opacity(0.85) : .clear))
-        .animation(.easeOut(duration: 0.1), value: selected)
+        .animation(.smooth(duration: 0.1), value: selected)
     }
     private var title: String {
         if !item.files.isEmpty {
@@ -184,7 +249,7 @@ struct ClipRowView: View {
             return item.files.count > 1 ? L("\(n) 等 \(item.files.count) 个文件", "\(n) and \(item.files.count - 1) more", "\(n) y \(item.files.count - 1) más", "\(n) و\(item.files.count - 1) أخرى") : n
         }
         if let t = item.text { return t.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ") }
-        if let img = item.image { return L("图片 ", "Image ", "Imagen ", "صورة ") + "\(Int(img.size.width))×\(Int(img.size.height))" }
+        if let sz = item.imageSize { return L("图片 ", "Image ", "Imagen ", "صورة ") + "\(Int(sz.width))×\(Int(sz.height))" }
         return L("内容", "Content", "Contenido", "محتوى")
     }
     private var sub: String {

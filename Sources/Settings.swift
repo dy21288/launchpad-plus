@@ -1321,7 +1321,7 @@ struct WelcomeView: View {
         }
         .frame(width: 700, height: height)
         .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
-        .animation(.easeOut(duration: 0.2), value: page)
+        .animation(.smooth(duration: 0.2), value: page)
         .onChange(of: page) { SettingsStatus.shared.watch("welcome", page == 1) }
         .onDisappear { SettingsStatus.shared.watch("welcome", false) }
     }
