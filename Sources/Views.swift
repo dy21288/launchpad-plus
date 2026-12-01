@@ -8,22 +8,21 @@ struct LauncherView: View {
     var body: some View {
         let g = s.geo
         let folderOpen = s.openFolderID != nil
-        // 最近拷贝露出来多少：上推跟着手指浮出来，开着时下拉跟着手指收起来；背后的图标跟着一点点变暗变糊 / 变清楚
-        let clipP = s.clipOpen ? 1 - Double(s.clipFold) : Double(s.clipPeek)
+        // 最近拷贝露出来多少：开着时上下滑跟着手指收起来（背后图标的变糊变暗在 PagerView 里跟着走）
+        let clipP = s.clipOpen ? 1 - Double(s.clipFold) : 0
         let dimP = folderOpen || s.searching ? 1 : clipP
         ZStack(alignment: .topLeading) {
-            AppearLayer(a: s.appear, anchor: g.zoomAnchor) {
-                MainLayer(s: s)
-                    .blur(radius: CGFloat(16 * dimP))
-                    .opacity(1 - 0.55 * dimP)
-                    .animation(.easeOut(duration: 0.18), value: s.searching)
+            // 图标网格在下面另一层（GridLayer，由系统图层动画左右滑、变糊变暗）；这里只放页码点
+            if s.pageCount > 1 {
+                PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
+                    .opacity(1 - dimP)
+                    .animation(.easeOut(duration: 0.18), value: dimP == 1)
             }
             if s.searching {
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { SpotlightLayer(s: s) }
                     .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
-            } else if s.clipOpen || s.clipPeek > 0 {
-                // 双指往上推：列表跟着手指从搜索框下面浮出来（推得越多越清楚、越大），推够了弹开，没推够松手淡回去；
-                // 开着时往下拉反过来：跟着手指淡出、缩小、往下沉，拉够了收起，没拉够松手弹回去
+            } else if s.clipOpen {
+                // 开着时上下滑：跟着手指淡出、缩小、往下沉，滑够了收起，没滑够松手弹回去
                 let p = clipP
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { ClipboardLayer(s: s, clips: s.clips) }
                     .opacity(0.15 + 0.85 * p)
@@ -33,10 +32,9 @@ struct LauncherView: View {
             }
             // 整个界面只有这一个搜索框，放在网格和搜索列表上面
             AppearLayer(a: s.appear, anchor: g.zoomAnchor) {
+                // 双指上下滑是叫 Siri AI，和搜索框无关：搜索框不跟着手指动
                 SearchBox(s: s)
                     .frame(width: g.searchRect.width, height: g.searchRect.height)
-                    .scaleEffect(1 + abs(s.searchPull) / 600)   // 双指下拉 / 上推：搜索框跟着手指被拽下来、顶上去一点，稍微放大
-                    .offset(y: s.searchPull)
                     .position(x: g.searchRect.midX, y: g.searchRect.midY)
                     .blur(radius: folderOpen ? 16 : 0)
                     .opacity(folderOpen ? 0.45 : 1)
@@ -62,9 +60,9 @@ struct LauncherBackground: View {
     var body: some View {
         Rectangle().fill(Color.clear)
             .glassEffect(.regular, in: Rectangle())
-            // 背后很亮（白色壁纸、一屏白色窗口）：玻璃上再压一层很淡的暗色（最多 9%，深色模式 16%），
-            // 白色图标、玻璃面板、搜索框和背景分得开；一般的背景（glare 0）一点不加
-            .overlay(Color.black.opacity((SystemLook.dark ? 0.16 : 0.09) * s.glare))
+            // 深色玻璃（默认）：系统深色玻璃上再压一层暗色（22%，背后越亮最多 42%），像 Siri AI 那样，白字在白色窗口、白壁纸前也清楚；
+            // 不开深色玻璃时只在背后很亮时压一点点（最多 9%，深色模式 16%）
+            .overlay { let v = SystemLook.darkVeil(s.glare); if v > 0.01 { Color.black.opacity(v) } }
             .frame(width: s.geo.W, height: s.geo.H)
             .ignoresSafeArea()
     }
@@ -75,10 +73,10 @@ struct GlassRim<S: InsettableShape>: ViewModifier {
     let shape: S
     let glare: Double
     var shadow = true
-    func body(content: Content) -> some View {
-        content
-            .overlay(shape.strokeBorder(Color.black.opacity(0.1 * glare), lineWidth: 0.5))
-            .shadow(color: .black.opacity(shadow ? 0.13 * glare : 0), radius: 9, y: 3)
+    @ViewBuilder func body(content: Content) -> some View {
+        let edged = content.overlay(shape.strokeBorder(Color.black.opacity(0.1 * glare), lineWidth: 0.5))
+        // 要不要影子每个地方是固定的（文件夹图标不要，几十个影子拖慢翻页），不会来回切换
+        if shadow { edged.shadow(color: .black.opacity(0.13 * glare), radius: 9, y: 3) } else { edged }
     }
 }
 
@@ -106,31 +104,23 @@ struct AppearLayer<Content: View>: View {
     var body: some View { content }
 }
 
-struct MainLayer: View {
+/// 所有页的图标排成一长条（第 n 页在 n 个屏幕宽的地方）。不在这里挪：左右翻页、文件夹 / 搜索时变糊变暗，
+/// 都由外面的图层（PagerView）用系统图层动画做，翻页时这里一帧都不用重算
+struct GridLayer: View {
     @ObservedObject var s: LauncherState
 
     var body: some View {
         let g = s.geo
-        let count = s.pageCount
-        let page = s.currentPage
         let editing = s.editing
         ZStack(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                ForEach(s.tiles) { t in
-                    TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
-                             pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
-                             editing: editing, deletable: s.isDeletable(t.item), exclude: s.lifted,
-                             icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, ink: s.labelInk, glare: s.glare)
-                        .opacity(t.hidden ? 0 : 1)
-                        .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
-                        .transition(TileView.transition(quiet: s.quietInsert))
-                }
-            }
-            .frame(width: g.W, height: g.H, alignment: .topLeading)
-            .offset(x: -CGFloat(page) * g.W + s.pageDrag)
-
-            if count > 1 {
-                PageDots(count: count, current: page, centers: g.dotCenters(count), ink: s.labelInk)
+            ForEach(s.tiles) { t in
+                TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
+                         pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
+                         editing: editing, deletable: s.isDeletable(t.item), exclude: s.lifted,
+                         icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, ink: s.labelInk, glare: s.glare)
+                    .opacity(t.hidden ? 0 : 1)
+                    .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
+                    .transition(TileView.transition(quiet: s.quietInsert))
             }
         }
         .frame(width: g.W, height: g.H, alignment: .topLeading)
@@ -152,8 +142,10 @@ struct TileView: View {
     @ObservedObject var icons: IconStore
     let iconSize: CGFloat
     let labelWidth: CGFloat
+    var labelFont: CGFloat = 13
     var ink: Ink? = nil   // 名字的样子：平时按背后算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
     var glare: Double = 0
+    var labelOpacity: Double = 1   // 拖着走时名字淡出
 
     /// 图标出现 / 消失：新合成的文件夹从小一点弹出来；一起拖的图标被拿起时马上让给飞走的替身
     static func transition(quiet: Bool) -> AnyTransition {
@@ -196,8 +188,10 @@ struct TileView: View {
             .frame(width: iconSize, height: iconSize)
             .overlay(alignment: .topTrailing) {
                 if let badge, !editing {
-                    BadgeView(text: badge, size: iconSize * 0.4)
-                        .offset(x: -iconSize * 0.04, y: -iconSize * 0.01)
+                    // 红点不跟着大图标一起变大（5K 屏上图标很大，红点按比例会大得扎眼）；圆心压在图标可见部分的右上角
+                    let b = BadgeView.size(for: iconSize)
+                    BadgeView(text: badge, size: b)
+                        .offset(x: b / 2 - iconSize * 0.12, y: iconSize * 0.12 - b / 2)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
@@ -210,10 +204,11 @@ struct TileView: View {
             }
             HStack(spacing: 4) {
                 if fresh {   // 新装或刚更新的 App，名字前一个蓝点
-                    Circle().fill(picked ? Color.white : Color(red: 0.04, green: 0.52, blue: 1)).frame(width: 7, height: 7)
+                    let d = (labelFont * 0.54).rounded()
+                    Circle().fill(picked ? Color.white : Color(red: 0.04, green: 0.52, blue: 1)).frame(width: d, height: d)
                 }
                 Text(name)
-                    .font(.system(size: 13))
+                    .font(.system(size: labelFont))
                     .foregroundStyle(picked ? AnyShapeStyle(Color.white) : ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -224,8 +219,9 @@ struct TileView: View {
                 if picked { Capsule().fill(Color.accentColor).transition(.opacity) }
             }
             .frame(maxWidth: max(20, labelWidth))
-            .frame(width: max(20, labelWidth), height: 16)
+            .frame(width: max(20, labelWidth), height: ceil(labelFont * 1.22))
             .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: (ink?.dark ?? true) ? 0 : 1)
+            .opacity(labelOpacity)
         }
         .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
         .animation(SystemLook.reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.68), value: merge)
@@ -251,7 +247,7 @@ struct Jiggle: ViewModifier {
         let h = seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xffff }
         let phase = Double(h % 628) / 100
         let speed = 24.0   // 所有图标（包括文件夹）同一个节奏，只错开起步，和系统一样
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !on)) { ctx in
+        TimelineView(.animation(minimumInterval: nil, paused: !on)) { ctx in   // 不限帧：跟着显示器最高刷新率抖
             let t = ctx.date.timeIntervalSinceReferenceDate
             content
                 .rotationEffect(.degrees(on ? sin(t * speed + phase) * 1.9 : 0))
@@ -318,6 +314,8 @@ struct FolderIcon: View {
 struct BadgeView: View {
     let text: String
     let size: CGFloat
+    /// 红点多大：小图标时约图标的 3 成，图标再大也只慢慢变大（和程序坞上的差不多）
+    static func size(for icon: CGFloat) -> CGFloat { max(16, min(icon * 0.3, 18 + icon * 0.07)) }
     var body: some View {
         Text(text)
             .font(.system(size: size * 0.5, weight: .medium))
@@ -400,7 +398,7 @@ struct SearchBox: View {
 
 final class SearchTextField: NSTextField {
     var caretColor: NSColor = .labelColor
-    /// 只有真的进了搜索（打字、空格、回车、点搜索框、双指下拉）才让光标进来。
+    /// 只有真的进了搜索（打字、回车、点搜索框）才让光标进来。
     /// 不然窗口一到前台，系统会自动把光标放进窗口里第一个输入框：手势慢慢打开启动台时光标在搜索框里闪，看着像已经进了搜索
     var canFocus: () -> Bool = { true }
     override var acceptsFirstResponder: Bool { canFocus() }
@@ -516,9 +514,9 @@ struct FolderLayer: View {
                         TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, picked: t.picked,
                                  pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
                                  editing: s.editing, deletable: s.isDeletable(t.item),
-                                 icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8)
+                                 icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8, labelFont: g.labelFont)
                             .opacity(t.hidden ? 0 : 1)
-                            .position(x: t.center.x, y: t.center.y + Geo.labelBlock / 2)
+                            .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
                             .transition(TileView.transition(quiet: s.quietInsert))
                     }
                 }
@@ -548,7 +546,8 @@ struct DragLayer: View {
     var body: some View {
         if let item = drag.item {
             let S = drag.iconSize
-            let anchor = UnitPoint(x: 0.5, y: (S / 2) / (S + Geo.labelBlock))   // 以图标中心缩放（名字在下面）
+            let lb = s.geo.labelBlock
+            let anchor = UnitPoint(x: 0.5, y: (S / 2) / (S + lb))   // 以图标中心缩放（名字在下面）
             ZStack(alignment: .topLeading) {
                 // 一起拖的：从原位飞过来叠在按住的这个下面（最多露 3 个），松手时散开、飞到各自落下的地方
                 ForEach(Array(zip(drag.extras.prefix(12), drag.poses.prefix(12)).enumerated()), id: \.element.0.id) { k, pair in
@@ -560,11 +559,11 @@ struct DragLayer: View {
                         .zIndex(Double(-k))
                 }
                 TileView(item: item, name: s.name(of: item), icons: s.icons,
-                         iconSize: S, labelWidth: drag.labelWidth, ink: s.labelInk)
+                         iconSize: S, labelWidth: drag.labelWidth, labelFont: s.geo.labelFont, ink: s.labelInk, labelOpacity: drag.labelOpacity)
                     .scaleEffect(drag.scale, anchor: anchor)
                     .opacity(drag.opacity)
                     .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
-                    .position(x: drag.location.x, y: drag.location.y + Geo.labelBlock / 2)
+                    .position(x: drag.location.x, y: drag.location.y + lb / 2)
                     .zIndex(1)
                 if !drag.extras.isEmpty {   // 一共拖着几个：右上角一个选中色的数字，和访达一样
                     CountBadge(n: drag.extras.count + 1, size: max(20, S * 0.3))
@@ -686,6 +685,7 @@ struct SpotRowView: View {
                 case .command(let c): Image(systemName: c.symbol).font(.system(size: 20)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 32, height: 32)
                 case .web: Image(systemName: "globe").font(.system(size: 21)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .siri: Image(nsImage: SiriAI.icon).resizable().interpolation(.high).frame(width: 32, height: 32)
                 case .content(let h):
                     if let img = h.image {   // 联系人头像：圆的
                         Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 30, height: 30).clipShape(Circle())
@@ -729,6 +729,7 @@ struct SpotRowView: View {
         case .define(let d): return d.word
         case .file(let f): return f.name
         case .web(let q): return L("在网上搜索「\(q)」", "Search the web for “\(q)”", "Buscar “\(q)” en la web", "البحث في الويب عن «\(q)»")
+        case .siri(let q): return L("问 Siri AI「\(q)」", "Ask Siri AI “\(q)”", "Preguntar a Siri AI “\(q)”", "اسأل Siri AI «\(q)»")
         case .content(let h): return h.title
         }
     }
@@ -750,6 +751,7 @@ struct SpotRowView: View {
         case .web:
             let e = WebSearch.current
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
+        case .siri: return L("交给系统的 Siri AI 回答", "Let Siri AI answer", "Deja que responda Siri AI", "دع Siri AI يجيب")
         case .content(let h): return h.sub
         }
     }
@@ -771,6 +773,7 @@ struct SpotRowView: View {
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث")
+        case .siri: return L("↩ 提问", "↩ Ask", "↩ Preguntar", "↩ اسأل")
         case .content(let h):
             let open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
             switch h.kind {

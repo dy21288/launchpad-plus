@@ -10,7 +10,7 @@ struct SettingsData: Codable, Equatable {
     var didTakeOver = false      // 第一次运行时已经问过、替换过
     var switcherOn = true        // 代替系统的 ⌘Tab
     var spotlightOn = true       // 快捷键打开启动台+ 搜索（默认 ⌘空格，代替系统聚焦）
-    var keyMapOn = false         // 键盘映射：把键盘上的键换成别的键（默认不开）
+    var keyMapOn = true          // 键盘映射：把键盘上的键换成别的键（默认开，带一条大写锁定 → 回车）
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
     var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
     var hotKeyMods = 256         // 快捷键：修饰键（Carbon 写法，256 = ⌘）
@@ -21,6 +21,12 @@ struct SettingsData: Codable, Equatable {
     var searchOff: [String] = [] // ⌘空格 搜索里关掉的种类（SpotKind），新加的种类默认打开
     var searchHiddenApps: [String] = []   // 搜索时不显示的 App（按 App 身份记，没有身份的记路径）
     var searchHiddenExts: [String] = []   // 搜索时不显示的文件后缀（小写、不带点，比如 py）；默认一个都不屏蔽
+    var clipHotOn = true         // 快捷键直接打开「最近拷贝」
+    var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
+    var clipHotMods = 768        // 最近拷贝的快捷键：修饰键（Carbon 写法，768 = ⇧⌘）
+    var pageCols = 7             // 每页几列（最少 7）
+    var pageRows = 5             // 每页几行（最少 5）
+    var darkGlass = true         // 深色透明玻璃（像 Siri AI 那样），白字更清楚；关掉就跟着系统浅色 / 深色
 
     /// 键盘映射默认带一条：大写锁定 → 回车
     static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000028)]
@@ -53,7 +59,18 @@ struct SettingsData: Codable, Equatable {
         searchOff = (try c.decodeIfPresent([String].self, forKey: .searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
         searchHiddenApps = try c.decodeIfPresent([String].self, forKey: .searchHiddenApps) ?? def.searchHiddenApps
         searchHiddenExts = try c.decodeIfPresent([String].self, forKey: .searchHiddenExts) ?? def.searchHiddenExts
+        clipHotOn = try c.decodeIfPresent(Bool.self, forKey: .clipHotOn) ?? def.clipHotOn
+        clipHotCode = try c.decodeIfPresent(Int.self, forKey: .clipHotCode) ?? def.clipHotCode
+        clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
+        pageCols = min(SettingsData.colRange.upperBound, max(SettingsData.colRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .pageCols) ?? def.pageCols))
+        pageRows = min(SettingsData.rowRange.upperBound, max(SettingsData.rowRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .pageRows) ?? def.pageRows))
+
+        darkGlass = try c.decodeIfPresent(Bool.self, forKey: .darkGlass) ?? def.darkGlass
     }
+
+
+    static let colRange = 7...14   // 最少和系统原版一样 7 列 × 5 行
+    static let rowRange = 5...9
 }
 
 /// 打开启动台+ 的快捷键：怎么显示、和底层按键的对应
@@ -109,23 +126,30 @@ struct KeyButton: View {
     }
 }
 
-/// 录快捷键：点一下，按下新的组合键（要带 ⌘ ⌥ ⌃ 之一）；Esc 或再点一下取消
+/// 录快捷键：点一下，按下新的组合键（要带 ⌘ ⌥ ⌃ 之一）；Esc 或再点一下取消。
+/// 打开搜索、打开最近拷贝 两个快捷键都用它（code / mods 指向哪两项设置）
 struct HotKeyRecorder: View {
     @ObservedObject var settings: AppSettings
     let controller: Controller
+    var code: WritableKeyPath<SettingsData, Int> = \.hotKeyCode
+    var mods: WritableKeyPath<SettingsData, Int> = \.hotKeyMods
+    var defCode = 49
+    var defMods = cmdKey
     @State private var recording = false
     @State private var monitor: Any?
 
     var body: some View {
         HStack(spacing: 8) {
-            if !recording && !HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
-                Button(L("恢复 ⌘空格", "Reset to ⌘Space", "Restablecer ⌘Espacio", "إعادة إلى ⌘مسافة")) {
-                    settings.data.hotKeyCode = 49
-                    settings.data.hotKeyMods = cmdKey
+            if !recording && (settings.data[keyPath: code] != defCode || settings.data[keyPath: mods] != defMods) {
+                Button(L("恢复 ", "Reset to ", "Restablecer ", "إعادة إلى ") + HotKeyText.text(code: defCode, mods: defMods)) {
+                    var d = settings.data
+                    d[keyPath: code] = defCode
+                    d[keyPath: mods] = defMods
+                    settings.data = d
                 }
                 .buttonStyle(.borderless)
             }
-            KeyButton(title: recording ? L("按下新的快捷键…", "Press new shortcut…", "Pulsa el nuevo atajo…", "اضغط الاختصار الجديد…") : HotKeyText.text(code: settings.data.hotKeyCode, mods: settings.data.hotKeyMods),
+            KeyButton(title: recording ? L("按下新的快捷键…", "Press new shortcut…", "Pulsa el nuevo atajo…", "اضغط الاختصار الجديد…") : HotKeyText.text(code: settings.data[keyPath: code], mods: settings.data[keyPath: mods]),
                       recording: recording) { recording ? stop() : start() }
         }
         .onDisappear { if recording { stop() } }
@@ -136,13 +160,14 @@ struct HotKeyRecorder: View {
         recording = true
         KeyTap.shared.recording = true
         HotKeys.unregister(130)   // 录的时候别被现在的快捷键截走
+        HotKeys.unregister(131)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             if e.keyCode == 53 { stop(); return nil }
-            let mods = HotKeyText.carbon(e.modifierFlags)
-            guard mods & (cmdKey | optionKey | controlKey) != 0 else { NSSound.beep(); return nil }
+            let m = HotKeyText.carbon(e.modifierFlags)
+            guard m & (cmdKey | optionKey | controlKey) != 0 else { NSSound.beep(); return nil }
             var d = settings.data
-            d.hotKeyCode = Int(e.keyCode)
-            d.hotKeyMods = mods
+            d[keyPath: code] = Int(e.keyCode)
+            d[keyPath: mods] = m
             settings.data = d
             stop()
             return nil
@@ -155,6 +180,7 @@ struct HotKeyRecorder: View {
         recording = false
         KeyTap.shared.recording = false
         controller.applySpotlight()
+        controller.applyClipKey()
     }
 }
 
@@ -162,12 +188,25 @@ struct HotKeyRecorder: View {
 /// 下面只有一个「添加…」：先按要改的键，再按换成的键，最多 5 条。录键时任何键都算数（Esc 也能当目标），再点一下按钮取消
 struct KeyMapEditor: View {
     @ObservedObject var settings: AppSettings
+    var inline = false   // 欢迎页里：一行排开「[改哪个键] 换成 [换成什么] ⊖」（设置里是左右两头对齐的表单行）
     private enum Rec: Equatable { case from, fromOf(Int), to(Int) }   // 正在录：新加的键 / 某条换成别的键 / 某个键换成什么
     @State private var rec: Rec?
     @State private var monitor: Any?
 
     var body: some View {
         ForEach(settings.data.keyMaps, id: \.from) { m in
+            if inline {
+                HStack(spacing: 8) {
+                    KeyButton(title: rec == .fromOf(m.from) ? pressKey : KeyRemap.name(m.from),
+                              recording: rec == .fromOf(m.from)) { toggle(.fromOf(m.from)) }
+                    Text(L("换成", "→", "→", "←")).foregroundStyle(.secondary)
+                    KeyButton(title: rec == .to(m.from) ? pressKey : KeyRemap.name(m.to),
+                              recording: rec == .to(m.from)) { toggle(.to(m.from)) }
+                    Button { remove(m.from) } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).help(L("删除这条映射", "Remove", "Eliminar", "إزالة"))
+                    Spacer(minLength: 0)
+                }
+            } else {
             LabeledContent {
                 HStack(spacing: 8) {
                     Button { remove(m.from) } label: { Image(systemName: "minus.circle") }
@@ -181,6 +220,7 @@ struct KeyMapEditor: View {
                               recording: rec == .fromOf(m.from)) { toggle(.fromOf(m.from)) }
                     Text(L("换成", "→", "→", "←"))
                 }
+            }
             }
         }
         let full = settings.data.keyMaps.count >= SettingsData.maxKeyMaps && rec != .from
@@ -631,10 +671,26 @@ struct SettingsPaneView: View {
                         Text(L("快捷键", "Keyboard shortcut", "Atajo de teclado", "اختصار لوحة المفاتيح"))
                         Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
                             .font(.footnote).foregroundStyle(.secondary)
+                        if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
+                            Text(L("Siri AI：启动台里按空格或双指上下滑；打了字按 Tab 交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe up or down with two fingers; after typing, press Tab to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos arriba o abajo; tras escribir, pulsa Tab para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأعلى أو للأسفل؛ وبعد الكتابة اضغط Tab لسؤال Siri AI"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 if settings.data.spotlightOn {
                     LabeledContent(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث")) { HotKeyRecorder(settings: settings, controller: controller) }
+                }
+                Toggle(isOn: $settings.data.clipHotOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"))
+                        Text(L("按快捷键直接打开最近拷贝，选一条回车拷回去，再按一次关掉", "Opens Recent Copies directly; pick one and press Return to copy it, press again to close", "Abre Copias recientes directamente; elige una y pulsa Retorno para copiarla, pulsa otra vez para cerrar", "يفتح النسخ الأخيرة مباشرة؛ اختر عنصرًا واضغط رجوع لنسخه، واضغط مرة أخرى للإغلاق"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if settings.data.clipHotOn {
+                    LabeledContent(L("打开最近拷贝", "Open Recent Copies", "Abrir Copias recientes", "فتح النسخ الأخيرة")) {
+                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: cmdKey | shiftKey)
+                    }
                 }
                 Toggle(isOn: $settings.data.switcherOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -673,9 +729,37 @@ struct SettingsPaneView: View {
                     }
                 }
                 Toggle(L("打开启动台时显示菜单栏", "Show menu bar while Launchpad is open", "Mostrar la barra de menús con Launchpad abierto", "إظهار شريط القوائم أثناء فتح Launchpad"), isOn: $settings.data.showMenuBar)
+                Toggle(isOn: $settings.data.darkGlass) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("深色玻璃", "Dark glass", "Cristal oscuro", "زجاج داكن"))
+                        Text(L("像 Siri AI 那样的深色透明玻璃，白字在亮背景上也看得清；关掉就跟着系统的浅色 / 深色", "Dark translucent glass like Siri AI, so white names stay readable on bright backgrounds. Off follows the system’s light or dark look", "Cristal translúcido oscuro como Siri AI: los nombres blancos se leen bien sobre fondos claros. Desactivado sigue el aspecto claro u oscuro del sistema", "زجاج داكن شفاف مثل Siri AI لتبقى الأسماء البيضاء واضحة فوق الخلفيات الفاتحة. عند الإيقاف يتبع مظهر النظام الفاتح أو الداكن"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                // 每页几列几行：默认 7×5（和系统原版一样），最少 7×5；带鱼屏可以多加几列。改了以后排列不打乱，一页放不下的挪到后面一页
+                LabeledContent(L("每页图标", "Icons per page", "Iconos por página", "الأيقونات في كل صفحة")) {
+                    HStack(spacing: 6) {
+                        Picker("", selection: $settings.data.pageCols) {
+                            ForEach(Array(SettingsData.colRange), id: \.self) { Text("\($0)").tag($0) }
+                        }.labelsHidden().fixedSize()
+                        Text(L("列 ×", "columns ×", "columnas ×", "أعمدة ×"))
+                        Picker("", selection: $settings.data.pageRows) {
+                            ForEach(Array(SettingsData.rowRange), id: \.self) { Text("\($0)").tag($0) }
+                        }.labelsHidden().fixedSize()
+                        Text(L("行", "rows", "filas", "صفوف"))
+                        if settings.data.pageCols != SettingsData().pageCols || settings.data.pageRows != SettingsData().pageRows {
+                            Button(L("标准", "Default", "Estándar", "افتراضي")) {
+                                var d = settings.data
+                                d.pageCols = SettingsData().pageCols
+                                d.pageRows = SettingsData().pageRows
+                                settings.data = d
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                }
             } footer: {
-                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。",
-                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة."))
+                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台开着时默认显示菜单栏；关掉「显示菜单栏」就全屏。\n每页默认和系统原版一样 7 列 × 5 行（带鱼屏可以多加几列，最少 7 × 5）；图标、名字、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大。改了列数行数，排列不打乱，一页放不下的挪到后面一页。",
+                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. The menu bar stays visible while Launchpad is open; turn off “Show menu bar” for full screen.\nLike the original, each page holds 7 × 5 icons by default (add columns on an ultrawide; 7 × 5 at least). Icons, names and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air. Changing columns or rows keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. La barra de menús sigue visible con Launchpad abierto; desactiva “Mostrar la barra de menús” para verlo a pantalla completa.\nComo el original, cada página tiene 7 × 5 iconos por defecto (en una ultrapanorámica puedes añadir columnas; 7 × 5 como mínimo). Iconos, nombres y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas. Al cambiar columnas o filas se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يبقى شريط القوائم ظاهرًا أثناء فتح Launchpad؛ أوقف «إظهار شريط القوائم» للعرض بملء الشاشة.\nمثل الأصل، تضم كل صفحة 7 × 5 أيقونات افتراضيًا (يمكن إضافة أعمدة في الشاشات العريضة؛ 7 × 5 على الأقل). وتتناسب الأيقونات والأسماء والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة. عند تغيير الأعمدة أو الصفوف يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
@@ -730,7 +814,7 @@ struct SettingsPaneView: View {
         case .donate:
             DonateSections()
         case .about:
-            AboutSections()
+            AboutSections(controller: controller)
         }
     }
 }
@@ -1012,6 +1096,7 @@ struct DonateSections: View {
 }
 
 struct AboutSections: View {
+    let controller: Controller
     @State private var emailCopied = false
 
     var body: some View {
@@ -1026,6 +1111,7 @@ struct AboutSections: View {
                 }
             }
             .padding(.vertical, 4)
+            Button(L("再看一次介绍…", "Show Welcome Again…", "Ver la bienvenida otra vez…", "عرض الترحيب مجددًا…")) { controller.showWelcome(replay: true) }
         }
         Section {
             ForEach(Controller.guide, id: \.self) { sec in
@@ -1058,18 +1144,50 @@ struct AboutSections: View {
     }
 }
 
-// MARK: - 权限引导：缺重要权限时开机弹一次，逐项点「去允许」，状态实时变；都好了自己关
+// MARK: - 权限列表：逐项「去允许」，状态实时打勾（开机的权限引导、欢迎页第 2 页共用）
+
+struct PermissionRows: View {
+    @ObservedObject private var status = SettingsStatus.shared
+
+    var body: some View {
+        let items = Permissions.items.filter { status.perms[$0.name] != nil && $0.inGuide }
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.offset) { i, p in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(p.name)
+                        Text(p.why).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    if status.perms[p.name] == true {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
+                    } else {
+                        Button(L("去允许", "Allow", "Permitir", "السماح")) { p.fix() }
+                    }
+                }
+                .padding(.vertical, 9)
+                if i < items.count - 1 { Divider() }
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+    }
+}
+
+/// 重要的权限都开了
+private func permissionsAllOK(_ status: SettingsStatus) -> Bool {
+    !Permissions.items.contains { $0.important && status.perms[$0.name] == false }
+}
+
+// MARK: - 权限引导：缺重要权限时开机弹一次（比如装了新版、旧的「允许」不算数了），逐项点「去允许」，状态实时变；都好了自己关
 
 struct PermissionGuideView: View {
     let done: (_ later: Bool) -> Void
     @ObservedObject private var status = SettingsStatus.shared
     @State private var closing = false
 
-    private var allOK: Bool { !Permissions.items.contains { $0.important && status.perms[$0.name] == false } }
-
     var body: some View {
-        let items = Permissions.items.filter { status.perms[$0.name] != nil && $0.inGuide }
-        let allOK = self.allOK
+        let allOK = permissionsAllOK(status)
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 44, height: 44)
@@ -1077,31 +1195,11 @@ struct PermissionGuideView: View {
                     Text(allOK ? L("都准备好了", "All set", "Todo listo", "كل شيء جاهز") : L("启动台+ 还差几个权限", "Launchpad+ needs a few permissions", "Launchpad+ necesita algunos permisos", "يحتاج \u{2066}Launchpad+\u{2069} إلى بعض الأذونات"))
                         .font(.title3.bold())
                     Text(allOK ? L("手势、⌘空格、⌘Tab 都能用了。", "Gestures, ⌘Space and ⌘Tab are ready.", "Los gestos, ⌘Espacio y ⌘Tab están listos.", "الإيماءات و⌘مسافة و\u{2066}⌘Tab\u{2069} جاهزة.")
-                               : L("点「去允许」，在打开的系统设置里把「启动台+」的开关打开，这里会自动打勾。",
-                                   "Click “Allow”, then turn on Launchpad+ in the System Settings page that opens. This list updates by itself.", "Haz clic en “Permitir” y activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esta lista se actualiza sola.", "انقر «السماح»، ثم فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. تتحدث هذه القائمة تلقائيًا."))
+                               : Welcome.allowHint)
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { i, p in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name)
-                            Text(p.why).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        if status.perms[p.name] == true {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3)
-                        } else {
-                            Button(L("去允许", "Allow", "Permitir", "السماح")) { p.fix() }
-                        }
-                    }
-                    .padding(.vertical, 9)
-                    if i < items.count - 1 { Divider() }
-                }
-            }
-            .padding(.horizontal, 12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+            PermissionRows()
             HStack {
                 if !allOK { Button(L("以后再说", "Later", "Más tarde", "لاحقًا")) { done(true) } }
                 Spacer()
@@ -1114,10 +1212,355 @@ struct PermissionGuideView: View {
         .onDisappear { SettingsStatus.shared.watch("guide", false) }
         .onChange(of: status.perms) {
             // 重要的都开好了：停一下让人看到打勾，再自己关掉
-            if allOK && !closing {
+            if permissionsAllOK(status) && !closing {
                 closing = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { done(false) }
             }
         }
+    }
+}
+
+// MARK: - 欢迎页：第一次装好打开时出来一次（以后在 设置 → 关于 里能再看）。
+// 第 1 页：每个功能一行（说明 + 开关 + 快捷键 / 键盘映射就地改），再加和 Siri AI 怎么一起用；
+// 第 2 页：权限（实时打勾）+ 常用操作速查。信息尽量密，一眼看完能直接上手
+
+enum Welcome {
+    static var allowHint: String {
+        L("点「去允许」，在打开的系统设置里把「启动台+」的开关打开，这里会自动打勾。",
+          "Click “Allow”, then turn on Launchpad+ in the System Settings page that opens. This list updates by itself.",
+          "Haz clic en “Permitir” y activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esta lista se actualiza sola.",
+          "انقر «السماح»، ثم فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. تتحدث هذه القائمة تلقائيًا.")
+    }
+    static var pinch: String { L("拇指和三指合拢", "Thumb + 3-finger pinch", "Pellizco pulgar + 3 dedos", "ضمّ الإبهام و3 أصابع") }
+    static var swipe: String { L("双指上下滑", "2-finger swipe up/down", "Deslizar 2 dedos arriba/abajo", "سحب بإصبعين للأعلى/للأسفل") }
+    static var space: String { HotKeyText.key(49) }
+}
+
+/// 按键、手势的小标签（像键帽）
+struct KeyChip: View {
+    let text: String
+    var body: some View {
+        Text(text).font(.callout.weight(.medium))
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5))
+            .fixedSize()
+    }
+}
+
+/// 速查表：左边几个键 / 手势（「或」的关系），右边做什么
+struct KeyGrid: View {
+    let rows: [(keys: [String], text: String)]
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                GridRow {
+                    HStack(spacing: 4) {
+                        ForEach(Array(r.keys.enumerated()), id: \.offset) { i, k in
+                            if i > 0 { Text("/").foregroundStyle(.tertiary) }
+                            KeyChip(text: k)
+                        }
+                    }
+                    Text(r.text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+/// 欢迎页里一个功能一行：彩色小图标、名字、说明，右边开关（和快捷键），下面可以再挂东西（键盘映射列表）
+struct WelcomeRow<Trailing: View, Below: View>: View {
+    let symbol: String
+    let color: Color
+    let title: String
+    let detail: String
+    let trailing: Trailing
+    let below: Below
+    init(_ symbol: String, _ color: Color, _ title: String, _ detail: String,
+         @ViewBuilder trailing: () -> Trailing, @ViewBuilder below: () -> Below = { EmptyView() }) {
+        self.symbol = symbol; self.color = color; self.title = title; self.detail = detail
+        self.trailing = trailing(); self.below = below()
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(color.gradient))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold))
+                    Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 10)
+                trailing
+            }
+            below.padding(.leading, 40)
+        }
+        .padding(.vertical, 10)
+    }
+}
+
+struct WelcomeView: View {
+    @ObservedObject var settings: AppSettings
+    let controller: Controller
+    let firstRun: Bool      // 第一次打开：选完才接管；再看一次：开关马上生效（和设置里一样）
+    let height: CGFloat
+    @ObservedObject private var status = SettingsStatus.shared
+    @State private var page = 0
+    @State private var login = true   // 第一次打开时的「登录时自动打开」（选完才生效）
+
+    private var hk: String { HotKeyText.text(code: settings.data.hotKeyCode, mods: settings.data.hotKeyMods) }
+    private var clipHK: String { HotKeyText.text(code: settings.data.clipHotCode, mods: settings.data.clipHotMods) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                Group {
+                    if page == 0 { features } else { permissions }
+                }
+                .padding(.horizontal, 26).padding(.top, 26).padding(.bottom, 16)
+                .id(page)
+                .transition(.opacity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            Divider().opacity(0.6)
+            buttons.padding(.horizontal, 26).padding(.vertical, 14)
+        }
+        .frame(width: 700, height: height)
+        .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
+        .animation(.easeOut(duration: 0.2), value: page)
+        .onChange(of: page) { SettingsStatus.shared.watch("welcome", page == 1) }
+        .onDisappear { SettingsStatus.shared.watch("welcome", false) }
+    }
+
+    // MARK: 第 1 页：功能
+
+    private var features: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}"))
+                        .font(.title2.bold())
+                    Text(L("找回 Mac 上的启动台，另带全能搜索、最近拷贝、⌘Tab 切换和键盘映射。每项都能单独开关、改快捷键，以后在设置里也能改。",
+                           "Brings Launchpad back to your Mac, plus all-in-one search, Recent Copies, ⌘Tab switching and key mapping. Turn each on or off and set its shortcut here, or change it later in Settings.",
+                           "Recupera Launchpad en tu Mac, con búsqueda total, Copias recientes, cambio de apps con ⌘Tab y asignación de teclas. Activa cada función y elige su atajo aquí, o cámbialo luego en Ajustes.",
+                           "يعيد Launchpad إلى جهاز Mac، مع بحث شامل والنسخ الأخيرة والتبديل بـ \u{2066}⌘Tab\u{2069} وتعيين المفاتيح. شغّل كل ميزة أو أوقفها واختر اختصارها هنا، أو غيّرها لاحقًا من الإعدادات."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            featureRows
+            if SiriAI.available { siriBox }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(L("登录 Mac 时自动打开", "Open at login", "Abrir al iniciar sesión", "الفتح عند تسجيل الدخول"), isOn: loginBinding)
+                    .toggleStyle(.checkbox)
+                Text(L("退出启动台+ 就把这些全部还给系统。只联网检查更新，不收集任何数据。",
+                       "Quit Launchpad+ to give all of this back to the system. It only goes online to check for updates and collects no data.",
+                       "Sal de Launchpad+ para devolver todo esto al sistema. Solo se conecta para buscar actualizaciones y no recopila datos.",
+                       "أنهِ \u{2066}Launchpad+\u{2069} لإعادة كل هذا إلى النظام. لا يتصل بالإنترنت إلا للتحقق من التحديثات ولا يجمع أي بيانات."))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var loginBinding: Binding<Bool> {
+        firstRun ? $login : Binding(get: { status.loginOn }, set: { status.setLogin($0) { controller.scheduleBackup() } })
+    }
+
+    private func toggle(_ on: Binding<Bool>) -> some View {
+        Toggle("", isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+
+    private var featureRows: some View {
+        VStack(spacing: 0) {
+            WelcomeRow("square.grid.3x3.fill", .blue, L("启动台", "Launchpad"),
+                       L("拇指和三指合拢打开、张开关闭，也能点程序坞图标。拖动排位置，拖到另一个图标上建文件夹；空白处拉框多选、一起拖；按住 Option 点 ✕ 删除。",
+                         "Pinch with thumb and three fingers to open, spread to close, or click the Dock icon. Drag to rearrange, drop onto another icon to make a folder, drag a box on empty space to select several, and hold Option and click ✕ to delete.",
+                         "Pellizca con el pulgar y tres dedos para abrir y separa para cerrar, o haz clic en el icono del Dock. Arrastra para ordenar, suelta sobre otro icono para crear una carpeta, arrastra un recuadro en un espacio vacío para seleccionar varias y mantén Opción y haz clic en ✕ para eliminar.",
+                         "اضمم الإبهام وثلاثة أصابع للفتح وافردها للإغلاق، أو انقر أيقونة شريط Dock. اسحب لإعادة الترتيب، وأفلت فوق أيقونة أخرى لإنشاء مجلد، واسحب مربعًا في مساحة فارغة لتحديد عدة تطبيقات، واضغط Option مع النقر على ✕ للحذف.")) {
+                toggle($settings.data.replaceSystem)
+            }
+            Divider().padding(.leading, 40)
+            WelcomeRow("magnifyingglass", .indigo, L("全能搜索", "Search Everything", "Búsqueda total", "البحث الشامل"),
+                       L("默认 ⌘空格，代替系统的聚焦。搜 App、系统设置、文件、网页；算算式、换算单位（5km、100斤）、查词典；打「锁屏」「关机」直接执行；拼音首字母、打错字也能找到，常选的排第一。",
+                         "⌘Space by default, in place of Spotlight. Find apps, settings, files and the web; do sums, convert units (5km, 30°C) and look up words; type “Lock Screen” or “Shut Down” to run it. Finds apps even with typos and puts your usual pick first.",
+                         "⌘Espacio por defecto, en lugar de Spotlight. Busca apps, ajustes, archivos y la web; haz cálculos, convierte unidades (5km, 30°C) y consulta palabras; escribe “Bloquear pantalla” o “Apagar” para ejecutarlo. Encuentra apps aunque escribas mal y pone primero lo que sueles elegir.",
+                         "افتراضيًا ⌘مسافة بدلًا من Spotlight. ابحث عن التطبيقات والإعدادات والملفات والويب؛ وأجرِ العمليات الحسابية وحوّل الوحدات (\u{2066}5km\u{2069}، \u{2066}30°C\u{2069}) وابحث عن معاني الكلمات؛ واكتب «قفل الشاشة» أو «إيقاف التشغيل» لتنفيذه. يجد التطبيقات حتى مع الأخطاء الإملائية ويضع اختيارك المعتاد أولًا.")) {
+                toggle($settings.data.spotlightOn)
+            } below: {
+                if settings.data.spotlightOn {
+                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) { HotKeyRecorder(settings: settings, controller: controller) }
+                }
+            }
+            Divider().padding(.leading, 40)
+            WelcomeRow("doc.on.clipboard", .orange, L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"),
+                       L("拷贝过的文字、图片、文件都记着（只在本机）。按快捷键或在空搜索框里按 ↑↓ 打开，选一条回车拷回去，再 ⌘V 粘贴；再按一次快捷键关掉。",
+                         "Remembers the text, images and files you copy (on this Mac only). Press the shortcut, or ↑↓ in the empty search field, pick one and press Return to copy it again, then paste with ⌘V. Press the shortcut again to close.",
+                         "Recuerda el texto, las imágenes y los archivos que copias (solo en este Mac). Pulsa el atajo, o ↑↓ con la búsqueda vacía, elige uno y pulsa Retorno para copiarlo de nuevo; luego pega con ⌘V. Vuelve a pulsar el atajo para cerrar.",
+                         "يتذكر النصوص والصور والملفات التي تنسخها (على هذا الـ Mac فقط). اضغط الاختصار، أو ↑↓ في حقل البحث الفارغ، واختر عنصرًا واضغط رجوع لنسخه مجددًا، ثم الصق بـ \u{2066}⌘V\u{2069}. اضغط الاختصار مرة أخرى للإغلاق.")) {
+                toggle($settings.data.clipHotOn)
+            } below: {
+                if settings.data.clipHotOn {
+                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
+                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: cmdKey | shiftKey)
+                    }
+                }
+            }
+            Divider().padding(.leading, 40)
+            WelcomeRow("command", .purple, L("⌘Tab 切换 App", "⌘Tab app switcher", "Selector de apps ⌘Tab", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069}"),
+                       L("只列有窗口的 App；窗口全缩进程序坞的，切过去自动放出来；切换时按 Q 退出那个 App。",
+                         "Lists only apps with windows; if all of an app’s windows are minimized, switching to it brings one back. Press Q while switching to quit that app.",
+                         "Solo muestra apps con ventanas; si todas sus ventanas están minimizadas, al cambiar a ella se restaura una. Pulsa Q al cambiar para cerrar esa app.",
+                         "يعرض التطبيقات ذات النوافذ فقط؛ وإذا كانت كل نوافذ التطبيق مصغّرة فإن التبديل إليه يعيد إحداها. اضغط Q أثناء التبديل لإنهاء ذلك التطبيق.")) {
+                toggle($settings.data.switcherOn)
+            }
+            Divider().padding(.leading, 40)
+            WelcomeRow("keyboard", .green, L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"),
+                       L("把键换成别的键（最多 5 个），所有键盘、输密码时都有效，比如大写锁定换成回车，一手键盘、一手触控板更顺手。打开后点左边的键改「哪个键」，点右边改「换成什么」，「添加…」再加一条。",
+                         "Turn keys into other keys (up to 5), on every keyboard and even in password fields — like Caps Lock into Return, handy with one hand on the keyboard and one on the trackpad. Once on, click the left key to choose which key, the right one for what it becomes, and Add… for another.",
+                         "Convierte unas teclas en otras (hasta 5), en todos los teclados e incluso en contraseñas; por ejemplo Bloq Mayús en Retorno, cómodo con una mano en el teclado y otra en el trackpad. Al activarlo, haz clic en la tecla de la izquierda para elegir cuál, en la de la derecha para elegir en qué se convierte, y en Añadir… para otra.",
+                         "حوّل المفاتيح إلى مفاتيح أخرى (حتى 5)، على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور — مثل \u{2066}Caps Lock\u{2069} إلى الإدخال، وهو مريح بيد على لوحة المفاتيح وأخرى على لوحة التعقب. بعد التشغيل، انقر المفتاح الأول لاختيار المفتاح، والثاني لاختيار ما يصبح عليه، و«إضافة…» لإضافة آخر.")) {
+                // 打开时列表是空的（以前全删了）：补回默认那条「大写锁定 → 回车」
+                toggle(Binding(get: { settings.data.keyMapOn }, set: { on in
+                    var d = settings.data
+                    d.keyMapOn = on
+                    if on && d.keyMaps.isEmpty { d.keyMaps = SettingsData.defaultKeyMaps }
+                    settings.data = d
+                }))
+            } below: {
+                if settings.data.keyMapOn {
+                    VStack(alignment: .leading, spacing: 6) { KeyMapEditor(settings: settings, inline: true) }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    /// 和 Siri AI 怎么一起用（系统有 Siri AI 才显示）
+    private var siriBox: some View {
+        var rows: [(keys: [String], text: String)] = [
+            ([Welcome.space, Welcome.swipe], L("在启动台里：启动台让开，切到 Siri AI", "In Launchpad: Launchpad steps aside and Siri AI opens", "En Launchpad: se aparta y se abre Siri AI", "داخل Launchpad: يتنحّى ويُفتح \u{2066}Siri AI\u{2069}")),
+            (["Tab"], L("在搜索里打了字：把这句话交给 Siri AI 回答", "After typing in search: ask Siri AI what you typed", "Tras escribir en la búsqueda: pregunta a Siri AI lo que escribiste", "بعد الكتابة في البحث: اسأل \u{2066}Siri AI\u{2069} عمّا كتبته")),
+        ]
+        if settings.data.spotlightOn {
+            rows.append(([hk], L("Siri AI 浮着时：收起它；再按一次打开启动台", "While Siri AI is up: put it away; press again to open Launchpad", "Con Siri AI abierta: ciérrala; pulsa otra vez para abrir Launchpad", "أثناء ظهور \u{2066}Siri AI\u{2069}: أخفِه؛ واضغط مجددًا لفتح Launchpad")))
+        }
+        rows.append(([Welcome.pinch],
+                     L("Siri AI 浮着时打开启动台（捏合、点程序坞图标、按最近拷贝快捷键都算）：Siri AI 自动收起，不会叠在一起",
+                       "Opening Launchpad while Siri AI is up (pinch, Dock icon or the Recent Copies shortcut): Siri AI closes by itself, so they never stack",
+                       "Abrir Launchpad con Siri AI abierta (pellizco, icono del Dock o atajo de Copias recientes): Siri AI se cierra sola y nunca se superponen",
+                       "فتح Launchpad أثناء ظهور \u{2066}Siri AI\u{2069} (بالضم أو أيقونة Dock أو اختصار النسخ الأخيرة): يُغلق \u{2066}Siri AI\u{2069} تلقائيًا فلا يتراكبان")))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(nsImage: SiriAI.icon).resizable().frame(width: 28, height: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L("和 Siri AI 一起用", "Working with Siri AI", "Con Siri AI", "العمل مع \u{2066}Siri AI\u{2069}")).font(.body.weight(.semibold))
+                    Text(L("启动台+ 和 Siri AI 一下就能互相切换：", "Launchpad+ and Siri AI switch to each other in one move:", "Launchpad+ y Siri AI se alternan con un solo gesto:", "ينتقل \u{2066}Launchpad+\u{2069} و\u{2066}Siri AI\u{2069} أحدهما إلى الآخر بحركة واحدة:"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            KeyGrid(rows: rows).padding(.leading, 38)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+    }
+
+    // MARK: 第 2 页：权限 + 速查
+
+    private var permissions: some View {
+        let allOK = permissionsAllOK(status)
+        let d = settings.data
+        var rows: [(keys: [String], text: String)] = []
+        if d.replaceSystem { rows.append(([Welcome.pinch, L("程序坞图标", "Dock icon", "Icono del Dock", "أيقونة Dock")], L("打开启动台；手指张开关闭", "Open Launchpad; spread to close", "Abrir Launchpad; separa para cerrar", "فتح Launchpad؛ افرد للإغلاق"))) }
+        if d.spotlightOn { rows.append(([hk], L("搜索（再按一次关）", "Search (press again to close)", "Buscar (pulsa otra vez para cerrar)", "البحث (اضغط مجددًا للإغلاق)"))) }
+        if d.clipHotOn { rows.append(([clipHK, "↑↓"], L("最近拷贝：回车拷回去，再 ⌘V 粘贴", "Recent Copies: Return copies, then ⌘V pastes", "Copias recientes: Retorno copia y ⌘V pega", "النسخ الأخيرة: رجوع للنسخ ثم \u{2066}⌘V\u{2069} للصق"))) }
+        if d.switcherOn { rows.append((["⌘Tab"], L("切换 App；按住 ⌘ 再按 Q 退出它", "Switch apps; keep ⌘ held and press Q to quit one", "Cambiar de app; con ⌘ pulsado, Q cierra", "التبديل بين التطبيقات؛ مع إبقاء ⌘ اضغط Q للإنهاء"))) }
+        if SiriAI.available { rows.append(([Welcome.space, Welcome.swipe], L("在启动台里切到 Siri AI", "Switch to Siri AI from Launchpad", "Pasar a Siri AI desde Launchpad", "الانتقال إلى \u{2066}Siri AI\u{2069} من Launchpad"))) }
+        rows.append((["⌘,"], L("设置（启动台开着时；菜单栏的「+」图标里也有）", "Settings (while Launchpad is open; also in the menu bar + icon)", "Ajustes (con Launchpad abierto; también en el icono + de la barra de menús)", "الإعدادات (أثناء فتح Launchpad؛ وأيضًا من أيقونة + في شريط القوائم)")))
+        return VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(allOK ? L("都准备好了", "All set", "Todo listo", "كل شيء جاهز") : L("最后一步：打开权限", "Last step: permissions", "Último paso: permisos", "الخطوة الأخيرة: الأذونات"))
+                        .font(.title2.bold())
+                    Text(allOK ? L("下面这些现在就能用。", "Everything below works now.", "Ya puedes usar todo lo de abajo.", "كل ما يلي يعمل الآن.") : Welcome.allowHint)
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            PermissionRows()
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("常用操作", "Quick Reference", "Referencia rápida", "مرجع سريع")).font(.body.weight(.semibold))
+                KeyGrid(rows: rows)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("更多小技巧", "More Tips", "Más trucos", "نصائح أخرى")).font(.body.weight(.semibold)).padding(.bottom, 2)
+                ForEach(Self.tips, id: \.self) { t in
+                    Text("· " + t).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+        }
+    }
+
+    /// 第 1 页没讲到、又常用的
+    private static var tips: [String] {
+        [
+            L("方向键选中 App 按空格 = 预览（和访达一样）；搜索结果里的文件按 ⌘Y 预览；打网址回车直接打开",
+              "Select an app with the arrow keys and press Space to preview it, like in Finder; press ⌘Y to preview a file in search; type an address and press Return to open it",
+              "Selecciona una app con las flechas y pulsa Espacio para previsualizarla, como en Finder; pulsa ⌘Y para previsualizar un archivo en la búsqueda; escribe una dirección y pulsa Retorno para abrirla",
+              "حدّد تطبيقًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder؛ واضغط \u{2066}⌘Y\u{2069} لمعاينة ملف في البحث؛ واكتب عنوانًا واضغط رجوع لفتحه"),
+            L("App 拖进程序坞 = 固定到程序坞；拖着图标到屏幕左右边上停一下 = 翻页",
+              "Drag an app into the Dock to keep it there; hold a dragged icon at the left or right edge to change pages",
+              "Arrastra una app al Dock para fijarla; mantén un icono arrastrado en el borde izquierdo o derecho para cambiar de página",
+              "اسحب تطبيقًا إلى شريط Dock لتثبيته؛ وأبقِ الأيقونة المسحوبة عند الحافة اليسرى أو اليمنى لتغيير الصفحة"),
+            L("设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排；排列每天自动备份",
+              "In Settings, Default Layout starts fresh and Arrange by Use sorts apps by how much you use them; your layout is backed up daily",
+              "En Ajustes, Disposición predeterminada lo deja como nuevo y Ordenar por uso coloca las apps según cuánto las usas; la disposición se copia a diario",
+              "في الإعدادات، يعيد «الترتيب الافتراضي» الشكل الأصلي ويرتّب «الترتيب حسب الاستخدام» التطبيقات حسب استخدامك؛ ويُنسخ الترتيب احتياطيًا يوميًا"),
+            L("在 设置 → 搜索 里允许后，还能搜备忘录、信息、联系人、日历、提醒事项、Safari",
+              "Allow it in Settings → Search to also search Notes, Messages, Contacts, Calendar, Reminders and Safari",
+              "Permítelo en Ajustes → Búsqueda para buscar también en Notas, Mensajes, Contactos, Calendario, Recordatorios y Safari",
+              "اسمح بذلك من الإعدادات ← البحث للبحث أيضًا في الملاحظات والرسائل وجهات الاتصال والتقويم والتذكيرات وSafari"),
+            L("远程控制、虚拟机全屏时（或在它的窗口里点一下），快捷键和 ⌘Tab 交给那台电脑",
+              "When a remote-control or VM app is full screen (or after you click in its window), shortcuts and ⌘Tab go to that computer",
+              "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), los atajos y ⌘Tab van a ese ordenador",
+              "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، تذهب الاختصارات و\u{2066}⌘Tab\u{2069} إلى ذلك الكمبيوتر"),
+        ]
+    }
+
+    // MARK: 按钮
+
+    private var buttons: some View {
+        HStack(spacing: 10) {
+            if page == 0 {
+                if firstRun {
+                    Button(L("全都不用", "Use None", "No usar ninguna", "عدم استخدام أي منها")) { controller.welcomeChose(skipAll: true, login: false) }
+                }
+            } else {
+                Button(L("上一步", "Back", "Atrás", "رجوع")) { page = 0 }
+            }
+            Spacer()
+            Text("\(page + 1) / 2").font(.footnote).foregroundStyle(.tertiary)
+            Spacer()
+            if page == 0 {
+                Button(L("继续", "Continue", "Continuar", "متابعة")) {
+                    if firstRun { controller.welcomeChose(skipAll: false, login: login) }
+                    page = 1
+                }
+                .keyboardShortcut(.defaultAction)
+            } else {
+                Button(L("开始使用", "Get Started", "Empezar", "ابدأ")) { controller.welcomeFinished() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .controlSize(.large)
     }
 }

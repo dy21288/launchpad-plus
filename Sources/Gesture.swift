@@ -413,12 +413,35 @@ enum DockControl {
         guard let d = dock else { return false }
         return Date().timeIntervalSince(d.launchDate ?? .distantPast) > 2
     }
-    /// 打开启动台时程序坞会浮出来（要给它留出位置）。给程序坞发事件要「辅助功能」权限；程序坞刚重启还没好也算，守着的会等它好了补上
-    static var willReveal: Bool { revealed || (dock != nil && autoHide && AXIsProcessTrusted()) }
+    /// 在这块屏幕上打开启动台时程序坞会浮出来（要给它留出位置）。给程序坞发事件要「辅助功能」权限；程序坞刚重启还没好也算，守着的会等它好了补上
+    static func willReveal(on screen: NSScreen?) -> Bool {
+        revealed || (dock != nil && autoHide && AXIsProcessTrusted() && canShow(on: screen))
+    }
+
+    /// 程序坞能不能在这块屏幕上浮出来。系统只让它出现在外侧的边上：程序坞那一侧的边和别的屏幕挨着
+    /// （比如程序坞在左边、外接屏摆在笔记本右边，外接屏的左边），或者没开「显示器具有单独的空间」时不是主屏幕，
+    /// 它都不会在这块屏幕上出来，这时不去碰边、也不给它留位置
+    static func canShow(on screen: NSScreen?) -> Bool {
+        let all = NSScreen.screens.map(\.frame)
+        guard let f = screen?.frame, all.count > 1 else { return true }
+        if !NSScreen.screensHaveSeparateSpaces && f != all.first { return false }
+        return edgeFree(f, others: all.filter { $0 != f }, side: orientation)
+    }
+
+    /// 屏幕 f（左下角为原点）程序坞那一侧的边没有和别的屏幕挨着
+    static func edgeFree(_ f: CGRect, others: [CGRect], side: String) -> Bool {
+        !others.contains { g in
+            switch side {
+            case "left": return abs(g.maxX - f.minX) < 1 && g.minY < f.maxY - 1 && g.maxY > f.minY + 1
+            case "right": return abs(g.minX - f.maxX) < 1 && g.minY < f.maxY - 1 && g.maxY > f.minY + 1
+            default: return abs(g.maxY - f.minY) < 1 && g.minX < f.maxX - 1 && g.maxX > f.minX + 1
+            }
+        }
+    }
 
     /// 原本自动隐藏的：让它像鼠标碰到边上一样滑出来。真鼠标不动，这个「碰边」只发给程序坞，别的 App 收不到
     static func reveal(on screen: NSScreen?) {
-        guard !revealed, dock != nil, autoHide, AXIsProcessTrusted() else { return }
+        guard !revealed, dock != nil, autoHide, AXIsProcessTrusted(), canShow(on: screen) else { return }
         revealed = true
         area = cgFrame(screen ?? NSScreen.screens[0])
         _ = appHook

@@ -60,12 +60,346 @@ final class MenuAction: NSObject {
     @objc func fire() { run() }
 }
 
+/// 显示器最高刷新率：60 Hz 的屏 60，ProMotion 120，电竞屏 144 / 165……启动台+ 自己控制的动画都按它跑满
+enum Refresh {
+    static func fps(_ screen: NSScreen?) -> Int { max(60, (screen ?? NSScreen.main)?.maximumFramesPerSecond ?? 60) }
+    static func range(_ screen: NSScreen?) -> CAFrameRateRange {
+        let m = Float(fps(screen))
+        return CAFrameRateRange(minimum: 60, maximum: m, preferred: m)
+    }
+    /// 和 CAMediaTimingFunction 一样的三次贝塞尔缓动（x → y）
+    static func bezier(_ p1x: Double, _ p1y: Double, _ p2x: Double, _ p2y: Double) -> (Double) -> Double {
+        let cx = 3 * p1x, bx = 3 * (p2x - p1x) - cx, ax = 1 - cx - bx
+        let cy = 3 * p1y, by = 3 * (p2y - p1y) - cy, ay = 1 - cy - by
+        return { x in
+            var t = x
+            for _ in 0..<8 {   // 牛顿法：从 x 反求 t
+                let d = (3 * ax * t + 2 * bx) * t + cx
+                if abs(d) < 1e-6 { break }
+                t -= (((ax * t + bx) * t + cx) * t - x) / d
+            }
+            t = min(1, max(0, t))
+            return ((ay * t + by) * t + cy) * t
+        }
+    }
+    static let easeOut = bezier(0, 0, 0.58, 1)
+    static let easeIn = bezier(0.42, 0, 1, 1)
+}
+
+/// 整个窗口淡入淡出：按这块显示器的最高刷新率一帧一帧改窗口透明度
+/// （系统自带的窗口渐变不保证跟上 120 / 144 Hz）；半路可以停，停在当时看到的样子
+final class WindowFader: NSObject {
+    private weak var window: NSWindow?
+    private var link: CADisplayLink?
+    private var from: CGFloat = 0, to: CGFloat = 0, start: CFTimeInterval = 0, duration: CFTimeInterval = 0
+    private var curve: (Double) -> Double = { $0 }
+    private var done: (() -> Void)?
+    init(_ w: NSWindow) { window = w }
+
+    func fade(to value: CGFloat, duration d: Double, curve c: @escaping (Double) -> Double, completion: (() -> Void)? = nil) {
+        stop()
+        guard let w = window else { return }
+        from = w.alphaValue
+        to = value
+        guard d > 0, abs(from - to) > 0.001, let screen = w.screen ?? NSScreen.main else {
+            w.alphaValue = value
+            completion?()
+            return
+        }
+        duration = d
+        curve = c
+        done = completion
+        start = CACurrentMediaTime()
+        let l = screen.displayLink(target: self, selector: #selector(tick(_:)))
+        l.preferredFrameRateRange = Refresh.range(screen)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    /// 停下（手势接手、反过来走）：透明度停在现在的样子，原来的收尾不再做
+    func stop() {
+        link?.invalidate()
+        link = nil
+        done = nil
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        guard let w = window else { stop(); return }
+        let t = min(1, max(0, (l.targetTimestamp - start) / duration))   // 按这一帧真正上屏的时间算，帧率多高都一样顺
+        w.alphaValue = from + (to - from) * CGFloat(curve(t))
+        if t >= 1 {
+            let d = done
+            stop()
+            d?()
+        }
+    }
+}
+
+/// 手指跟随按显示器刷新率出帧：触控板一秒报 125 次（M1 Air 实测，每 8 毫秒一次），和屏幕刷新不同步，144 Hz 屏上有的帧拿不到新位置、120 Hz 也会忽快忽慢一点。
+/// 高刷屏上每一帧都把画面往手指最新的位置贴过去（大约晚 10 毫秒），每一帧都有新位置；60 Hz 屏不用，直接跟手（和以前一样）
+final class FramePacer: NSObject {
+    private let apply: (CGFloat) -> Void
+    private var link: CADisplayLink?
+    private var target: CGFloat = 0, shown: CGFloat = 0, last: CFTimeInterval = 0, still = 0
+    init(_ apply: @escaping (CGFloat) -> Void) { self.apply = apply }
+
+    /// 手指的新位置
+    func push(_ v: CGFloat, screen: NSScreen?) {
+        target = v
+        guard let sc = screen ?? NSScreen.main, Refresh.fps(sc) > 60 else {
+            stop()
+            shown = v
+            apply(v)
+            return
+        }
+        still = 0
+        guard link == nil else { return }
+        shown = v   // 刚开始：先直接到手指那里
+        apply(v)
+        last = CACurrentMediaTime()
+        let l = sc.displayLink(target: self, selector: #selector(tick(_:)))
+        l.preferredFrameRateRange = Refresh.range(sc)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    /// 停下：画面停在现在的样子（接下来交给松手后的动画）
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func tick(_ l: CADisplayLink) {
+        let now = l.targetTimestamp
+        let dt = max(0, now - last)
+        last = now
+        shown += (target - shown) * CGFloat(1 - exp(-dt / 0.010))
+        if abs(target - shown) < 0.0005 { shown = target; still += 1 } else { still = 0 }
+        apply(shown)
+        if still > 30 { stop() }   // 手指停住一会儿：先歇着，再动时重新开始
+    }
+}
+
+/// 图标网格那一层：左右翻页、文件夹 / 搜索时变糊变暗，都交给系统的图层动画。
+/// 动画在系统的渲染进程里按屏幕刷新率跑（5K 外接屏、120 Hz 屏都一样顺），主线程忙一下也不掉帧；里面的 SwiftUI 网格只在图标真变了才重画
+final class PagerView: NSView {
+    private var offset: CGFloat = 0     // 往左挪了多少点（第 n 页 = n 个屏幕宽）
+    private var dim: CGFloat = 0        // 0 = 清楚；1 = 开着文件夹 / 搜索时那样糊、暗
+    private var blur: NSObject?         // 系统的高斯模糊：要糊的时候才挂上，平时不挂，翻页不多花力气
+    private var dimGen = 0
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true     // 只画屏幕这一块：别的页在屏幕外面，糊的时候也只算这一块
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private var rate: CAFrameRateRange { Refresh.range(window?.screen) }   // 按所在显示器的最高刷新率跑
+
+    /// 现在屏幕上看到的位置（动画半路上也准）
+    var shownOffset: CGFloat {
+        guard let l = layer else { return offset }
+        return -((l.presentation() ?? l).sublayerTransform.m41)
+    }
+
+    private func put(_ x: CGFloat) {
+        offset = x
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.sublayerTransform = CATransform3DMakeTranslation(-x, 0, 0)
+        CATransaction.commit()
+    }
+
+    /// 马上挪到 x（手指拖着、打开前摆好）
+    func set(_ x: CGFloat) {
+        layer?.removeAnimation(forKey: "page")
+        put(x)
+    }
+
+    /// 弹簧滑到 x：从现在看到的位置出发，接上手指松开时的速度（点 / 秒，往右为正），慢慢减速停稳，带一点点回弹
+    func slide(to x: CGFloat, velocity: CGFloat) {
+        guard let l = layer else { return }
+        let from = shownOffset
+        l.removeAnimation(forKey: "page")
+        put(x)
+        guard abs(from - x) > 0.5 else { return }
+        let a: CABasicAnimation
+        if SystemLook.reduceMotion {
+            a = CABasicAnimation()
+            a.duration = 0.2
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        } else {
+            let sp = CASpringAnimation(perceptualDuration: 0.5, bounce: 0.1)
+            // 速度换算成「每秒走完全程的几倍」：页面往左走时位移在变小
+            sp.initialVelocity = max(-20, min(20, velocity / (from - x)))
+            sp.duration = sp.settlingDuration
+            a = sp
+        }
+        a.keyPath = "sublayerTransform.translation.x"
+        a.fromValue = -from
+        a.toValue = -x
+        a.preferredFrameRateRange = rate
+        l.add(a, forKey: "page")
+    }
+
+    /// 变糊变暗：p = 1 时糊 16 点、暗到 45%（和以前一样）。animated = false 时马上到（跟着手指走的时候）
+    func setDim(_ p: CGFloat, animated: Bool) {
+        guard let l = layer else { return }
+        let p = max(0, min(1, p))
+        guard p != dim else { return }
+        let fromOpacity = (l.presentation() ?? l).opacity
+        let fromRadius = (l.presentation()?.value(forKeyPath: "filters.blur.inputRadius") as? CGFloat) ?? 16 * dim
+        dim = p
+        dimGen += 1
+        if p > 0 || animated { attachBlur() }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.opacity = Float(1 - 0.55 * p)
+        if blur != nil { l.setValue(16 * p, forKeyPath: "filters.blur.inputRadius") }
+        CATransaction.commit()
+        guard animated else { if p == 0 { detachBlur() }; return }
+        let gen = dimGen
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.dimGen == gen, self.dim == 0 else { return }
+            self.detachBlur()   // 清楚了就把模糊摘掉，翻页时不白算
+        }
+        func anim(_ key: String, _ from: Any, _ to: Any) {
+            let a = CASpringAnimation(perceptualDuration: 0.32, bounce: 0)
+            a.duration = a.settlingDuration
+            a.keyPath = key
+            a.fromValue = from
+            a.toValue = to
+            a.preferredFrameRateRange = rate
+            l.add(a, forKey: key)
+        }
+        anim("opacity", fromOpacity, Float(1 - 0.55 * p))
+        if blur != nil { anim("filters.blur.inputRadius", fromRadius, 16 * p) }
+        CATransaction.commit()
+    }
+
+    private func attachBlur() {
+        guard blur == nil, let l = layer, let f = Self.makeBlur() else { return }
+        blur = f
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.filters = [f]
+        CATransaction.commit()
+    }
+    private func detachBlur() {
+        guard blur != nil, let l = layer else { return }
+        blur = nil
+        l.removeAnimation(forKey: "filters.blur.inputRadius")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        l.filters = nil
+        CATransaction.commit()
+    }
+
+    /// 系统图层自带的高斯模糊（和 SwiftUI 的 .blur 是同一个，但这里由系统动画直接改半径，不用每帧重画）
+    private static func makeBlur() -> NSObject? {
+        guard let cls = NSClassFromString("CAFilter") else { return nil }
+        let sel = NSSelectorFromString("filterWithType:")
+        guard (cls as AnyObject).responds(to: sel),
+              let f = (cls as AnyObject).perform(sel, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return nil }
+        f.setValue("blur", forKey: "name")
+        f.setValue(0, forKey: "inputRadius")   // 不开「边缘补齐」：图标层大部分是透明的，开了透明处会被放大成灰块、马赛克
+        return f
+    }
+}
+
+/// Siri AI：27.2 起系统的聚焦换成了它（系统 App「Siri AI」，平时按 ⌘空格 叫出来）。
+/// ⌘空格 归启动台+ 时，由这里替你按一下系统的 ⌘空格 把它叫出来；要问的话先放进去再回车
+enum SiriAI {
+    static let path = "/System/Applications/Siri AI.app"
+    static let available = FileManager.default.fileExists(atPath: path)
+    static let icon: NSImage = NSWorkspace.shared.icon(forFile: path)
+
+    /// Siri AI 开着（装了，而且「Apple 智能与 Siri」里没关掉）；没开就用普通 Siri
+    static var enabled: Bool {
+        guard available else { return false }
+        let domain = "com.apple.siri.generativeassistantsettings" as CFString
+        CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue("isEnabled" as CFString, domain) as? Bool) ?? true
+    }
+    /// 叫出普通 Siri：和点菜单栏的 Siri 一样，打开系统的 Siri App
+    static func wakeSiri() {
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Siri.app"), configuration: NSWorkspace.OpenConfiguration())
+    }
+    /// 桌面上浮着 Siri AI 的输入框，或者普通 Siri 正在最前面
+    static var isUp: Bool { shown || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.Siri" }
+    /// Siri 自己的 App：关掉启动台后不把焦点还给它们
+    static let bundleIDs: Set<String> = ["com.apple.campo", "com.apple.Siri"]
+
+    /// 发一下按键：从键盘钩子后面发出去，启动台+ 自己的钩子收不到，直接到系统
+    private static func key(_ code: CGKeyCode, _ flags: CGEventFlags) {
+        let src = CGEventSource(stateID: .privateState)
+        guard let d = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+              let u = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else { return }
+        d.flags = flags
+        u.flags = flags
+        d.post(tap: .cgSessionEventTap)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { u.post(tap: .cgSessionEventTap) }
+    }
+
+    static func pressCmdSpace() { key(49, .maskCommand) }
+
+    /// Siri AI 的输入框出来了没有（它的窗口在普通窗口上面）。只认 Siri AI 自己（com.apple.campo）：
+    /// 开了 Siri AI 以后系统的 Siri（com.apple.Siri）在屏幕右边常驻一个看不见的窗口，不能算
+    static var shown: Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { w in
+            guard (w[kCGWindowLayer as String] as? Int ?? 0) > 0, let pid = w[kCGWindowOwnerPID as String] as? pid_t else { return false }
+            return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.campo"
+        }
+    }
+
+    /// 等输入框出来（最多 1.5 秒），把 text 粘进去回车提问。借一下剪贴板（标成临时的，最近拷贝不记），用完放回原来的
+    static func ask(_ text: String, tries: Int = 30) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            if !shown {
+                if tries > 0 { ask(text, tries: tries - 1) } else { Store.log("问 Siri AI：等了 1.5 秒输入框没出来") }
+                return
+            }
+            let pb = NSPasteboard.general
+            let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+            let saved: [NSPasteboardItem] = (pb.pasteboardItems ?? []).map { old in
+                let n = NSPasteboardItem()
+                for t in old.types { if let d = old.data(forType: t) { n.setData(d, forType: t) } }
+                n.setData(Data(), forType: transient)
+                return n
+            }
+            pb.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            item.setData(Data(), forType: transient)
+            pb.writeObjects([item])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                key(9, .maskCommand)   // ⌘V
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    key(36, [])        // 回车：提问
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        pb.clearContents()
+                        if !saved.isEmpty { pb.writeObjects(saved) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 final class Controller: NSObject, NSApplicationDelegate {
     let settings = AppSettings.shared
     lazy var state = LauncherState(settings: settings)
 
     var win: LauncherWindow!
     private var content: NSView!   // 图标、搜索框这一层（背景在它下面）：打开时比背景晚一点出来，关闭时早一点消失
+    private var pager: PagerView?  // 图标网格（content 里最下面那层）
+    private lazy var winFader = WindowFader(win)   // 整个窗口淡入淡出（按显示器最高刷新率逐帧推）
+    // 手指跟随在高刷屏上按屏幕刷新率出帧：捏合开关启动台、双指翻页
+    private lazy var progressPacer = FramePacer { [weak self] p in self?.applyProgress(p) }
+    private lazy var pagePacer = FramePacer { [weak self] x in self?.pager?.set(x) }
     var settingsWindow: NSWindow?
     private(set) var visible = false
     private var shownAt = Date.distantPast
@@ -74,23 +408,34 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var press: Press?
     private var longPressTimer: Timer?
     private var scrollAccum: CGFloat = 0
-    private var lastScrollDelta: CGFloat = 0
-    /// 这一下双指滑动是什么：还没看出来 / 翻页 / 往下拉（进搜索框）/ 往上推（打开最近拷贝）/ 最近拷贝开着时往下拉（收起）/ 拉完了（剩下的不管）
-    private enum SwipeKind { case undecided, page, pull, push, fold, done }
+    private var swipeVel = VelocityTracker()
+    /// 这一下双指滑动是什么：还没看出来 / 翻页 / 上下滑（打开 Siri AI）/ 最近拷贝开着时上下滑（收起）/ 滑完了（剩下的不管）
+    private enum SwipeKind { case undecided, page, pull, fold, done }
     private var swipeKind = SwipeKind.undecided
     /// 启动台正在打开 / 关闭：手势还没走完、捏合的手指还没全抬起来，或者刚打开不到 0.35 秒。
-    /// 这时开始的双指滑（上下拉搜索、推最近拷贝，左右翻页）整段不管，免得手指抬起时顺带滑一下就误触发
+    /// 这时开始的双指滑（上下滑开 Siri AI，左右翻页）整段不管，免得手指抬起时顺带滑一下就误触发
     private var settling: Bool {
         interactive != nil || SwipeGuard.isOn(.pinch) || Date().timeIntervalSince(shownAt) < 0.35
     }
     private var swipeSum = CGPoint.zero   // 这一下手指走了多远（手指方向，往右、往下为正）
-    private static let pullSpring = Animation.spring(response: 0.26, dampingFraction: 0.72)   // 搜索框弹回去：快、带一点点回弹
+    /// 最近拷贝没滑够就松手：列表弹回去，冲过头再弹一两下才停；开了「减弱动态效果」就不弹
+    private static var pullSpring: Animation {
+        SystemLook.reduceMotion ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.48)
+    }
+    /// 上下滑到 Siri AI 算不算数（触控板双指、触控屏手指同一套）。中途界面不动，所以门槛低、一下就切：
+    /// 照苹果「流畅界面」的做法看投影：已经滑的 + 按现在的速度惯性还会滑多远（系统「快」减速 0.99 → 速度 × 0.099 秒），够 30 点就算；
+    /// 慢慢滑满 30 点、或者滑一小段（8 点以上）轻快一甩都能切过去
+    private static func pullCommits(_ y: CGFloat, _ v: CGFloat) -> Bool {
+        let projected = y + v * 0.099
+        return abs(y) > 30 || (abs(y) > 8 && abs(projected) > 30 && (projected > 0) == (y > 0))
+    }
     private var lastWheel = Date.distantPast
     private var editByOption = false
     private var dockDragApps: [AppInfo] = []   // 正在拖进程序坞的 App（一起拖的可以有好几个）
     private let launchedAt = Date()
     private var quickRelaunch = false       // 系统设置开了权限后让我们「退出并重新打开」：退出时不把程序坞、手势还回去，马上回来
     private var guideWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
 
     // MARK: 启动
 
@@ -147,6 +492,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         applyGesture()
         applySwitcher()
         applySpotlight()
+        applyClipKey()
         applyKeyMap()
         appliedData = settings.data
         ClipboardHistory.shared.start()
@@ -187,12 +533,17 @@ final class Controller: NSObject, NSApplicationDelegate {
         lastOtherApp = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  a != NSRunningApplication.current else { return }
+                  a != NSRunningApplication.current, !SiriAI.bundleIDs.contains(a.bundleIdentifier ?? "") else { return }   // Siri 的浮窗不算
             self?.lastOtherApp = a
         }
-        if settings.data.replaceSystem && !settings.data.didTakeOver { askTakeOver() } else { lastReplace = settings.data.replaceSystem }
-        askLoginIfNeeded()
-        askPermissionsIfNeeded()
+        // 第一次装好打开：出欢迎页（介绍 + 选哪些接管 + 权限），选完才接管；以后打开一律不弹页面
+        if settings.data.replaceSystem && !settings.data.didTakeOver && inApplications {
+            showWelcome(replay: false)
+        } else {
+            lastReplace = settings.data.replaceSystem
+            askLoginIfNeeded()
+            askPermissionsIfNeeded()
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.spaceChanged()
         }
@@ -220,7 +571,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 缺重要权限（辅助功能）时弹一次权限引导；这个版本里点过「以后再说」就不弹
     private func showGuideIfNeeded(force: Bool = false) {
         Permissions.clearStale()   // 换了新版、旧的「允许」不算数了：先清掉，下面的引导让用户重新打开一次
-        guard inApplications, Permissions.missingImportant, force || settings.data.guideDismissed != Self.version else { return }
+        guard inApplications, Permissions.missingImportant, force || settings.data.guideDismissed != Self.version,
+              welcomeWindow?.isVisible != true else { return }   // 欢迎页开着：权限在它的第 2 页
         if guideWindow == nil {
             let host = NSHostingView(rootView: PermissionGuideView { [weak self] later in
                 guard let self else { return }
@@ -352,13 +704,22 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.isReleasedWhenClosed = false
         win.animationBehavior = .none
         win.acceptsMouseMovedEvents = true
+        applyGlassLook()
         // 背景（系统液态玻璃）和图标分两层：整个窗口淡入的同时，图标那层再单独淡入，
         // 刚开始窗口还半透明时图标几乎看不见，不会和桌面叠在一起显得发虚，也看不到图标缩放时的位移
         let base = NSView(frame: NSRect(origin: .zero, size: frame.size))
         base.autoresizingMask = [.width, .height]
         base.addSubview(Self.host(base.bounds, LauncherBackground(s: state)))
-        content = Self.host(base.bounds, LauncherView(s: state))
+        // 图标层：下面是图标网格（PagerView 用系统动画左右滑、变糊变暗），上面是搜索框、页码点、文件夹、拖着的图标
+        content = NSView(frame: base.bounds)
+        content.autoresizingMask = [.width, .height]
         content.wantsLayer = true
+        let pg = PagerView(frame: content.bounds)
+        pg.autoresizingMask = [.width, .height]
+        pg.addSubview(Self.host(pg.bounds, GridLayer(s: state)))
+        content.addSubview(pg)
+        pager = pg
+        content.addSubview(Self.host(content.bounds, LauncherView(s: state)))
         base.addSubview(content)
         win.contentView = base
         win.onComposing = { [weak self] m in
@@ -384,7 +745,11 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 收起来：不在屏幕上留任何窗口（否则切换全屏 App 时系统会把启动台+ 当成当前 App）
     private func park() {
+        progressPacer.stop()
+        pagePacer.stop()
+        winFader.stop()
         win.alphaValue = 0
+        content.layer?.removeAllAnimations()
         content.alphaValue = 0
         win.ignoresMouseEvents = true
         win.orderOut(nil)
@@ -420,6 +785,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         g.left = l
         g.right = r
         g.bottom = b
+        g.autoFit(cols: settings.data.pageCols, rows: settings.data.pageRows)
         if g != state.geo {
             let perChanged = g.perPage != state.geo.perPage
             state.geo = g
@@ -431,6 +797,50 @@ final class Controller: NSObject, NSApplicationDelegate {
         updateGeo(for: screen)
         let f = screen.frame
         if win.frame != f { win.setFrame(f, display: false) }
+        pageJump()   // 屏幕宽度变了：第几页对应的位置也跟着变
+    }
+
+    /// 深色玻璃：启动台窗口一直用系统的深色样子（玻璃、搜索框、文件夹、搜索列表都变成深色透明玻璃，字是白的）；关掉就跟着系统
+    private func applyGlassLook() {
+        win?.appearance = settings.data.darkGlass ? NSAppearance(named: .darkAqua) : nil
+        if visible, let w = win { state.refreshLabelInk(screen: w.frame, below: CGWindowID(w.windowNumber), on: w.screen) }
+    }
+
+    // MARK: 翻页、变糊变暗（图标网格那层的系统动画）
+
+    /// 换页了（翻页、拖着图标碰边、整理后跳到某页）：弹簧滑过去
+    func pageChanged() {
+        pagePacer.stop()
+        pager?.slide(to: CGFloat(state.currentPage) * state.geo.W - state.pageDrag, velocity: 0)
+        previewFollow()   // 翻页后选中的换了一个：预览跟着换
+    }
+    /// 手指拖着：马上跟到手指的位置
+    func pageFollow() {
+        pagePacer.push(CGFloat(state.currentPage) * state.geo.W - state.pageDrag, screen: win?.screen)
+    }
+    /// 松手：弹簧回到这一页（或翻到的那页），接上手指的速度
+    func pageSettle(velocity: CGFloat) {
+        pagePacer.stop()
+        pager?.slide(to: CGFloat(state.currentPage) * state.geo.W - state.pageDrag, velocity: velocity)
+    }
+    /// 不要动画，直接摆好（打开前、关掉后、换屏幕）
+    func pageJump() {
+        pagePacer.stop()
+        pager?.set(CGFloat(state.currentPage) * state.geo.W - state.pageDrag)
+    }
+    /// 还在滑的半路上手指又放上来：停在现在看到的位置，返回它相对这一页偏了多少（接着拖就从这里开始）
+    private func pageGrab() -> CGFloat {
+        guard let pager else { return 0 }
+        pagePacer.stop()
+        let shown = pager.shownOffset
+        pager.set(shown)
+        return CGFloat(state.currentPage) * state.geo.W - shown
+    }
+    /// 开着文件夹、在搜索、最近拷贝开着：背后的图标变糊变暗
+    func syncDim(animated: Bool = true) {
+        let s = state
+        let p: CGFloat = s.openFolderID != nil || s.searching ? 1 : (s.clipOpen ? 1 - s.clipFold : 0)
+        pager?.setDim(p, animated: animated && visible)
     }
 
     private func screenUnderMouse() -> NSScreen {
@@ -438,20 +848,132 @@ final class Controller: NSObject, NSApplicationDelegate {
         return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
-    // MARK: 显示 / 隐藏
-
-    func toggle() { visible && interactive == nil ? hide() : show() }
-
-    /// ⌘空格：按一下打开启动台，再按一下关掉（和其他打开方式一样，先是方向键选 App）
-    func showSpotlight() {
-        if visible && interactive == nil { hide(); return }
-        show()
+    /// 焦点显示器：菜单栏亮着的那块（正在用的那块，和系统的聚焦搜索出现在同一块）。问不到就用鼠标所在的
+    private func focusedScreen() -> NSScreen {
+        if let conn = Self.skyConn, let active = Self.activeDisplay,
+           let id = active(conn())?.takeRetainedValue() as String?,
+           let s = NSScreen.screens.first(where: { Self.displayUUID($0)?.caseInsensitiveCompare(id) == .orderedSame }) {
+            return s
+        }
+        return screenUnderMouse()
+    }
+    private typealias ConnFn = @convention(c) () -> Int32
+    private typealias ActiveDisplayFn = @convention(c) (Int32) -> Unmanaged<CFString>?
+    private static let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+    private static let skyConn: ConnFn? = sky.flatMap { dlsym($0, "SLSMainConnectionID") }.map { unsafeBitCast($0, to: ConnFn.self) }
+    private static let activeDisplay: ActiveDisplayFn? = sky.flatMap { dlsym($0, "SLSCopyActiveMenuBarDisplayIdentifier") }.map { unsafeBitCast($0, to: ActiveDisplayFn.self) }
+    private static func displayUUID(_ s: NSScreen) -> String? {
+        guard let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let u = CGDisplayCreateUUIDFromDisplayID(n.uint32Value)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, u) as String
     }
 
-    /// search = true：一打开就在搜索框里（⌘空格）；否则方向键在图标里选
-    func show(search: Bool = false) {
+    // MARK: 显示 / 隐藏
+
+    /// ⌘空格：按一下打开启动台，再按一下关掉（和其他打开方式一样，先是方向键选 App）。开在焦点显示器上
+    func showSpotlight() {
+        // 桌面上浮着 Siri AI / Siri（启动台里双指上下滑叫出来的）：这一下 ⌘空格 是把它收起来，不开启动台。这样一路循环：
+        // ⌘空格 开启动台 → 双指上下滑切到 Siri AI → ⌘空格 收起 Siri AI → ⌘空格 再开启动台
+        if !visible, SiriAI.isUp { closeSiri(); return }
+        if visible && interactive == nil { hide(); return }
+        show(on: focusedScreen())
+    }
+
+    /// 收起浮着的 Siri AI / Siri：Siri AI 和系统一样用 ⌘空格 开关；普通 Siri 把焦点还给原来的 App 它就收起来
+    private func closeSiri() {
+        if SiriAI.shown {
+            pressSystemCmdSpace()
+        } else if let a = lastOtherApp, !a.isTerminated, a.activate(options: []) {
+        } else {
+            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
+        }
+    }
+
+    /// 替你按一下系统的 ⌘空格（开 / 关 Siri AI）：发在启动台+ 的键盘钩子后面，钩子收不到；备用快捷键会截它，先撤掉。
+    /// 27.2 起 Siri AI 只认系统「聚焦搜索」这个快捷键开关（平时被启动台+ 关着）：按的这一下临时打开，0.6 秒后关回去、备用快捷键装回
+    private func pressSystemCmdSpace() {
+        HotKeys.unregister(130)
+        Switcher.symbolic(64, true)
+        SiriAI.pressCmdSpace()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.applySpotlight() }
+    }
+
+    /// 「最近拷贝」快捷键：按一下打开启动台直接进最近拷贝（开在焦点显示器上），再按一下关掉
+    func showClipboard() {
+        if visible && interactive == nil && state.clipOpen { hide(); return }
+        let fresh = !visible
+        show(search: true, on: focusedScreen())
+        if fresh { state.openedForClips = true }
+        state.query = ""
+        state.searchField?.stringValue = ""
+        state.openClips()
+    }
+
+    /// 启动台里双指上下滑够了（触控屏上手指上下划）：触控板轻震一下，启动台顺着手指的方向滑走，同时打开 Siri AI。
+    /// y：手指这一下走了多远（往下为正），v：松手 / 够数那一刻的速度（点 / 秒）
+    private func pullDone(_ y: CGFloat, _ v: CGFloat) {
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)   // 系统最明显的那种轻震
+        // 滑走多远看手速：慢慢滑 16 点，甩得越快滑得越远，最多 44 点
+        let drift = min(44, max(16, abs(v) * 0.05)) * (y < 0 ? -1 : 1)
+        askSiri(nil, drift: drift)
+    }
+
+    /// 交给系统的 Siri AI：关掉启动台，替你按一下系统的 ⌘空格；text 不空就把它放进 Siri AI 并提问。
+    /// drift：双指滑过来的，启动台顺着手指滑走多远（点，往下为正）；空格、Tab 叫的是 0，原地缩一点淡掉
+    func askSiri(_ text: String?, drift: CGFloat = 0) {
+        let useAI = SiriAI.enabled   // 没开 Siri AI：叫普通 Siri
+        let wasActive = NSApp.isActive
+        hide(.siri(drift))   // 启动台很快退开的同时 Siri AI 出来，接得上
+        let go = { [weak self] in
+            guard let self else { return }
+            if useAI {
+                self.siriCalledAt = Date()
+                self.pressSystemCmdSpace()
+                if let t = text?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { SiriAI.ask(t) }
+            } else {
+                SiriAI.wakeSiri()
+            }
+        }
+        // 等焦点还给原来的 App 再叫（Siri AI 和聚焦一样，一换前台 App 就自己收起来）：焦点一还完马上叫，最多等 0.3 秒
+        if wasActive { afterResignActive(timeout: 0.3, go) } else { go() }
+    }
+
+    /// 打开启动台时 Siri AI 的输入条还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⇧⌘V 打开）：把它收起来，
+    /// 两个浮在一起不好看、功能也冲突（2026-12-01 我要的）。看它在不在要问窗口服务器（几毫秒），放后台问，不耽误打开；
+    /// 刚叫了 Siri AI 还没出来（0.6 秒内）就又打开启动台：等它出来再看一次
+    private var siriCalledAt = Date.distantPast
+    private func dismissSiriForShow() {
+        let check = { [weak self] in
+            DispatchQueue.global(qos: .userInteractive).async {
+                guard SiriAI.shown else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.visible, SiriAI.shown else { return }
+                    self.pressSystemCmdSpace()   // Siri AI 用系统 ⌘空格 开关：按一下收起
+                }
+            }
+        }
+        check()
+        if Date().timeIntervalSince(siriCalledAt) < 0.6 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: check) }
+    }
+
+    /// 启动台+ 一交出前台（焦点还给原来的 App）就做；超时还没交出也做
+    private func afterResignActive(timeout: Double, _ work: @escaping () -> Void) {
+        var token: NSObjectProtocol?
+        var done = false
+        let fire = {
+            guard !done else { return }
+            done = true
+            if let t = token { NotificationCenter.default.removeObserver(t) }
+            work()
+        }
+        token = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in fire() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { fire() }
+    }
+
+    /// search = true：一打开就在搜索框里（⌘空格）；否则方向键在图标里选。screen：开在哪块屏幕，不给就是鼠标所在的那块
+    func show(search: Bool = false, on screen: NSScreen? = nil) {
         if !visible {
-            beginShow()
+            beginShow(on: screen)
             state.openedForSearch = search
             state.searchActive = search
         } else if search {
@@ -466,7 +988,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if state.searchActive, let f = state.searchField { win.makeFirstResponder(f) } else { win.makeFirstResponder(nil) }
     }
 
-    /// 按空格或直接打字：搜索框出来，光标进去
+    /// 直接打字、按回车：搜索框出来，光标进去
     private func enterSearch() {
         state.searchActive = true
         focusSearchField()
@@ -493,23 +1015,26 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.makeFirstResponder(nil)
     }
 
-    /// 准备好、摆到最前面，但还是透明的（进度 0）。手势会接着一点点把它拉出来
-    private func beginShow() {
+    /// 准备好、摆到最前面，但还是透明的（进度 0）。手势会接着一点点把它拉出来。
+    /// 开在哪块屏幕：⌘空格 给的是焦点显示器；点程序坞、手势打开的用鼠标所在的那块
+    private func beginShow(on target: NSScreen? = nil) {
         visible = true
+        dismissSiriForShow()
         SwipeGuard.engage()   // 开着时系统的四指上下滑先关掉，张开手势关的时候不会误开调度中心（左右滑不关，三指不碰）
         shownAt = Date()
         swipeKind = .done   // 打开前就开始的双指滑（在别的 App 里滑到一半）不算启动台的，等下一次重新放手指
         desktopShownAt = nil
         // 从程序坞点开时系统已经先把启动台+ 切到前台了，所以用「最近一个别的 App」
-        if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current {
+        if let front = NSWorkspace.shared.frontmostApplication, front != NSRunningApplication.current, !SiriAI.bundleIDs.contains(front.bundleIdentifier ?? "") {
             previousApp = front
         } else {
             previousApp = lastOtherApp
         }
         state.prepareForShow()
-        dockReserve = DockControl.willReveal   // 手势打开时等图标清楚了再显示程序坞，跟着一起进退
+        let screen = target ?? screenUnderMouse()
+        dockReserve = DockControl.willReveal(on: screen)   // 手势打开时等图标清楚了再显示程序坞，跟着一起进退
         if !settings.data.showMenuBar { MenuBarControl.set(shown: false) }   // 不显示菜单栏：一打开就让系统把它藏起来
-        layout(on: screenUnderMouse())
+        layout(on: screen)
         state.rescan()
         state.refreshBadges()
         state.appear.exitScale = SystemLook.reduceMotion ? 1 : 1.05   // 从稍大一点收进来，幅度小、不晃眼
@@ -536,14 +1061,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         if !visible || settings.data.showMenuBar { MenuBarControl.set(shown: nil) }
     }
 
-    private func setProgress(_ p: CGFloat) {
-        content.layer?.removeAllAnimations()   // 手势接手：停掉还在跑的淡入淡出，跟着手指走
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0
-            win.animator().alphaValue = p
-        }
-        content.alphaValue = p   // 图标层再乘一次：手势拉到一半时背景先出来，图标后出来
+    /// 打开进度（0 收起 ～ 1 完全打开）。paced：手指在拖（高刷屏上按屏幕刷新率出帧）
+    private func setProgress(_ p: CGFloat, paced: Bool = false) {
         state.appear.progress = p
+        if paced {
+            progressPacer.push(p, screen: win.screen ?? screenUnderMouse())
+        } else {
+            progressPacer.stop()
+            applyProgress(p)
+        }
+    }
+    private func applyProgress(_ p: CGFloat) {
+        content.layer?.removeAllAnimations()   // 手势接手：停掉还在跑的淡入淡出，跟着手指走
+        winFader.stop()
+        win.alphaValue = p
+        content.alphaValue = p   // 图标层再乘一次：手势拉到一半时背景先出来，图标后出来
         setScale(scaleTransform(p))
     }
 
@@ -559,6 +1091,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 子图层的变换以图层的锚点为原点
         let dx = ax - layer.anchorPoint.x * b.width, dy = ay - layer.anchorPoint.y * b.height
         var t = CATransform3DMakeTranslation(dx, dy, 0)
+        t = CATransform3DScale(t, s, s, 1)
+        return CATransform3DTranslate(t, -dx, -dy, 0)
+    }
+
+    /// 切到 Siri AI 时图标层最后的样子：以图标区中间为中心缩到 0.96，再顺着手指挪 drift 点（往下为正）
+    private func siriExitTransform(_ drift: CGFloat) -> CATransform3D {
+        guard let layer = content.layer else { return CATransform3DIdentity }
+        let b = layer.bounds, a = state.geo.zoomAnchor, s: CGFloat = 0.96
+        let ax = a.x * b.width, ay = layer.isGeometryFlipped ? a.y * b.height : b.height - a.y * b.height
+        let dx = ax - layer.anchorPoint.x * b.width, dy = ay - layer.anchorPoint.y * b.height
+        let move = layer.isGeometryFlipped ? drift : -drift
+        var t = CATransform3DMakeTranslation(dx, dy + move, 0)
         t = CATransform3DScale(t, s, s, 1)
         return CATransform3DTranslate(t, -dx, -dy, 0)
     }
@@ -581,11 +1125,28 @@ final class Controller: NSObject, NSApplicationDelegate {
         anim.keyPath = "sublayerTransform"
         anim.fromValue = NSValue(caTransform3D: from)
         anim.toValue = NSValue(caTransform3D: to)
+        anim.preferredFrameRateRange = Refresh.range(win.screen)   // 按显示器最高刷新率跑
         layer.add(anim, forKey: "appearScale")
+    }
+
+    /// 图标层淡入淡出：从现在看到的透明度接着走，按显示器最高刷新率跑
+    private func fadeContent(to v: CGFloat, duration: Double, _ timing: CAMediaTimingFunctionName) {
+        guard let layer = content.layer else { content.alphaValue = v; return }
+        let from = (layer.presentation() ?? layer).opacity
+        layer.removeAnimation(forKey: "fade")
+        content.alphaValue = v
+        let a = CABasicAnimation(keyPath: "opacity")
+        a.fromValue = from
+        a.toValue = Float(v)
+        a.duration = duration
+        a.timingFunction = CAMediaTimingFunction(name: timing)
+        a.preferredFrameRateRange = Refresh.range(win.screen)
+        layer.add(a, forKey: "fade")
     }
 
     /// 停在现在看到的透明度上（动画进行到一半被打断时用），接下来的动画从这里接着走
     private func freezeAlpha() {
+        progressPacer.stop()   // 手指跟随停在现在的样子，接下来交给动画
         if let layer = content.layer {
             let pres = layer.presentation()
             let shown = CGFloat(pres?.opacity ?? layer.opacity)
@@ -594,11 +1155,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             content.alphaValue = shown
             setScale(scale)
         }
-        let a = win.alphaValue
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0
-            win.animator().alphaValue = a
-        }
+        winFader.stop()   // 窗口透明度停在现在的样子
     }
 
     /// 完成显示：从当前进度顺滑地走到完全显示
@@ -613,16 +1170,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         ensureFront(tries: 6)
         let remain = 1 - state.appear.progress
         freezeAlpha()
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.06 + 0.1 * Double(remain)   // 渐显短一点，少透出后面的桌面
-            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            win.animator().alphaValue = 1
-        }
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.16 + 0.08 * Double(remain)   // 图标比背景晚一点点出来
-            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            content.animator().alphaValue = 1
-        }
+        winFader.fade(to: 1, duration: 0.06 + 0.1 * Double(remain), curve: Refresh.easeOut)   // 渐显短一点，少透出后面的桌面
+        fadeContent(to: 1, duration: 0.16 + 0.08 * Double(remain), .easeOut)                  // 图标比背景晚一点点出来
         state.appear.progress = 1
         let spring = CASpringAnimation(perceptualDuration: 0.22 + 0.1 * Double(remain), bounce: 0.14)
         spring.duration = spring.settlingDuration
@@ -645,7 +1194,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    enum HideStyle { case dismiss, launch, instant }
+    /// siri：切到 Siri AI，带启动台顺着手指滑走多远（点，往下为正；空格、Tab 叫的是 0）
+    enum HideStyle: Equatable { case dismiss, launch, instant, siri(CGFloat) }
 
     func hide(animated: Bool = true, deactivate: Bool = true) {
         hide(animated ? .dismiss : .instant, deactivate: deactivate)
@@ -679,6 +1229,22 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.dockReserve = false
         }
         if style == .instant { finish(); return }
+        if case .siri(let drift) = style {
+            // 切到 Siri AI：图标层顺着手指的方向滑走、微微往后缩，一开始就最快（接住手指的速度）、越走越慢，0.2 秒淡掉；
+            // 背景玻璃留得稍久（先慢后快，0.32 秒）：实测启动台+ 交出去只要 20 毫秒，Siri AI 自己要约 0.2 秒才出来，
+            // 那时背景还剩四成，正好接上它的输入条，中间不空。全部按显示器最高刷新率跑
+            state.appear.progress = 0
+            freezeAlpha()
+            if !SystemLook.reduceMotion {
+                let out = CABasicAnimation()
+                out.duration = 0.28
+                out.timingFunction = CAMediaTimingFunction(controlPoints: 0.15, 0.6, 0.3, 1)
+                animateScale(to: siriExitTransform(drift), out)
+            }
+            fadeContent(to: 0, duration: 0.2, .easeOut)
+            winFader.fade(to: 0, duration: 0.32, curve: Refresh.bezier(0.4, 0, 0.6, 1), completion: finish)
+            return
+        }
         let launch = style == .launch
         let p = Double(max(0.2, state.appear.progress))
         let dur = (launch ? 0.22 : 0.16) * p
@@ -689,12 +1255,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         out.duration = dur
         out.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.9, 0.6)
         animateScale(to: scaleTransform(0), out)
-        NSAnimationContext.runAnimationGroup({ c in
-            c.duration = dur
-            c.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            win.animator().alphaValue = 0
-            content.animator().alphaValue = 0
-        }, completionHandler: finish)
+        fadeContent(to: 0, duration: dur, .easeIn)
+        winFader.fade(to: 0, duration: dur, curve: Refresh.easeIn, completion: finish)
     }
 
     /// 启动台已经关了、手指也都离开触控板：还原系统的三指 / 四指滑动（手指还在就过一会儿再看）
@@ -726,6 +1288,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private var gestureUsed = false      // 这一下手势已经用掉了（显示桌面这种一下子的动作）
     private var desktopShownAt: Date?    // 用张开手势显示了桌面；再捏合就把窗口收回来
+    private var siriUpThisGesture: Bool? // 这一下张开开始时 Siri AI 是不是浮着（只查一次）
 
     private func gestureUpdate(_ v: CGFloat) {
         // 没代替系统启动台时，合拢 / 张开手势归系统（系统的手势这时是开着的，两个一起弹就乱了）
@@ -739,6 +1302,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         if interactive == nil {
             if gestureUsed { return }
             if !visible {
+                // Siri AI / Siri 浮在桌面上时张开：和关启动台一样把它收起来，不去显示桌面（每一下手势只看一次它在不在）
+                if v < -0.08 {
+                    if siriUpThisGesture == nil { siriUpThisGesture = SiriAI.isUp }
+                    if siriUpThisGesture == true {
+                        gestureUsed = true
+                        SwipeGuard.engage(.pinch)
+                        closeSiri()
+                        return
+                    }
+                }
                 if v > 0.04 {
                     SwipeGuard.engage(.pinch)   // 这一下归启动台：抬手前系统的四指左右滑、上下滑都先关掉，不会中途切屏幕
                     if let t = desktopShownAt, Date().timeIntervalSince(t) < 120 {
@@ -770,8 +1343,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
         }
         switch interactive {
-        case .showing: setProgress(max(0, min(1, v)))
-        case .hiding: setProgress(max(0, min(1, 1 + v)))
+        case .showing: setProgress(max(0, min(1, v)), paced: true)
+        case .hiding: setProgress(max(0, min(1, 1 + v)), paced: true)
         case nil: return
         }
         // 程序坞、菜单栏的滑出动画系统自己控制，没法跟着手指一点点走：等图标基本看清了（拉到 85%）再出来，
@@ -784,6 +1357,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func gestureEnd(_ v: CGFloat, _ vel: CGFloat) {
         gestureUsed = false
+        siriUpThisGesture = nil
         releasePinchGuardWhenLifted()
         switch interactive {
         case .showing:
@@ -876,8 +1450,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         let mine = e.window === win
         switch e.type {
         case .keyDown:
-            // 窗口还没完全拿到焦点时，按键可能不带窗口：也算启动台的，免得落空响提示音
-            return (e.window === win || (e.window == nil && settingsWindow?.isKeyWindow != true)) ? keyDown(e) : e
+            // 窗口还没完全拿到焦点时，按键可能不带窗口：也算启动台的，免得落空响提示音。
+            // 落到预览窗口上的也算启动台的（回车打开、空格 / Esc 关预览、方向键换）
+            return (e.window === win || e.window is QLPreviewPanel || (e.window == nil && settingsWindow?.isKeyWindow != true)) ? keyDown(e) : e
         case .flagsChanged:
             if mine || NSApp.keyWindow === win { flagsChanged(e) }
             return e
@@ -887,7 +1462,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             return nil
         case .leftMouseDown:
             guard mine else { return e }
-            return mouseDown(e)
+            press = nil
+            let r = mouseDown(e)
+            // 触控屏上的手指（系统把手指点按当成鼠标送来，带着「触摸」的标记）。触控板按下去的点按也带这个标记：
+            // 按下时触控板上有手指就是触控板，照访达的规矩（按下拖 = 拉选框），不当触控屏
+            press?.touch = e.subtype == .touch && !PinchGesture.fingersDown
+            return r
         case .leftMouseDragged:
             guard state.draggingID != nil || press != nil else { return e }
             if e.window === win { mouseDragged(point(e), e) }
@@ -1022,6 +1602,38 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard var pr = press else { return }
         let dx = p.x - pr.point.x, dy = p.y - pr.point.y
         let dist = hypot(dx, dy)
+        // 触控屏：手指划过去就是翻页（按在图标上、空白处都一样），上下划 = 打开 Siri AI；
+        // 长按图标进了排列（图标抖起来）以后再拖，才是挪图标。拉选框是鼠标的事，手指不拉
+        if pr.touch, !pr.longPressed, !state.editing, !pr.swiping, !pr.pulling {
+            switch pr.hit {
+            case .item, .folderItem, .empty, .folderEmpty:
+                guard dist > 8 else { return }
+                longPressTimer?.invalidate()
+                state.pressedID = nil
+                let inFolder = state.openFolderID != nil
+                if abs(dy) > abs(dx) * 1.3 && !inFolder && !state.searchActive {
+                    pr.pulling = true
+                } else {
+                    pr.hit = inFolder ? .folderEmpty : .empty
+                    pr.mode = .replace
+                }
+                press = pr
+            default:
+                break
+            }
+        }
+        if pr.pulling {
+            // 和触控板双指上下滑同一套：中途界面不动，滑够或轻快一甩就切到 Siri AI
+            pr.velY.add(p.y - pr.lastY, at: e.timestamp)
+            pr.lastY = p.y
+            press = pr
+            let v = pr.velY.velocity(at: e.timestamp)
+            if Self.pullCommits(dy, v) {
+                press = nil
+                pullDone(dy, v)
+            }
+            return
+        }
         switch pr.hit {
         case .item(let page, let index, let item):
             if dist > 5 {
@@ -1044,8 +1656,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                 state.updateMarquee(from: pr.point, to: p, mode: pr.mode)
                 return
             }
-            // 在空白处拖：横着拖 = 翻页（和原版一样）；斜着、竖着拖，或者按着 ⌘ / ⇧ = 拉选框多选（和访达一样）
-            if !pr.swiping, dist > 6, abs(dx) <= abs(dy) * 2 || pr.mode != .replace {
+            // 在空白处按住拖（触控板、鼠标）：往哪个方向都是拉选框，和访达一样；按着 ⌘ 反选、⇧ 加选。
+            // 翻页用双指滑、滚轮、点小圆点；触控屏上手指划还是翻页
+            if !pr.swiping, !pr.touch, dist > 6 {
                 longPressTimer?.invalidate()
                 state.pressedID = nil
                 pr.marquee = true
@@ -1057,13 +1670,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             if pr.swiping || abs(dx) > 6 {
                 longPressTimer?.invalidate()
                 state.pressedID = nil
+                if !pr.swiping, case .empty = pr.hit { pr.base = pageGrab() }   // 上一下还没滑停：从现在看到的位置接着拖
                 pr.swiping = true
-                let now = CACurrentMediaTime()
-                if now - pr.lastT > 0.001 { pr.velocity = (p.x - pr.lastX) / CGFloat(now - pr.lastT) }
+                pr.vel.add(p.x - pr.lastX, at: e.timestamp)
                 pr.lastX = p.x
-                pr.lastT = now
                 press = pr
-                if case .folderEmpty = pr.hit { state.setFolderDrag(dx) } else { state.setPageDrag(dx) }
+                if case .folderEmpty = pr.hit { state.setFolderDrag(dx) } else { state.setPageDrag(pr.base + dx) }
             }
         default:
             break
@@ -1077,6 +1689,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard let pr = press else { return }
         press = nil
         let s = state
+        let v = pr.vel.velocity(at: ProcessInfo.processInfo.systemUptime)
+        if pr.pulling {   // 触控屏上下划：松手那一下甩够了照样切过去，没够就什么都不做（中途界面没动过）
+            let v = pr.velY.velocity(at: ProcessInfo.processInfo.systemUptime)
+            if p != .zero, Self.pullCommits(p.y - pr.point.y, v) { pullDone(p.y - pr.point.y, v) }
+            return
+        }
         switch pr.hit {
         case .item(_, _, let item):
             if !pr.longPressed && !pr.toggled { s.clearPicks(); s.activate(item) }
@@ -1086,13 +1704,15 @@ final class Controller: NSObject, NSApplicationDelegate {
             if s.badgeHit(p) == id || s.folderBadgeHit(p) == id { confirmTrash(id) }
         case .empty:
             if pr.marquee { s.endMarquee() }
-            else if pr.swiping { s.snapPage(velocity: pr.velocity) }
+            else if pr.swiping { s.snapPage(velocity: v) }
+            else if pr.mode != .replace { }   // 按着 ⌘ / ⇧ 点空白处（选图标时手滑）：什么都不做，不取消选择、不关启动台
             else if !s.picked.isEmpty { s.clearPicks() }   // 有选中的：点空白处先取消选择，不关启动台
             else if s.editing { s.setEditing(false) }
             else { hide() }
         case .folderEmpty:
             if pr.marquee { s.endMarquee() }
-            else if pr.swiping { s.snapFolderPage(velocity: pr.velocity) }
+            else if pr.swiping { s.snapFolderPage(velocity: v) }
+            else if pr.mode != .replace { }
             else if !s.picked.isEmpty { s.clearPicks() }
             else if s.editing { s.setEditing(false) }
         case .outside:
@@ -1189,88 +1809,69 @@ final class Controller: NSObject, NSApplicationDelegate {
                 scrollAccum = 0
                 swipeKind = settling ? .done : .undecided
                 swipeSum = .zero
+                swipeVel.reset()
             }
             if e.phase.contains(.began) || e.phase.contains(.changed) {
                 swipeSum.x += e.scrollingDeltaX * flip
                 swipeSum.y += e.scrollingDeltaY * flip
-                // 先看清楚往哪边滑：明显是上下（不在文件夹里、没在排列图标）：往下拉进搜索，往上推开最近拷贝；左右照旧翻页
+                // 先看清楚往哪边滑：明显是上下（不在文件夹里、没在排列图标）= 打开 Siri AI，往上往下都一样（最近拷贝开着时 = 收起它）；左右照旧翻页
                 if swipeKind == .undecided, abs(swipeSum.x) + abs(swipeSum.y) > 6 {
                     let vertical = abs(swipeSum.y) > abs(swipeSum.x) * 1.3 && !inFolder && !s.editing
-                    if !vertical { swipeKind = .page }
-                    else if swipeSum.y > 0 { swipeKind = s.clipOpen ? .fold : .pull }
-                    else if s.clipOpen { swipeKind = .done }   // 最近拷贝已经开着
-                    else { swipeKind = .push; s.clipSelected = 0 }
-                    if swipeKind == .page {   // 前面看方向时攒下的距离一起算上
-                        scrollAccum = (abs(swipeSum.x) >= abs(swipeSum.y) ? swipeSum.x : swipeSum.y) - d
+                    if !vertical {
+                        swipeKind = .page
+                        // 前面看方向时攒下的距离一起算上；上一下还没滑停又接着拖：从现在看到的位置接着走，不跳
+                        let moved = (abs(swipeSum.x) >= abs(swipeSum.y) ? swipeSum.x : swipeSum.y) - d
+                        scrollAccum = (inFolder ? 0 : pageGrab()) + moved
+                    } else {
+                        swipeKind = s.clipOpen ? .fold : .pull
                     }
                 }
                 switch swipeKind {
                 case .undecided, .done:
                     break
                 case .pull:
-                    // 往下拉：搜索框跟着手指被拽下来（像橡皮筋，越拉越沉，最多 30 点）；拉够 50 点：弹簧缩回原位、光标进搜索框，
-                    // 触控板轻震一下，这一下剩下的不再管
-                    if swipeSum.y > 50 {
+                    // 上下滑 = 切到 Siri AI，和搜索框无关：中途界面不动；
+                    // 滑够或轻快一甩（pullCommits）：触控板轻震一下，启动台顺着手指滑走、Siri AI 出来，这一下剩下的不再管
+                    swipeVel.add(e.scrollingDeltaY * flip, at: e.timestamp)
+                    let v = swipeVel.velocity(at: e.timestamp)
+                    if Self.pullCommits(swipeSum.y, v) {
                         swipeKind = .done
-                        withAnimation(Self.pullSpring) { s.searchPull = 0 }
-                        enterSearch()
-                        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)   // 系统最明显的那种轻震
-                    } else {
-                        s.searchPull = 30 * (1 - exp(-max(0, swipeSum.y) / 45))
-                    }
-                case .push:
-                    // 往上推：搜索框被顶上去一点（最多 14 点），最近拷贝跟着手指从下面浮出来、背后图标跟着变暗；
-                    // 推够 50 点：弹簧收好、列表完全打开（光标进搜索框，↑↓ 选、回车拷贝），触控板轻震一下
-                    let y = max(0, -swipeSum.y)
-                    if y > 50 {
-                        swipeKind = .done
-                        enterSearch()
-                        withAnimation(Self.pullSpring) {
-                            s.searchPull = 0
-                            s.clipPeek = 0
-                            s.clipOpen = true
-                        }
-                        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)   // 系统最明显的那种轻震
-                    } else {
-                        s.searchPull = -14 * (1 - exp(-y / 45))
-                        s.clipPeek = min(1, y / 50) * 0.8
+                        pullDone(swipeSum.y, v)
                     }
                 case .fold:
-                    // 最近拷贝开着时往下拉：和上推反过来，搜索框被拽下来一点，列表跟着手指淡出、缩小、往下沉，背后图标跟着变清楚；
-                    // 拉够 50 点：弹簧一收、列表收起，回到搜索框和 App 页面，触控板轻震一下
-                    let y = max(0, swipeSum.y)
-                    if y > 50 {
+                    // 最近拷贝开着时上下滑：列表跟着手指淡出、缩小、往下沉，背后图标跟着变清楚（搜索框不动）；
+                    // 滑够 46 点：弹簧一收、列表收起，回到搜索框，触控板轻震一下
+                    let y = abs(swipeSum.y)
+                    if y > 46 {
                         swipeKind = .done
                         withAnimation(Self.pullSpring) {
-                            s.searchPull = 0
                             s.clipFold = 0
                             s.clipOpen = false
                         }
                         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)   // 系统最明显的那种轻震
                     } else {
-                        s.searchPull = 14 * (1 - exp(-y / 45))
-                        s.clipFold = min(1, y / 50) * 0.8
+                        s.clipFold = min(1, y / 46) * 0.8
                     }
                 case .page:
                     scrollAccum += d
-                    lastScrollDelta = d
+                    swipeVel.add(d, at: e.timestamp)
                     inFolder ? s.setFolderDrag(scrollAccum) : s.setPageDrag(scrollAccum)
                 }
             }
             if e.phase.contains(.ended) || e.phase.contains(.cancelled) {
-                if swipeKind == .pull || swipeKind == .push || swipeKind == .fold {   // 没拉够、没推够就松手：弹回去，列表回到原来的样子
-                    withAnimation(Self.pullSpring) {
-                        s.searchPull = 0
-                        s.clipPeek = 0
-                        s.clipFold = 0
-                    }
+                if swipeKind == .pull, e.phase.contains(.ended) {
+                    // 松手那一下才甩够速度：照样切过去；没够就什么都不做（中途界面没动过）
+                    let v = swipeVel.velocity(at: e.timestamp)
+                    if Self.pullCommits(swipeSum.y, v) { pullDone(swipeSum.y, v) }
+                }
+                if swipeKind == .fold {   // 没滑够就松手：列表果冻一样弹回原来的样子
+                    withAnimation(Self.pullSpring) { s.clipFold = 0 }
                 }
                 if swipeKind == .page {
-                    let v = lastScrollDelta * 60
+                    let v = swipeVel.velocity(at: e.timestamp)
                     inFolder ? s.snapFolderPage(velocity: v) : s.snapPage(velocity: v)
                 }
                 scrollAccum = 0
-                lastScrollDelta = 0
                 swipeKind = .undecided
             }
         } else {
@@ -1330,6 +1931,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 125: s.spotMove(1); previewFollow(); return nil
                 case 126: s.spotMove(-1); previewFollow(); return nil
                 case 36, 76: s.spotActivate(); return nil
+                case 48 where SiriAI.enabled && !f.contains(.shift): askSiri(s.query); return nil   // Tab：把打的字交给 Siri AI
                 case 53 where previewOpen, 49 where previewOpen: closePreview(); return nil   // 预览开着：Esc、空格先关预览
                 case 53: escape(); return nil
                 default: closePreview(); return typeIntoSearch(e)   // 打字、← → 移动光标
@@ -1342,8 +1944,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             case 36, 76, 49:   // 回车或空格：选中这条，粘贴回原来的地方
                 if s.clipOpen { s.clipActivate() }
                 return nil
-            case 53:   // Esc：收起最近拷贝，回到上下左右选 App
-                if s.clipOpen || !s.openedForSearch { exitSearch() } else { hide() }
+            case 53:   // Esc：收起最近拷贝，回到上下左右选 App；用快捷键直接开的最近拷贝就整个关掉
+                if s.openedForClips { hide() } else if s.clipOpen || !s.openedForSearch { exitSearch() } else { hide() }
                 return nil
             default:
                 if s.clipOpen { s.closeClips() }
@@ -1352,19 +1954,28 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         // 默认：方向键在图标里选
         switch e.keyCode {
+        case 53 where previewOpen || s.selected != nil:   // Esc：有选中的先关预览、取消选中，回到刚打开的样子；再按才关文件夹 / 启动台
+            closePreview(); s.selected = nil; return nil
         case 53: escape(); return nil
         case 36, 76:   // 回车：选中了 App 就打开；没选中就进搜索框
             if s.selected == nil && s.openFolderID == nil { enterSearch() } else { s.activateSelected() }
             return nil
-        case 123: s.moveSelection(-1, 0); return nil
-        case 124: s.moveSelection(1, 0); return nil
-        case 125: s.moveSelection(0, 1); return nil
-        case 126: s.moveSelection(0, -1); return nil
+        case 123: s.moveSelection(-1, 0); previewFollow(); return nil
+        case 124: s.moveSelection(1, 0); previewFollow(); return nil
+        case 125: s.moveSelection(0, 1); previewFollow(); return nil
+        case 126: s.moveSelection(0, -1); previewFollow(); return nil
         case 48: return nil
-        case 49: enterSearch(); return nil   // 空格：进搜索框
+        case 49:
+            // 空格：方向键选中了 App = 预览它（和访达一样，再按一下关）；选中的是文件夹、打开的文件夹里、排列图标时没选中 = 不管；
+            // 都没有 = 和双指上下滑一样切到 Siri AI（启动台原地缩一点淡掉）
+            if previewOpen || s.selectedAppURL != nil { togglePreview() }
+            else if s.selected != nil || s.openFolderID != nil || s.editing {}
+            else { askSiri(nil) }
+            return nil
         default:
             // 直接打字：搜索框出来，这个字也打进去
             if e.specialKey == nil, let c = e.characters, !c.isEmpty, !f.contains(.control) {
+                closePreview()
                 enterSearch()
                 return e
             }
@@ -1377,7 +1988,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if s.marquee != nil || !s.picked.isEmpty { press = nil; s.endMarquee(); s.clearPicks() }   // 有选中的：先取消选择
         else if s.openFolderID != nil { s.closeFolder() }
         else if s.editing { s.setEditing(false) }
-        else if s.clipOpen { exitSearch() }
+        else if s.clipOpen { if s.openedForClips { hide() } else { exitSearch() } }
         else if !s.query.isEmpty { s.query = "" }
         else if s.searchActive && !s.openedForSearch { exitSearch() }   // 回到图标里
         else { hide() }
@@ -1476,7 +2087,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             } else if apps.count >= 2 {
                 add(m, L("用所选的 \(apps.count) 个 App 新建文件夹", "New Folder with \(apps.count) Selected Apps", "Nueva carpeta con \(apps.count) apps seleccionadas", "مجلد جديد يضم \(apps.count) من التطبيقات المحددة")) { s.folderFromPicks() }
             }
-            m.addItem(.separator())
+            if m.numberOfItems > 0 { m.addItem(.separator()) }
             add(m, L("取消选择", "Deselect All", "Anular selección", "إلغاء التحديد")) { s.clearPicks() }
             NSMenu.popUpContextMenu(m, with: e, for: win.contentView!)
             return
@@ -1600,23 +2211,35 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: ⌘Y 预览搜索结果里的文件（系统的「快速查看」）
+    // MARK: 预览（系统的「快速查看」）：搜索结果里的文件按 ⌘Y，图标里方向键选中的 App 按空格
 
     private var previewOpen: Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
 
+    /// 要预览的：搜索时是选中的文件，图标里是方向键选中的 App
+    private var previewTarget: URL? { state.searching ? state.selectedFileURL : state.selectedAppURL }
+
     private func togglePreview() {
         if previewOpen { closePreview(); return }
-        guard let u = state.selectedFileURL, let p = QLPreviewPanel.shared() else { return }
+        guard let u = previewTarget, let p = QLPreviewPanel.shared() else { return }
         win.previewURL = u
         p.orderFront(nil)   // 不抢键盘：↑↓ 换文件、接着打字都还在搜索框
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)   // 启动台在很高的一层，预览要在它和菜单栏上面
         p.reloadData()
+        // 预览窗口内容出来后会自己抢走键盘，抢走了它不认回车就「滴」一声：每次它抢到都马上还给启动台
+        if previewKeyWatch == nil {
+            previewKeyWatch = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
+                guard let self, n.object is QLPreviewPanel, self.visible else { return }
+                self.win.makeKey()
+            }
+        }
+        if !win.isKeyWindow { win.makeKey() }
     }
+    private var previewKeyWatch: NSObjectProtocol?
 
-    /// 选中的换了：是文件就跟着换，不是文件就关掉预览
+    /// 选中的换了：是文件 / App 就跟着换，不是就关掉预览
     private func previewFollow() {
         guard previewOpen else { return }
-        if let u = state.selectedFileURL {
+        if let u = previewTarget {
             win.previewURL = u
             QLPreviewPanel.shared().reloadData()
         } else {
@@ -1669,6 +2292,33 @@ final class Controller: NSObject, NSApplicationDelegate {
     @discardableResult
     private func registerSpaceKey() -> Bool {
         HotKeys.register(130, code: UInt32(settings.data.hotKeyCode), mods: UInt32(settings.data.hotKeyMods), { [weak self] in self?.showSpotlight() })
+    }
+
+    /// 「最近拷贝」快捷键（默认 ⇧⌘V）：和打开搜索的快捷键一样，底层钩子接，备用快捷键兜底；和打开搜索的设成同一个时不管
+    func applyClipKey() {
+        let d = settings.data
+        let on = d.clipHotOn && !(d.clipHotCode == d.hotKeyCode && d.clipHotMods == d.hotKeyMods)
+        KeyTap.shared.clipCode = Int64(d.clipHotCode)
+        KeyTap.shared.clipFlags = HotKeyText.cgFlags(d.clipHotMods)
+        KeyTap.shared.onClip = on ? { [weak self] in self?.showClipboard() } : nil
+        if on {
+            KeyTap.shared.ensure()
+            registerClipKey()
+            // 点进远程 / 虚拟机后交给那边：备用快捷键先撤掉，出来再装回
+            KeyTap.shared.onRemoteChange["clip"] = { [weak self] inRemote in
+                guard let self, self.settings.data.clipHotOn else { return }
+                if inRemote { HotKeys.unregister(131) } else { self.registerClipKey() }
+            }
+            if KeyTap.shared.inRemote { HotKeys.unregister(131) }
+        } else {
+            KeyTap.shared.onRemoteChange["clip"] = nil
+            HotKeys.unregister(131)
+        }
+    }
+
+    @discardableResult
+    private func registerClipKey() -> Bool {
+        HotKeys.register(131, code: UInt32(settings.data.clipHotCode), mods: UInt32(settings.data.clipHotMods), { [weak self] in self?.showClipboard() })
     }
 
     func applySwitcher() {
@@ -1798,38 +2448,59 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 第一次在「应用程序」里打开时问一下要不要替代系统启动台（装在别人电脑上也不会擅自改）
-    private func askTakeOver() {
-        let path = Bundle.main.bundlePath
-        guard path.hasPrefix("/Applications/") || path.hasPrefix(NSHomeDirectory() + "/Applications/") else {
-            lastReplace = settings.data.replaceSystem
-            return
+    /// 欢迎页：第一次装好打开时出来；replay = 设置 → 关于 里点「再看一次介绍」（开关马上生效，和设置里一样）
+    func showWelcome(replay: Bool) {
+        hide(animated: false, deactivate: false)
+        welcomeWindow?.close()
+        let vis = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame.size
+        let size = NSSize(width: 700, height: min(760, vis.height - 60))
+        let hc = NSHostingController(rootView: WelcomeView(settings: settings, controller: self, firstRun: !replay, height: size.height))
+        hc.sizingOptions = []
+        // 第一次打开没有关闭按钮：要选「继续」或「全都不用」；再看一次可以直接关
+        let w = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                         styleMask: replay ? [.titled, .closable, .fullSizeContentView] : [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        w.contentViewController = hc
+        w.setContentSize(size)
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isOpaque = false
+        w.backgroundColor = .clear   // 背景由界面里的系统玻璃画
+        w.isMovableByWindowBackground = true
+        w.title = L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}")
+        w.isReleasedWhenClosed = false
+        w.center()
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+            NotificationCenter.default.post(name: .settingsPaneLeft, object: nil)   // 正在录的快捷键 / 改键停下来
         }
+        welcomeWindow = w
         NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = L("用「启动台+」替代系统启动台？", "Replace the system Launchpad with Launchpad+?", "¿Sustituir el Launchpad del sistema por Launchpad+?", "هل تريد استبدال Launchpad النظام بـ \u{2066}Launchpad+\u{2069}؟")
-        a.informativeText = L("程序坞里系统自带的「App」会换成启动台+，触控板合拢 / 张开手势、⌘Tab 切换 App、⌘空格 搜索也改由启动台+ 处理。以后可以随时在设置里改回来。",
-                              "The system “Apps” icon in the Dock will be replaced by Launchpad+, and the trackpad pinch / spread gestures, ⌘Tab app switching and ⌘Space search will be handled by Launchpad+. You can change this anytime in Settings.", "El icono “Apps” del sistema en el Dock se sustituirá por Launchpad+, y Launchpad+ gestionará los gestos de pellizcar / separar del trackpad, el cambio de apps con ⌘Tab y la búsqueda con ⌘Espacio. Puedes cambiarlo cuando quieras en Ajustes.", "ستُستبدل أيقونة «التطبيقات» الخاصة بالنظام في شريط Dock بـ \u{2066}Launchpad+\u{2069}، وسيتولى \u{2066}Launchpad+\u{2069} إيماءات الضم / الفرد على لوحة التعقب والتبديل بين التطبيقات بـ \u{2066}⌘Tab\u{2069} والبحث بـ ⌘مسافة. يمكنك تغيير ذلك في أي وقت من الإعدادات.")
-        a.addButton(withTitle: L("替代", "Replace", "Sustituir", "استبدال"))
-        a.addButton(withTitle: L("先不用", "Not Now", "Ahora no", "ليس الآن"))
-        a.showsSuppressionButton = true   // 借用这个勾选框：问要不要登录时自动打开
-        a.suppressionButton?.title = L("登录 Mac 时自动打开启动台+", "Open Launchpad+ when I log in", "Abrir Launchpad+ al iniciar sesión", "فتح \u{2066}Launchpad+\u{2069} عند تسجيل الدخول")
-        a.suppressionButton?.state = .on
-        let r = a.runModal()
-        // 选「替代」才按勾选框设置登录时打开；「先不用」时什么都没接管，开机打开也没用
-        let login = r == .alertFirstButtonReturn && a.suppressionButton?.state == .on
-        if login != LoginItem.isOn { LoginItem.set(login) }
-        settings.data.askedLogin = true
-        if r == .alertFirstButtonReturn {
-            takeOver(true)
-        } else {
-            lastReplace = false
-            var d = settings.data
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    /// 欢迎页第 1 页选好了（第一次打开时）：按开关接管；skipAll =「全都不用」，什么都不接管、关掉欢迎页
+    func welcomeChose(skipAll: Bool, login: Bool) {
+        var d = settings.data
+        d.askedLogin = true
+        d.didTakeOver = true
+        if skipAll {
             d.replaceSystem = false
-            d.switcherOn = false
             d.spotlightOn = false
-            d.didTakeOver = true
-            settings.data = d
+            d.clipHotOn = false
+            d.switcherOn = false
+            d.keyMapOn = false
         }
+        let replace = d.replaceSystem
+        settings.data = d
+        if replace { takeOver(true) } else { lastReplace = false }
+        if skipAll { welcomeWindow?.close(); return }
+        if login != LoginItem.isOn { LoginItem.set(login) }
+        askPermissionsIfNeeded()   // 系统自己要确认的（读取剪贴板）这时弹，第 2 页的列表跟着打勾
+    }
+
+    /// 欢迎页点「开始使用」：重要权限还没开的，这个版本里不再自动弹权限引导（欢迎页刚看过）
+    func welcomeFinished() {
+        if Permissions.missingImportant { settings.data.guideDismissed = Self.version }
+        welcomeWindow?.close()
     }
 
     /// 还没问过要不要登录时自动打开（比如以前的版本装过）：问一次；已经开着就不问
@@ -1865,9 +2536,14 @@ final class Controller: NSObject, NSApplicationDelegate {
         applyGesture()
         applySwitcher()
         if old == nil || old!.spotlightOn != d.spotlightOn || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
+        if old == nil || old!.clipHotOn != d.clipHotOn || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
+            || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
         applyKeyMap()
         if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
-        if old == nil || old!.showMenuBar != d.showMenuBar { updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0]) }
+        if old == nil || old!.darkGlass != d.darkGlass { applyGlassLook() }
+        if old == nil || old!.showMenuBar != d.showMenuBar || old!.pageCols != d.pageCols || old!.pageRows != d.pageRows {
+            updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])   // 列数行数变了：启动台开着的话马上跟着变
+        }
         scheduleBackup()   // 设置也在备份里：改了就更新当天的自动备份
     }
 
@@ -2095,10 +2771,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static let guideZh: [GuideSection] = [
         GuideSection(title: "打开", lines: [
             "拇指和三指合拢打开，张开关闭；也可以按 ⌘空格 或点程序坞图标",
+            "触控屏上手指左右划翻页、上下划打开 Siri AI，长按图标开始排列",
         ]),
         GuideSection(title: "整理", lines: [
             "拖动排位置，拖到另一个图标上建文件夹",
-            "在空白处斜着拖出选框（或按住 ⌘ 点）选好几个，一起拖走、一起放进文件夹",
+            "在空白处按住拖出选框（和访达一样，或按住 ⌘ 点）选好几个，一起拖走、一起放进文件夹",
             "按住 Option 点 ✕ 删除；设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排",
         ]),
         GuideSection(title: "搜索", lines: [
@@ -2106,9 +2783,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             "打网址直接打开；打「锁屏」「睡眠」「关机」直接执行；文件按 ⌘Y 预览",
             "也能搜备忘录、信息、联系人、日历、提醒事项、快捷指令、Safari（在设置里允许后）",
             "支持拼音首字母，打错字也能找到；常选的排第一",
+            "Siri AI：启动台里按空格或双指上下滑就切过去（没开 Siri AI 就叫出 Siri），它浮在桌面上时按 ⌘空格 收起；搜索里打了字按 Tab 交给 Siri AI",
         ]),
         GuideSection(title: "最近拷贝", lines: [
-            "搜索框空着时按 ↑↓（或启动台里双指往上推）打开最近拷贝；回车拷贝那一条，再自己 ⌘V 粘贴",
+            "按 ⇧⌘V（设置里可以改）或在空搜索框里按 ↑↓ 打开最近拷贝；回车拷贝那一条，再自己 ⌘V 粘贴",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "只列有窗口的 App；切换时 Q 退出",
@@ -2125,6 +2803,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static let guideEn: [GuideSection] = [
         GuideSection(title: "Open", lines: [
             "Pinch with thumb and three fingers to open, spread to close; or press ⌘Space or click the Dock icon",
+            "On a touch screen, swipe sideways to change pages, up or down for Siri AI, and touch and hold an icon to arrange",
         ]),
         GuideSection(title: "Arrange", lines: [
             "Drag to move, drop onto another icon to make a folder",
@@ -2136,9 +2815,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             "Type an address to open it; type “Lock Screen”, “Sleep” or “Shut Down” to run it; press ⌘Y to preview a file",
             "Also searches Notes, Messages, Contacts, Calendar, Reminders, Shortcuts and Safari (allow it in Settings)",
             "Finds apps even with a typo, and puts what you usually pick first",
+            "Siri AI: press Space or swipe up or down with two fingers in Launchpad to switch to it (or to Siri if Siri AI is off); press ⌘Space to put it away; after typing, press Tab to ask Siri AI",
         ]),
         GuideSection(title: "Recent Copies", lines: [
-            "Press ↑↓ in the empty search field (or swipe up with two fingers in Launchpad) to open recent copies; Return copies one, then paste with ⌘V",
+            "Press ⇧⌘V (change it in Settings) or ↑↓ in the empty search field to open recent copies; Return copies one, then paste with ⌘V",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Shows only apps with windows; press Q to quit",
@@ -2155,6 +2835,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static let guideEs: [GuideSection] = [
         GuideSection(title: "Abrir", lines: [
             "Pellizca con el pulgar y tres dedos para abrir y sepáralos para cerrar; o pulsa ⌘Espacio o haz clic en el icono del Dock",
+            "En una pantalla táctil, desliza a los lados para cambiar de página, arriba o abajo para Siri AI, y mantén pulsado un icono para organizar",
         ]),
         GuideSection(title: "Organizar", lines: [
             "Arrastra para mover y suelta sobre otro icono para crear una carpeta",
@@ -2166,9 +2847,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             "Escribe una dirección para abrirla; escribe “Bloquear pantalla”, “Reposo” o “Apagar” para ejecutarlo; pulsa ⌘Y para previsualizar un archivo",
             "También busca en Notas, Mensajes, Contactos, Calendario, Recordatorios, Atajos y Safari (permítelo en Ajustes)",
             "Encuentra apps aunque escribas mal, y pone primero lo que sueles elegir",
+            "Siri AI: pulsa Espacio o desliza dos dedos arriba o abajo en Launchpad para pasar a ella (o a Siri si Siri AI está desactivada); pulsa ⌘Espacio para cerrarla; tras escribir, pulsa Tab para preguntar a Siri AI",
         ]),
         GuideSection(title: "Copias recientes", lines: [
-            "Pulsa ↑↓ con la búsqueda vacía (o desliza hacia arriba con dos dedos en Launchpad) para ver lo que copiaste; Retorno copia uno y luego pegas con ⌘V",
+            "Pulsa ⇧⌘V (puedes cambiarlo en Ajustes) o ↑↓ con la búsqueda vacía para ver lo que copiaste; Retorno copia uno y luego pegas con ⌘V",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Solo muestra apps con ventanas; pulsa Q para salir",
@@ -2185,6 +2867,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static let guideAr: [GuideSection] = [
         GuideSection(title: "الفتح", lines: [
             "اضمم الإبهام وثلاثة أصابع للفتح وافردها للإغلاق، أو اضغط ⌘مسافة أو انقر أيقونة شريط Dock",
+            "على شاشة اللمس: اسحب جانبيًا لتغيير الصفحة، وللأعلى أو للأسفل لـ Siri AI، والمس أيقونة مطولًا للترتيب",
         ]),
         GuideSection(title: "الترتيب", lines: [
             "اسحب لنقل الأيقونة، وأفلتها فوق أيقونة أخرى لإنشاء مجلد",
@@ -2196,9 +2879,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             "اكتب عنوانًا لفتحه، واكتب «قفل الشاشة» أو «إسكات» أو «إيقاف التشغيل» لتنفيذه، واضغط \u{2066}⌘Y\u{2069} لمعاينة ملف",
             "ويبحث أيضًا في الملاحظات والرسائل وجهات الاتصال والتقويم والتذكيرات والاختصارات وSafari (اسمح بذلك في الإعدادات)",
             "يجد التطبيقات حتى مع خطأ في الكتابة، ويضع ما تختاره عادةً أولًا",
+            "Siri AI: اضغط مسافة أو اسحب بإصبعين للأعلى أو للأسفل داخل Launchpad للانتقال إليه (أو إلى Siri إن كان Siri AI متوقفًا)؛ واضغط ⌘مسافة لإخفائه؛ وبعد الكتابة اضغط Tab لسؤال Siri AI",
         ]),
         GuideSection(title: "النسخ الأخيرة", lines: [
-            "اضغط ↑↓ وحقل البحث فارغ (أو اسحب بإصبعين إلى الأعلى داخل Launchpad) لعرض ما نسخته مؤخرًا؛ زر الرجوع ينسخ عنصرًا ثم الصق بـ \u{2066}⌘V\u{2069}",
+            "اضغط \u{2066}⇧⌘V\u{2069} (يمكن تغييره من الإعدادات) أو ↑↓ وحقل البحث فارغ لعرض ما نسخته مؤخرًا؛ زر الرجوع ينسخ عنصرًا ثم الصق بـ \u{2066}⌘V\u{2069}",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "يعرض التطبيقات ذات النوافذ فقط، اضغط Q للإنهاء",

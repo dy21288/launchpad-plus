@@ -7,10 +7,27 @@ import SwiftUI
 struct Geo: Equatable {
     var size = CGSize(width: 1440, height: 900)
     var top: CGFloat = 25, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
-    var cols = 7, rows = 5
+    var cols = 7, rows = 5                // 默认和系统原版一样 7 列 × 5 行；设置里可以加（带鱼屏可以多几列）
     var scale: CGFloat = 1
+    var labelFont: CGFloat = 13           // 图标名字的字号（按图标大小自动算，设置里也可以自己定）
 
-    static let labelBlock: CGFloat = 22   // 图标下面：间隔 6 + 文字 16
+    /// 名字那一行的高度、图标下面一共占多少（间隔 6 + 名字一行）
+    var labelLine: CGFloat { ceil(labelFont * 1.22) }
+    var labelBlock: CGFloat { 6 + labelLine }
+    /// 一列宽 = 1.7 个图标；一行高 = 1.28 个图标 + 名字（名字下面到下一排空 0.28 个图标）
+    static let pitch: CGFloat = 1.7
+    static let rowPitch: CGFloat = 1.28
+
+    /// 定每页几列几行（默认和系统原版一样 7×5，设置里可以加，最少 7×5）；名字大小跟着图标自动算，不给调。
+    /// 图标、名字、间距都按 13.3 寸 MacBook Air 上的比例跟着屏幕等比放大：
+    /// Air 上图标 97 点、名字 13.5 点（名字 = 图标的 13.9%）；5K 图标 172、名字 24；6K 图标 206、名字 28.5。列、行加多了图标跟着变小
+    mutating func autoFit(cols c: Int, rows r: Int) {
+        cols = max(7, c)
+        rows = max(5, r)
+        labelFont = 13.5
+        for _ in 0..<3 { labelFont = Geo.autoLabel(baseIcon) }   // 名字大小又影响图标能多大：算几遍就稳了
+    }
+    static func autoLabel(_ icon: CGFloat) -> CGFloat { max(12, (icon * 0.139 * 2).rounded() / 2) }
     static let searchCorner: CGFloat = 15.5   // 搜索框圆角：和程序坞同样比例（程序坞宽约 71 点、圆角约 22 点）
 
     var W: CGFloat { size.width }
@@ -33,19 +50,24 @@ struct Geo: Equatable {
     var zoomAnchor: UnitPoint { UnitPoint(x: areaMidX / max(W, 1), y: gridRect.midY / max(H, 1)) }
     var gridRect: CGRect {
         let mx = W * 0.061
-        let x0 = left + mx, x1 = W - right - mx
-        let y0 = areaTop + 84, y1 = dotsY - 30
+        var x0 = left + mx, x1 = W - right - mx
+        // 每列 pitch 个图标宽（不按屏幕宽度平分，左右不会空得太开；带鱼屏两边留空），整块图标区在启动台区域里居中
+        let maxW = CGFloat(cols) * baseIcon * Geo.pitch
+        if x1 - x0 > maxW { let mid = (x0 + x1) / 2; x0 = mid - maxW / 2; x1 = mid + maxW / 2 }
+        let y0 = areaTop + 80, y1 = dotsY - 26
         return CGRect(x: x0, y: y0, width: max(200, x1 - x0), height: max(200, y1 - y0))
     }
     var cell: CGSize { CGSize(width: gridRect.width / CGFloat(cols), height: gridRect.height / CGFloat(rows)) }
     /// 图标大小按「没有程序坞」的整块屏幕算：程序坞在下面、左边、右边，图标都一样大（只是摆的位置让开程序坞）；
     /// 实际格子放不下时才缩
+    private var fullW: CGFloat { W * (1 - 2 * 0.061) }
+    private var fullH: CGFloat { max(200, H - 36 - 26 - areaTop - 80) }
+    private var baseIcon: CGFloat {
+        min(fullW / CGFloat(cols) / Geo.pitch, (fullH / CGFloat(rows) - labelBlock) / Geo.rowPitch) * scale
+    }
     var iconSize: CGFloat {
         let c = cell
-        let mx = W * 0.061
-        let full = CGSize(width: (W - 2 * mx) / CGFloat(cols), height: max(200, H - 36 - 30 - areaTop - 84) / CGFloat(rows))
-        let base = min(full.width * 0.6, full.height * 0.64)
-        return max(28, min(base * scale, c.height - 26, c.width - 8))
+        return max(28, min(baseIcon, c.height - labelBlock - 4, c.width - 8))
     }
     var labelWidth: CGFloat { cell.width - 8 }
 
@@ -53,13 +75,13 @@ struct Geo: Equatable {
     func center(_ i: Int) -> CGPoint {
         let r = i / cols, c = i % cols
         let g = gridRect, cs = cell
-        let block = iconSize + Geo.labelBlock
+        let block = iconSize + labelBlock
         return CGPoint(x: g.minX + (CGFloat(c) + 0.5) * cs.width,
                        y: g.minY + CGFloat(r) * cs.height + (cs.height - block) / 2 + iconSize / 2)
     }
     func hitRect(_ c: CGPoint, icon: CGFloat? = nil) -> CGRect {
         let s = icon ?? iconSize
-        return CGRect(x: c.x - s / 2 - 8, y: c.y - s / 2 - 8, width: s + 16, height: s + 16 + Geo.labelBlock)
+        return CGRect(x: c.x - s / 2 - 8, y: c.y - s / 2 - 8, width: s + 16, height: s + 16 + labelBlock)
     }
     func cellIndex(_ p: CGPoint) -> Int {
         let g = gridRect, cs = cell
@@ -79,7 +101,7 @@ struct Geo: Equatable {
         let fr = min(rows, max(1, Int(ceil(Double(n) / Double(fc)))))
         let pages = max(1, Int(ceil(Double(n) / Double(fc * fr))))
         let cs = CGSize(width: cell.width * 0.94, height: cell.height * 0.9)
-        let icon = max(28, min(iconSize, cs.height - 26))
+        let icon = max(28, min(iconSize, cs.height - labelBlock - 4))
         let pad: CGFloat = 22
         let dotsH: CGFloat = pages > 1 ? 24 : 0
         let pw = CGFloat(fc) * cs.width + pad * 2
@@ -89,7 +111,7 @@ struct Geo: Equatable {
         var panel = CGRect(x: areaMidX - pw / 2, y: cy - ph / 2, width: pw, height: ph)
         if panel.minY - titleH < areaTop + 8 { panel.origin.y = areaTop + 8 + titleH }
         let title = CGRect(x: areaMidX - 220, y: panel.minY - titleH + 6, width: 440, height: 44)
-        return FolderGeo(cols: fc, rows: fr, cell: cs, iconSize: icon, panel: panel, title: title, pages: pages, pad: pad)
+        return FolderGeo(cols: fc, rows: fr, cell: cs, iconSize: icon, panel: panel, title: title, pages: pages, pad: pad, labelBlock: labelBlock)
     }
 }
 
@@ -101,12 +123,13 @@ struct FolderGeo {
     var title: CGRect
     var pages: Int
     var pad: CGFloat
+    var labelBlock: CGFloat
     var perPage: Int { max(1, cols * rows) }
 
     /// 第 i 个图标中心（以面板左上角为原点，后面的页往右排）
     func center(_ i: Int) -> CGPoint {
         let pg = i / perPage, j = i % perPage, r = j / cols, c = j % cols
-        let block = iconSize + Geo.labelBlock
+        let block = iconSize + labelBlock
         return CGPoint(x: CGFloat(pg) * panel.width + pad + (CGFloat(c) + 0.5) * cell.width,
                        y: pad + CGFloat(r) * cell.height + (cell.height - block) / 2 + iconSize / 2)
     }
@@ -125,6 +148,10 @@ enum SystemLook {
     static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }   // 辅助功能「增强对比度」
     /// 系统现在是深色还是浅色模式（磨砂玻璃跟着它）
     static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+    /// 启动台用的是不是深色玻璃（设置里开了「深色玻璃」，或者系统本来就是深色）
+    static var launcherDark: Bool { AppSettings.shared.data.darkGlass || dark }
+    /// 深色玻璃上再压的一层暗色：像 Siri AI 那样的深色透明，背后越亮压得越多
+    static func darkVeil(_ glare: Double) -> Double { AppSettings.shared.data.darkGlass ? 0.22 + 0.2 * glare : (dark ? 0.16 : 0.09) * glare }
     /// 系统设置「外观 → 液态玻璃」滑块：0 = 清透，1 = 着色。每次打开启动台时重新读
     static var glassTint: Double {
         CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
@@ -381,6 +408,7 @@ enum SpotRow: Identifiable {
     case file(FileHit)
     case content(ContentHit)   // 苹果自带 App 里的内容（备忘录、信息、联系人……）
     case web(String)
+    case siri(String)          // 问 Siri AI：把打的字交给系统的 Siri AI
     var id: String {
         switch self {
         case .calc: return "c:"
@@ -393,6 +421,7 @@ enum SpotRow: Identifiable {
         case .file(let f): return "f:" + f.id
         case .content(let h): return "x:" + h.id
         case .web(let q): return "w:" + q
+        case .siri(let q): return "i:" + q
         }
     }
     /// 选了会被记住、下次排前面的（结果是跟着打字马上出来的，不会等一下再冒出来把位置挤掉）
@@ -445,17 +474,38 @@ enum Hit {
 
 struct Press {
     let point: CGPoint
-    let hit: Hit
+    var hit: Hit
     var longPressed = false
     var swiping = false
     var marquee = false          // 在空白处拖：拉出选框
     var toggled = false          // ⌘ / ⇧ 点的图标：只是选上 / 取消，松手不打开
     var mode = PickMode.replace
+    var touch = false            // 手指在触控屏上按的（不是鼠标、触控板）
+    var pulling = false          // 触控屏上手指上下划：拽搜索框
+    var base: CGFloat = 0        // 开始翻页时页面已经偏了多少（上一下还没滑停又接着拖）
+    var vel = VelocityTracker()
     var lastX: CGFloat
-    var lastT: CFTimeInterval
-    var velocity: CGFloat = 0
+    var velY = VelocityTracker()   // 触控屏上下划的速度（轻快一甩也能打开 Siri AI）
+    var lastY: CGFloat
     init(point: CGPoint, hit: Hit) {
-        self.point = point; self.hit = hit; lastX = point.x; lastT = CACurrentMediaTime()
+        self.point = point; self.hit = hit; lastX = point.x; lastY = point.y
+    }
+}
+
+/// 手指最后一小段（0.1 秒内）的平均速度（点 / 秒）：松手时翻页的弹簧接着这个速度走
+struct VelocityTracker {
+    private var samples: [(t: TimeInterval, d: CGFloat)] = []
+    mutating func reset() { samples = [] }
+    mutating func add(_ d: CGFloat, at t: TimeInterval) {
+        samples.append((t, d))
+        samples.removeAll { t - $0.t > 0.1 }
+    }
+    /// 手指停了一会儿才松开：速度算 0
+    func velocity(at now: TimeInterval) -> CGFloat {
+        let recent = samples.filter { now - $0.t <= 0.1 }
+        guard recent.count >= 2, let first = recent.first else { return 0 }
+        let dt = max(1.0 / 120, now - first.t)
+        return recent.dropFirst().reduce(0) { $0 + $1.d } / CGFloat(dt)
     }
 }
 
@@ -471,6 +521,7 @@ final class DragModel: ObservableObject {
     @Published var location: CGPoint = .zero
     @Published var scale: CGFloat = 1
     @Published var opacity: Double = 1
+    @Published var labelOpacity: Double = 1   // 拖着的图标下面的名字：拿起时淡出（免得路过别的图标时两个名字叠在一起），落位时淡回来
     /// 一起拖的其他图标（框选、⌘ 点选的）：从各自原来的位置聚到鼠标下面叠成一摞，松手时再飞到落下的位置
     @Published var extras: [Item] = []
     @Published var poses: [GhostPose] = []
@@ -697,13 +748,14 @@ final class LauncherState: ObservableObject {
 
     @Published var geo = Geo()
     @Published var labelInk: Ink?   // 图标名字、页码点、文件夹名的样子：每次打开看一眼背后算出来；nil = 用系统文字颜色
-    @Published var currentPage = 0
-    @Published var pageDrag: CGFloat = 0
-    @Published var query = "" { didSet { if query != oldValue { updateResults() } } }
+    @Published var currentPage = 0 { didSet { if currentPage != oldValue { host?.pageChanged() } } }
+    /// 手指拖着翻页时偏了多少（点）。不经过 SwiftUI：图标层自己用系统图层动画挪（翻页时整屏图标不用每一帧重算）
+    var pageDrag: CGFloat = 0
+    @Published var query = "" { didSet { if query != oldValue { updateResults(); host?.syncDim() } } }
     @Published private(set) var results: [AppInfo] = []
     @Published var selected: Int?
     @Published var editing = false
-    @Published var openFolderID: String?
+    @Published var openFolderID: String? { didSet { if openFolderID != oldValue { host?.syncDim() } } }
     @Published var folderPage = 0
     @Published var folderDrag: CGFloat = 0
     @Published var renaming = false
@@ -715,12 +767,11 @@ final class LauncherState: ObservableObject {
     @Published var folderAnchor = UnitPoint.center // 文件夹从哪里展开
 
     @Published var composing = false            // 输入法正在拼字
-    @Published var searchActive = false         // 搜索框打开了（按空格或直接打字进来）；默认方向键在图标里选
-    @Published var searchPull: CGFloat = 0      // 双指下拉时搜索框被拽下来多少（点）
-    @Published var clipPeek: CGFloat = 0        // 双指往上推还没推够：最近拷贝露出来多少（0～1）
-    @Published var clipFold: CGFloat = 0        // 最近拷贝开着时双指往下拉还没拉够：收起了多少（0～1）
+    @Published var searchActive = false         // 搜索框打开了（直接打字、按回车进来）；默认方向键在图标里选
+    @Published var clipFold: CGFloat = 0 { didSet { if clipFold != oldValue { host?.syncDim(animated: clipFold == 0) } } }   // 最近拷贝开着时双指上下滑还没滑够：收起了多少（0～1）
     var openedForSearch = false                 // 用 ⌘空格 打开的：Esc 直接关掉
-    @Published var clipOpen = false             // 搜索框下面的「最近拷贝」
+    @Published var clipOpen = false { didSet { if clipOpen != oldValue { host?.syncDim() } } }   // 搜索框下面的「最近拷贝」
+    var openedForClips = false                  // 用「最近拷贝」快捷键打开的：Esc、再按一次快捷键 直接关掉
     @Published var clipSelected = 0
     let clips = ClipboardHistory.shared
     @Published var fileHits: [FileHit] = []
@@ -756,6 +807,8 @@ final class LauncherState: ObservableObject {
     @Published var marquee: CGRect?            // 正在拉的选框
     private var marqueeBase: Set<String> = []  // 开始拉选框时已经选中的（按住 ⇧ / ⌘ 时在它上面加减）
     @Published var lifted: Set<String> = []    // 正拖着的（包括一起拖的）：网格里先拿掉
+    /// 空位占几格：拖着时 1 格；一组松手时撑开成一摞的个数（后面的图标和落下的图标同一个弹簧一起让开）；合进文件夹时 0（空位同时合上）
+    @Published var gapSpan = 1
     var dragGroup: [Item] = []                 // 一起拖的，按落下的顺序（按住的那个在最前面）
     var quietInsert = false                    // 落下时图标已经飞到位了：重新出现在网格里时不再弹一下
     @Published var glare: Double = 0           // 启动台背后有多亮（0～1）：白色壁纸、白色窗口多时加一点点暗、玻璃加边
@@ -1242,7 +1295,7 @@ final class LauncherState: ObservableObject {
             let list = pages[p].filter { !lifted.contains($0.id) && $0.id != draggingID }
             let gap = gapIndex(page: p, count: list.count)
             for (i, item) in list.enumerated() {
-                let slot = (gap != nil && i >= gap!) ? i + 1 : i
+                let slot = (gap != nil && i >= gap!) ? i + gapSpan : i
                 var t: Tile
                 if slot < per {
                     var c = geo.center(slot); c.x += CGFloat(p) * W
@@ -1280,7 +1333,7 @@ final class LauncherState: ObservableObject {
         if case .folderGap(let gi) = target, dragFolderID == f.id { gap = min(gi, list.count) }
         var out: [Tile] = []
         for (i, a) in list.enumerated() {
-            let slot = (gap != nil && i >= gap!) ? i + 1 : i
+            let slot = (gap != nil && i >= gap!) ? i + gapSpan : i
             var t = Tile(id: a, item: .app(a), center: fg.center(slot))
             if draggingID == nil, selected == i { t.selected = true }
             if draggingID == nil, picked.contains(a) { t.picked = true }
@@ -1355,26 +1408,34 @@ final class LauncherState: ObservableObject {
 
     // MARK: 翻页
 
+    /// 文件夹里翻页、拖着图标碰边翻页时 SwiftUI 用的弹簧（启动台本身翻页由图标层的系统动画做）
     private var pageSpring: Animation {
-        SystemLook.reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.28, dampingFraction: 0.92)
+        SystemLook.reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.38, dampingFraction: 0.84)
     }
 
-    func goToPage(_ n: Int) {
+    /// 翻到第 n 页：图标层用弹簧滑过去，带上手指松开时的速度（点 / 秒）
+    func goToPage(_ n: Int, velocity: CGFloat = 0) {
         let p = max(0, min(pageCount - 1, n))
-        withAnimation(pageSpring) {
-            currentPage = p
-            pageDrag = 0
-        }
+        pageDrag = 0
+        if p != currentPage { currentPage = p }   // 换页：currentPage 那边会通知图标层滑过去
+        host?.pageSettle(velocity: velocity)
     }
+    /// 手指拖着：页面跟着走；第一页往右、最后一页往左拖时像橡皮筋，越拉越沉
     func setPageDrag(_ x: CGFloat) {
         let p = currentPage, last = pageCount - 1
-        pageDrag = ((p == 0 && x > 0) || (p >= last && x < 0)) ? x / 3 : x
+        pageDrag = ((p == 0 && x > 0) || (p >= last && x < 0)) ? Self.rubber(x, geo.W) : x
+        host?.pageFollow()
+    }
+    /// 拉过头时的橡皮筋（和系统的一样：拉得越远越拉不动）
+    static func rubber(_ x: CGFloat, _ dim: CGFloat) -> CGFloat {
+        let d = max(dim, 1)
+        return (1 - 1 / (abs(x) * 0.55 / d + 1)) * d * (x < 0 ? -1 : 1)
     }
     func snapPage(velocity v: CGFloat) {
         var p = currentPage
         let thr = geo.W * 0.07
-        if pageDrag < -thr || v < -400 { p += 1 } else if pageDrag > thr || v > 400 { p -= 1 }
-        goToPage(p)
+        if pageDrag < -thr || v < -350 { p += 1 } else if pageDrag > thr || v > 350 { p -= 1 }
+        goToPage(p, velocity: v)
     }
     func goToFolderPage(_ n: Int) {
         let p = max(0, min(folderGeo.pages - 1, n))
@@ -1382,7 +1443,7 @@ final class LauncherState: ObservableObject {
     }
     func setFolderDrag(_ x: CGFloat) {
         let last = folderGeo.pages - 1
-        folderDrag = ((folderPage == 0 && x > 0) || (folderPage >= last && x < 0)) ? x / 3 : x
+        folderDrag = ((folderPage == 0 && x > 0) || (folderPage >= last && x < 0)) ? Self.rubber(x, folderGeo.panel.width) : x
     }
     func snapFolderPage(velocity v: CGFloat) {
         var p = folderPage
@@ -1475,6 +1536,15 @@ final class LauncherState: ObservableObject {
         selected = n
     }
 
+    /// 方向键选中的 App（启动台或文件夹里）；选中的是文件夹、或没选中就是 nil
+    var selectedAppURL: URL? {
+        guard let i = selected else { return nil }
+        if let f = openFolder { return f.apps.indices.contains(i) ? apps[f.apps[i]]?.url : nil }
+        guard pages.indices.contains(currentPage), pages[currentPage].indices.contains(i),
+              case .app(let id) = pages[currentPage][i] else { return nil }
+        return apps[id]?.url
+    }
+
     func activateSelected() {
         if searching { spotActivate(); return }
         if let f = openFolder {
@@ -1523,13 +1593,14 @@ final class LauncherState: ObservableObject {
         picked = []   // 选中的只在同一层里算：进出文件夹就清掉
         folderPage = 0
         folderDrag = 0
-        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.26, dampingFraction: 0.88)) { openFolderID = fid }
+        // 展开：从文件夹图标的位置弹出来，带一点点回弹（关的时候不弹，干脆收回去）
+        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.16) : .spring(response: 0.36, dampingFraction: 0.76)) { openFolderID = fid }
     }
     func closeFolder() {
         finishRename()
         selected = nil
         picked = []
-        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.22, dampingFraction: 0.92)) { openFolderID = nil; folderDrag = 0 }
+        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.28, dampingFraction: 0.9)) { openFolderID = nil; folderDrag = 0 }
     }
     func startRename() { if openFolderID != nil { renaming = true } }
     func finishRename() {
@@ -1588,7 +1659,6 @@ final class LauncherState: ObservableObject {
         dragSource = (page, index)
         dragItem = item
         dragGroup = [item] + others
-        draggingID = item.id
         dragFolderID = folderID
         selected = nil
         drag.extras = others
@@ -1598,10 +1668,15 @@ final class LauncherState: ObservableObject {
         drag.location = c
         drag.scale = 1
         drag.opacity = 1
-        withAnimation(.easeOut(duration: 0.12)) { drag.scale = 1.12 }
-        // 一起拖的从网格里拿掉，剩下的弹簧补位；它们的替身同时从原位飞到鼠标下面叠成一摞
-        let spring = SystemLook.reduceMotion ? Animation.easeOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.84)
+        drag.labelOpacity = 1
+        // 拿起来：像 iPhone 那样带一点弹性地浮起放大，名字淡出
+        withAnimation(SystemLook.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.24, dampingFraction: 0.72)) { drag.scale = 1.12 }
+        withAnimation(.easeOut(duration: 0.14)) { drag.labelOpacity = 0 }
+        // 一起拖的从网格里拿掉，剩下的弹簧补位；它们的替身同时从原位飞到鼠标下面叠成一摞。
+        // 「拖的是哪个」「拿掉哪些」「空位在哪」放在同一个弹簧里一起变：分开变的话第一帧后面的图标会先瞬移一格再补位
+        let spring = dropSpring
         withAnimation(others.isEmpty ? nil : spring) {
+            draggingID = item.id
             lifted = ids
             target = folderID == nil ? .gap(page: page, index: at) : .folderGap(at)
         }
@@ -1625,7 +1700,7 @@ final class LauncherState: ObservableObject {
 
     /// 这一层（打开的文件夹的这一页 / 启动台这一页）每个图标占的地方：图标加名字
     private func visibleIcons() -> [(id: String, rect: CGRect)] {
-        func rect(_ c: CGPoint, _ s: CGFloat) -> CGRect { CGRect(x: c.x - s / 2, y: c.y - s / 2, width: s, height: s + Geo.labelBlock) }
+        func rect(_ c: CGPoint, _ s: CGFloat) -> CGRect { CGRect(x: c.x - s / 2, y: c.y - s / 2, width: s, height: s + geo.labelBlock) }
         if let f = openFolder {
             let fg = folderGeo
             return f.apps.indices.compactMap { i in iconCenter(f.apps[i]).map { (f.apps[i], rect($0, fg.iconSize)) } }
@@ -1732,7 +1807,7 @@ final class LauncherState: ObservableObject {
             }
             cancelDwell()
             finishRename()
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(dropSpring) {
                 openFolderID = nil
                 target = .gap(page: currentPage, index: pages.indices.contains(currentPage) ? pages[currentPage].count : 0)
             }
@@ -1762,7 +1837,7 @@ final class LauncherState: ObservableObject {
         if let s = shown {
             let c = geo.center(cellIdx)
             let half = geo.iconSize * 0.62
-            if abs(p.x - c.x) < half && p.y > c.y - half && p.y < c.y + half + Geo.labelBlock * 0.5 {
+            if abs(p.x - c.x) < half && p.y > c.y - half && p.y < c.y + half + geo.labelBlock * 0.5 {
                 if dragGroup.allSatisfy({ $0.appID != nil }) {
                     if case .merge(_, _, let tid, _) = target, tid == list[s].id { cancelDwell(); return }
                     propose(.merge(page: page, index: s, id: list[s].id, gap: gap), delay: 0.35)
@@ -1774,7 +1849,7 @@ final class LauncherState: ObservableObject {
         }
         // 在图标之间的空隙里：取消合成，空位挪到这里（稍停一下才挪，免得一路划过去图标乱动）
         if case .merge(let mp, _, _, let g) = target {
-            withAnimation(.easeInOut(duration: 0.18)) { target = g.map { .gap(page: mp, index: $0) } ?? .none }
+            withAnimation(dropSpring) { target = g.map { .gap(page: mp, index: $0) } ?? .none }
         }
         let want = min(cellIdx, list.count)
         if target == .gap(page: page, index: want) { cancelDwell(); return }
@@ -1789,7 +1864,7 @@ final class LauncherState: ObservableObject {
             guard let self, self.draggingID != nil, !self.landing else { return }
             self.dwellTimer = nil
             self.pendingTarget = nil
-            withAnimation(.easeInOut(duration: 0.18)) { self.target = t }
+            withAnimation(self.dropSpring) { self.target = t }   // 让位用弹簧：连着换几次空位时接着当前速度走，不顿
         }
     }
     private func cancelDwell() {
@@ -1838,6 +1913,7 @@ final class LauncherState: ObservableObject {
         var vanish = false                        // 飞进文件夹：边缩小边淡掉
         var ghostEnd: [GhostPose]? = nil          // 一起拖的落到哪里（nil = 回到原来的位置）
         let s = drag.iconSize, n = drag.extras.count
+        var span = 1                              // 落位时空位撑开 / 合上成几格
         /// 落进文件夹图标：第 first 个小格开始，一个个飞进去、缩成小图标
         func intoFolder(_ c: CGPoint, first: Int, grow: CGFloat) {
             let (o, sc) = DragModel.miniSlot(first, size: s)
@@ -1852,12 +1928,14 @@ final class LauncherState: ObservableObject {
         switch target {
         case .gap(let p, let g) where p == currentPage && g < geo.perPage:
             dest = geo.center(g)
+            span = 1 + n
             ghostEnd = (0..<n).map { k in
                 let slot = g + 1 + k
                 return slot < geo.perPage ? GhostPose(start: geo.center(slot)) : GhostPose(start: geo.center(g), scale: 0.6, opacity: 0)
             }
-        case .merge(let p, let i, let tid, let gap) where p == currentPage:
-            let slot = (gap != nil && i >= gap!) ? i + 1 : i
+        case .merge(let p, let i, let tid, _) where p == currentPage:
+            let slot = i   // 合进去的同时空位合上：文件夹（或要合成的那个）落在合上以后的位置
+            span = 0
             if tid.hasPrefix("folder:"), let f = findFolder(String(tid.dropFirst(7))) {
                 intoFolder(geo.center(slot), first: f.apps.filter { !lifted.contains($0) }.count, grow: 1.16)   // 文件夹这时放大着
             } else {
@@ -1870,6 +1948,7 @@ final class LauncherState: ObservableObject {
                 return CGPoint(x: fg.panel.minX + c.x - CGFloat(folderPage) * fg.panel.width, y: fg.panel.minY + c.y)
             }
             dest = at(g)
+            span = 1 + n
             let visible = (folderPage * fg.perPage)..<((folderPage + 1) * fg.perPage)
             ghostEnd = (0..<n).map { k in visible.contains(g + 1 + k) ? GhostPose(start: at(g + 1 + k)) : GhostPose(start: at(g), scale: 0.6, opacity: 0) }
         case .none where dragFolderID == nil && dragSource.page == currentPage:
@@ -1880,21 +1959,25 @@ final class LauncherState: ObservableObject {
         landing = true
         quietInsert = true
         let group = n > 0
+        // 落位、飞进文件夹都用弹簧（苹果原生图标的手感）；飞进文件夹不回弹，缩进去就停
         let anim: Animation = SystemLook.reduceMotion ? .easeOut(duration: 0.15)
-            : group ? .spring(response: 0.3, dampingFraction: 0.88)
-            : vanish ? .easeInOut(duration: 0.22) : .easeOut(duration: 0.15)
-        withAnimation(anim) {
+            : vanish ? .spring(response: 0.3, dampingFraction: 1) : dropSpring
+        let work = DispatchWorkItem { [weak self] in self?.completeLanding() }
+        landingWork = work
+        withAnimation(anim, completionCriteria: .logicallyComplete) {
             if let dest { drag.location = dest }
+            gapSpan = span   // 后面的图标和落下的图标一起让开 / 补上
             drag.scale = vanish ? endScale : 1
-            if vanish || dest == nil { drag.opacity = 0 }
+            if vanish || dest == nil { drag.opacity = 0 } else { drag.labelOpacity = 1 }   // 落回网格：名字跟着淡回来
             if group {   // 一起拖的从那一摞里散开，飞到各自落下的位置
                 if let ghostEnd { drag.poses = ghostEnd }
                 drag.gather = 0
             }
+        } completion: {
+            // 弹簧落稳了才交给网格，不按固定时间硬切（那样弹簧还没停就换，会跳一下）
+            if !work.isCancelled { work.perform() }
         }
-        let work = DispatchWorkItem { [weak self] in self?.completeLanding() }
-        landingWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (group ? 0.27 : vanish ? 0.23 : 0.16), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)   // 保险：动画回调没来也按时落好
     }
 
     private var landingWork: DispatchWorkItem?
@@ -1913,6 +1996,7 @@ final class LauncherState: ObservableObject {
         dragGroup = []
         lifted = []
         target = .none
+        gapSpan = 1
         landing = false
         // 落下的图标重新回到网格里：这一次界面更新时还不弹（替身已经飞到位了），之后照常
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in if self?.landing == false { self?.quietInsert = false } }
@@ -1941,6 +2025,7 @@ final class LauncherState: ObservableObject {
         dragGroup = []
         lifted = []
         target = .none
+        gapSpan = 1
         landing = false
         quietInsert = false
         pages = normalized(pages)
@@ -2040,13 +2125,14 @@ final class LauncherState: ObservableObject {
         pageDrag = 0
         folderDrag = 0
         currentPage = max(0, min(currentPage, pages.count - 1))
+        openedForClips = false
+        host?.pageJump()
     }
     func afterHide() {
         cancelDrag()
         picked = []
         marquee = nil
         searchActive = false
-        searchPull = 0
         clipOpen = false
         stopFileSearch()
         fileHits = []
@@ -2067,6 +2153,8 @@ final class LauncherState: ObservableObject {
         query = ""
         searchField?.stringValue = ""
         pageDrag = 0
+        openedForClips = false
+        host?.pageJump()
     }
 
     // MARK: ⌘空格 搜索
@@ -2093,6 +2181,7 @@ final class LauncherState: ObservableObject {
         let sets = settingHits.map { SpotRow.setting($0) }.filter { $0.id != topID }
         let def = defineHit.map { [SpotRow.define($0)] } ?? []
         let web = SpotKind.web.isOn ? [SpotRow.web(q)] : []
+        let siri = SiriAI.enabled && SpotKind.siri.isOn ? [SpotRow.siri(q)] : []
         func rows(_ k: SpotKind) -> [SpotRow] { (contentHits[k] ?? []).prefix(3).map { SpotRow.content($0) } }
         // 每一组：标题、内容；App 内容的组可以缩
         let appsTitle = L("应用程序", "Applications", "Aplicaciones", "التطبيقات")
@@ -2112,6 +2201,7 @@ final class LauncherState: ObservableObject {
             (SpotKind.events.title, rows(.events), true),
             (SpotKind.reminders.title, rows(.reminders), true),
             (L("Safari", "Safari"), rows(.safari), true),
+            ("Siri AI", siri, false),
             (L("网页", "Web", "Web", "الويب"), web, false),
             (L("文件与文件夹", "Files & Folders", "Archivos y carpetas", "الملفات والمجلدات"), Array(fileHits.prefix(3)).map { SpotRow.file($0) }, true),
         ]
@@ -2271,6 +2361,8 @@ final class LauncherState: ObservableObject {
         case .web(let q):
             WebSearch.open(q)   // 默认浏览器自己设的搜索引擎
             host?.hide(.launch, deactivate: false)
+        case .siri(let q):
+            host?.askSiri(q)
         case .content(let h):
             contentActivate(h, alt: reveal)
         }
@@ -2472,13 +2564,17 @@ final class LauncherState: ObservableObject {
         let opaque = SystemLook.reduceTransparency
         let canSee = !opaque && Backdrop.allowed
         if !canSee { labelInk = nil }
-        let dark = SystemLook.dark, tint = SystemLook.glassTint
+        let dark = SystemLook.launcherDark, tint = SystemLook.glassTint
+        let veil = AppSettings.shared.data.darkGlass ? 1 - SystemLook.darkVeil(0.5) : 1   // 深色玻璃多压的那层暗色（按中等亮度估）
         let grid = geo.gridRect, size = geo.size
         let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let map = canSee ? Backdrop.sample(screen: screen, below: window) : nil
             let ink = map.map { map in
-                Ink.forBackdrop(map.cells(in: grid, size: size).map { Backdrop.throughGlass($0, dark: dark, tint: tint) })
+                Ink.forBackdrop(map.cells(in: grid, size: size).map {
+                    let c = Backdrop.throughGlass($0, dark: dark, tint: tint)
+                    return (c.0 * veil, c.1 * veil, c.2 * veil)
+                })
             }
             let lum = map?.meanLum ?? Backdrop.brightness(screen: screen, below: window, dark: dark, wallpaper: wall)
             let glare = opaque ? 0 : Backdrop.glare(lum)

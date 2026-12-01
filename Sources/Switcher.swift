@@ -100,6 +100,7 @@ final class Switcher {
     private let iconSize: CGFloat = 128
 
     private var panel: SwitcherPanel!
+    private lazy var fader = WindowFader(panel)   // 面板淡入淡出（按显示器最高刷新率逐帧推）
     private var host: NSHostingView<AnyView>!
     private var mru: [pid_t] = []
     private var observers: [NSObjectProtocol] = []
@@ -342,10 +343,9 @@ final class Switcher {
             Self.listLock.lock(); Self.prefetched = (CACurrentMediaTime(), pids); Self.listLock.unlock()
             DispatchQueue.main.async { self.prefetching = false }
         }
-        measureGlare()
     }
 
-    /// 顺便看一眼面板要出现的那一块（屏幕中间）背后有多亮；单独在后台算，不耽误面板出来
+    /// 看一眼面板要出现的那一块（屏幕中间）背后有多亮；单独在后台算，不耽误面板出来。来不及就先用上一次的，算好了再换
     private static let glareQueue = DispatchQueue(label: "qdt.switcher.glare", qos: .userInitiated)
     private var measuring = false
     private func measureGlare() {
@@ -410,7 +410,7 @@ final class Switcher {
         lastRepeat = tabDownAt
         if active { move(dir); return }
         Badges.reloadNotificationPrefs()
-        if !KeyTap.shared.running { measureGlare() }   // 没有底层按键时按 ⌘ 那一下没提前看，这里看（面板 0.08 秒后才出来）
+        measureGlare()   // 真按了 ⌘Tab 才看背后亮不亮（平时按 ⌘C、⌘V 不看）；面板 0.08 秒后才出来，一般来得及
         let items = buildItems()
         guard !items.isEmpty else { return }
         model.items = items
@@ -563,23 +563,17 @@ final class Switcher {
         layoutPanel()
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.08
-            panel.animator().alphaValue = 1
-        }
+        fader.fade(to: 1, duration: 0.08, curve: Refresh.easeOut)   // 按显示器最高刷新率逐帧淡入
     }
 
     private func hidePanel() {
         guard shown else { return }
         shown = false
         panel.ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup({ c in
-            c.duration = 0.1
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+        fader.fade(to: 0, duration: 0.1, curve: Refresh.easeOut) { [weak self] in
             guard let self, !self.shown else { return }
             self.panel.orderOut(nil)
-        })
+        }
     }
 
     // MARK: 切到前台
@@ -736,6 +730,9 @@ final class KeyTap {
     var onCmdDown: (() -> Void)?   // 按下 ⌘（可能马上要按 Tab）
     var hotCode: Int64 = 49 { didSet { sync() } }                          // 打开启动台+ 搜索的快捷键（默认 ⌘空格）
     var hotFlags: CGEventFlags = .maskCommand { didSet { sync() } }
+    var onClip: (() -> Void)? { didSet { sync() } }                       // 打开最近拷贝的快捷键（默认 ⇧⌘V）
+    var clipCode: Int64 = 9 { didSet { sync() } }
+    var clipFlags: CGEventFlags = [.maskCommand, .maskShift] { didSet { sync() } }
     var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
     var whileSwitchingActive = false { didSet { sync() } }                 // ⌘Tab 面板正开着（这时照常处理）
     private(set) var running = false
@@ -746,7 +743,8 @@ final class KeyTap {
     // 放不放行在这里马上定，要做的事（打开搜索、切换 App）交给主线程去做
     private struct Snap {
         var hotCode: Int64 = 49, hotFlags: CGEventFlags = .maskCommand
-        var recording = false, switching = false, cmdTab = false, cmdSpace = false, remote = false
+        var clipCode: Int64 = 9, clipFlags: CGEventFlags = [.maskCommand, .maskShift]
+        var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, remote = false
     }
     private var snap = Snap()                // 主线程改设置时更新，钩子线程读
     private let snapLock = NSLock()
@@ -756,8 +754,8 @@ final class KeyTap {
 
     private func sync() {
         snapLock.lock()
-        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, recording: recording, switching: whileSwitchingActive,
-                    cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, remote: wasInRemote)
+        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags, recording: recording,
+                    switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil, remote: wasInRemote)
         snapLock.unlock()
     }
 
@@ -836,17 +834,26 @@ final class KeyTap {
         }
         if s.recording { return pass }
         let code = e.getIntegerValueField(.keyboardEventKeycode)
-        let isHot = code == s.hotCode && f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == s.hotFlags
+        let mods = f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
+        let isHot = code == s.hotCode && mods == s.hotFlags
+        let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !isHot
         let switching = s.switching || tabHeld
         // 正在操作远程控制 / 虚拟机（全屏或点进去过）：快捷键交给它（发给被控的电脑），启动台+ 不管
-        if type == .keyDown, s.cmdTab || s.cmdSpace, (code == 48 && f.contains(.maskCommand)) || isHot, !switching, s.remote {
+        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip, (code == 48 && f.contains(.maskCommand)) || isHot || isClip, !switching, s.remote {
             return pass
         }
+        // 一直按着不放时系统会连发：只认按下的那一下（不然按住就一开一关来回闪）
+        let repeated = e.getIntegerValueField(.keyboardEventAutorepeat) != 0
         if type == .keyDown, isHot, !switching, s.cmdSpace {   // 打开搜索的快捷键（可以自己设）
             // 主程序卡住、守护进程已经把 ⌘空格 还给了系统聚焦：交给系统
             if code == 49 && s.hotFlags == .maskCommand && Switcher.systemHas(64) { return pass }
             swallowUp.insert(code)
-            perform { KeyTap.shared.onCmdSpace?() }
+            if !repeated { perform { KeyTap.shared.onCmdSpace?() } }
+            return nil
+        }
+        if type == .keyDown, isClip, !switching {   // 打开最近拷贝的快捷键（可以自己设）
+            swallowUp.insert(code)
+            if !repeated { perform { KeyTap.shared.onClip?() } }
             return nil
         }
         if type == .keyUp {

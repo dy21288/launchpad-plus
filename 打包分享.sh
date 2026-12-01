@@ -14,6 +14,8 @@ VER="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Info.plist)
 WORK="${TMPDIR:-/tmp}/qidongtai-share"
 STAGE="$WORK/stage"
 OUT="$STAGE/$APP"
+MNT="$WORK/mnt"   # 做安装包时临时挂在这里、不在桌面露面
+[ -d "$MNT" ] && hdiutil detach "$MNT" -force >/dev/null 2>&1 || true   # 上次中途停下没卸掉的
 rm -rf "$WORK"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/zh-Hans.lproj" "$OUT/Contents/Resources/en.lproj" "$OUT/Contents/Resources/es.lproj" "$OUT/Contents/Resources/ar.lproj" "$STAGE/.background"
 
@@ -80,36 +82,37 @@ xcrun swiftc -O "$WORK/bg.swift" -o "$WORK/bg" -sdk "$(xcrun --show-sdk-path)"
 "$WORK/bg" "$WORK"
 tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$STAGE/.background/bg.tiff" 2>/dev/null
 
-# ---------- 做安装包：先做可写的，摆好窗口样子，再压缩成只读的 ----------
+# ---------- 做安装包：先做可写的，摆好窗口样子，再压缩成只读的（挂在临时文件夹里、不显示在桌面和访达侧边栏） ----------
 echo "📀 正在做安装包……"
 for v in "/Volumes/$NAME"*; do [ -d "$v" ] && hdiutil detach "$v" -force >/dev/null 2>&1 || true; done
 SIZE=$(( $(du -sm "$STAGE" | cut -f1) + 20 ))
-hdiutil create -srcfolder "$STAGE" -volname "$NAME" -fs HFS+ -format UDRW -size "${SIZE}m" "$WORK/rw.dmg" >/dev/null
-DEV="$(hdiutil attach -readwrite -noverify -noautoopen "$WORK/rw.dmg" | grep -E '^/dev/' | head -1 | awk '{print $1}')"
-MNT="/Volumes/$NAME"
+hdiutil create -volname "$NAME" -fs HFS+ -size "${SIZE}m" "$WORK/rw.dmg" >/dev/null   # 先建空的（带 -srcfolder 会临时挂到桌面上）
+mkdir -p "$MNT"
+DEV="$(hdiutil attach -readwrite -noverify -noautoopen -nobrowse -mountpoint "$MNT" "$WORK/rw.dmg" | grep -E '^/dev/' | head -1 | awk '{print $1}')"
+ditto "$STAGE" "$MNT"
 sleep 1
 SetFile -a E "$MNT/$APP" 2>/dev/null || true   # 和普通安装包一样不显示「.app」
 osascript <<APPLESCRIPT
 tell application "Finder"
-    tell disk "$NAME"
-        open
-        set current view of container window to icon view
-        set toolbar visible of container window to false
-        set statusbar visible of container window to false
-        set the bounds of container window to {200, 120, 860, 548}
-        set opts to the icon view options of container window
-        set arrangement of opts to not arranged
-        set icon size of opts to 112
-        set text size of opts to 13
-        set background picture of opts to file ".background:bg.tiff"
-        set position of item "$APP" of container window to {170, 190}
-        set position of item "Applications" of container window to {490, 190}
-        close
-        open
-        update without registering applications
-        delay 1
-        close
-    end tell
+    set d to (POSIX file "$MNT" as alias)
+    open d
+    set w to container window of d
+    set current view of w to icon view
+    set toolbar visible of w to false
+    set statusbar visible of w to false
+    set the bounds of w to {200, 120, 860, 548}
+    set opts to the icon view options of w
+    set arrangement of opts to not arranged
+    set icon size of opts to 112
+    set text size of opts to 13
+    set background picture of opts to (POSIX file "$MNT/.background/bg.tiff" as alias)
+    set position of item "$APP" of d to {170, 190}
+    set position of item "Applications" of d to {490, 190}
+    close w
+    open d
+    update d without registering applications
+    delay 1
+    close container window of d
 end tell
 APPLESCRIPT
 cp AppIcon.icns "$MNT/.VolumeIcon.icns"   # 用 App 图标当安装包图标
@@ -164,15 +167,15 @@ if gh release view "$TAG" >/dev/null 2>&1; then
     gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --clobber
 else
     gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
-**中文**：把「启动台」带回 Mac（框选多个图标一起拖进文件夹；用了一阵的电脑还能一键按使用情况排：常用的在最前，几乎不用的收进「其他」），另带 ⌘Tab 切换 App、⌘空格 搜索（还能搜备忘录、信息、联系人等苹果 App 的内容，算算式、换算单位、打网址直接打开、打「锁屏」「关机」直接执行，常选的排第一）、最近拷贝和键盘映射（比如大写锁定换成回车）；界面用 macOS 自带的液态玻璃，跟着系统的透明度和深浅色设置。下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」；提示无法验证开发者时，在「系统设置 → 隐私与安全性」点「仍要打开」。退出即还原系统，只联网检查更新，不收集数据。
+**中文**：把「启动台」带回 Mac（框选多个图标一起拖进文件夹；用了一阵的电脑还能一键按使用情况排：常用的在最前，几乎不用的收进「其他」），另带 ⌘Tab 切换 App、⌘空格 搜索（还能搜备忘录、信息、联系人等苹果 App 的内容，算算式、换算单位、打网址直接打开、打「锁屏」「关机」直接执行，常选的排第一）、最近拷贝和键盘映射（比如大写锁定换成回车）；界面用 macOS 自带的液态玻璃（默认深色透明，也可以跟着系统深浅色），还能和 Siri AI 一起用（双指上下滑切过去）。下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」；提示无法验证开发者时，在「系统设置 → 隐私与安全性」点「仍要打开」。退出即还原系统，只联网检查更新，不收集数据。
 
-**English**: Brings Launchpad back to your Mac (select several icons with a box and drop them into a folder together, and it can arrange it by how much you use each app: most used first, rarely used ones in “Other”), plus ⌘Tab switching, ⌘Space search (including Notes, Messages, Contacts and other Apple apps; sums, unit conversions, typed addresses, commands like Lock Screen or Shut Down, and what you usually pick first), Recent Copies and key mapping (like Caps Lock to Return), all in macOS’s own Liquid Glass that follows your transparency and light/dark settings. Download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications; if macOS can’t verify the developer, click “Open Anyway” in System Settings → Privacy & Security. Quit it to restore everything; it only goes online to check for updates.
+**English**: Brings Launchpad back to your Mac (select several icons with a box and drop them into a folder together, and it can arrange it by how much you use each app: most used first, rarely used ones in “Other”), plus ⌘Tab switching, ⌘Space search (including Notes, Messages, Contacts and other Apple apps; sums, unit conversions, typed addresses, commands like Lock Screen or Shut Down, and what you usually pick first), Recent Copies and key mapping (like Caps Lock to Return), all in macOS’s own Liquid Glass (dark and see-through by default, or following light/dark), and it works alongside Siri AI (swipe up or down with two fingers to switch). Download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications; if macOS can’t verify the developer, click “Open Anyway” in System Settings → Privacy & Security. Quit it to restore everything; it only goes online to check for updates.
 
-**Español**: Recupera Launchpad en tu Mac (selecciona varios iconos con un recuadro y mételos juntos en una carpeta, y puede ordenarlo según cuánto usas cada app: las más usadas primero y las que casi no usas en “Otros”), con ⌘Tab, búsqueda ⌘Espacio (también en Notas, Mensajes, Contactos y otras apps de Apple; cálculos, conversión de unidades, direcciones web, comandos como Bloquear pantalla o Apagar, y lo que sueles elegir primero), copias recientes y asignación de teclas (como Bloq Mayús a Retorno), todo con el Liquid Glass de macOS que sigue tus ajustes de transparencia y modo claro/oscuro. Descarga LaunchpadPlus-$VER.dmg y arrastra Launchpad+ a Aplicaciones; si macOS no puede verificar el desarrollador, haz clic en “Abrir igualmente” en Ajustes del Sistema → Privacidad y seguridad. Al salir todo vuelve al sistema; solo se conecta para buscar actualizaciones.
+**Español**: Recupera Launchpad en tu Mac (selecciona varios iconos con un recuadro y mételos juntos en una carpeta, y puede ordenarlo según cuánto usas cada app: las más usadas primero y las que casi no usas en “Otros”), con ⌘Tab, búsqueda ⌘Espacio (también en Notas, Mensajes, Contactos y otras apps de Apple; cálculos, conversión de unidades, direcciones web, comandos como Bloquear pantalla o Apagar, y lo que sueles elegir primero), copias recientes y asignación de teclas (como Bloq Mayús a Retorno), todo con el Liquid Glass de macOS (oscuro y translúcido por defecto, o siguiendo el modo claro/oscuro), y convive con Siri AI (desliza arriba o abajo con dos dedos para pasar a él). Descarga LaunchpadPlus-$VER.dmg y arrastra Launchpad+ a Aplicaciones; si macOS no puede verificar el desarrollador, haz clic en “Abrir igualmente” en Ajustes del Sistema → Privacidad y seguridad. Al salir todo vuelve al sistema; solo se conecta para buscar actualizaciones.
 
 <div dir="rtl">
 
-**العربية**: يعيد Launchpad إلى جهاز Mac (حدّد عدة أيقونات بمستطيل وضعها في مجلد معًا، ويمكنه ترتيبه حسب مدى استخدامك لكل تطبيق: الأكثر استخدامًا أولًا، وما بالكاد تستخدمه في «أخرى»)، مع ⌘Tab والبحث بـ ⌘مسافة (ويشمل الملاحظات والرسائل وجهات الاتصال وتطبيقات Apple الأخرى، والحسابات وتحويل الوحدات وفتح العناوين وأوامر مثل قفل الشاشة وإيقاف التشغيل، وما تختاره عادةً أولًا) والنسخ الأخيرة وتعيين المفاتيح (مثل Caps Lock إلى الإدخال)، وكل ذلك بالزجاج السائل في macOS الذي يتبع إعدادات الشفافية والوضع الفاتح/الداكن. نزّل LaunchpadPlus-$VER.dmg واسحب Launchpad+ إلى التطبيقات؛ وإذا تعذّر التحقق من المطوّر فانقر «فتح على أي حال» في إعدادات النظام ← الخصوصية والأمن. عند إنهائه يعود كل شيء إلى النظام، ويتصل بالإنترنت فقط للتحقق من التحديثات.
+**العربية**: يعيد Launchpad إلى جهاز Mac (حدّد عدة أيقونات بمستطيل وضعها في مجلد معًا، ويمكنه ترتيبه حسب مدى استخدامك لكل تطبيق: الأكثر استخدامًا أولًا، وما بالكاد تستخدمه في «أخرى»)، مع ⌘Tab والبحث بـ ⌘مسافة (ويشمل الملاحظات والرسائل وجهات الاتصال وتطبيقات Apple الأخرى، والحسابات وتحويل الوحدات وفتح العناوين وأوامر مثل قفل الشاشة وإيقاف التشغيل، وما تختاره عادةً أولًا) والنسخ الأخيرة وتعيين المفاتيح (مثل Caps Lock إلى الإدخال)، وكل ذلك بالزجاج السائل في macOS (داكن وشفاف افتراضيًا، أو يتبع الوضع الفاتح/الداكن)، ويعمل مع Siri AI (اسحب بإصبعين إلى الأعلى أو الأسفل للانتقال إليه). نزّل LaunchpadPlus-$VER.dmg واسحب Launchpad+ إلى التطبيقات؛ وإذا تعذّر التحقق من المطوّر فانقر «فتح على أي حال» في إعدادات النظام ← الخصوصية والأمن. عند إنهائه يعود كل شيء إلى النظام، ويتصل بالإنترنت فقط للتحقق من التحديثات.
 
 </div>
 
