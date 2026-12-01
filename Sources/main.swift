@@ -586,6 +586,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         DockControl.cleanupOldReveal()
         SwipeGuard.restoreIfNeeded()
         NSApp.setActivationPolicy(.regular)
+        MenuBarControl.apply()   // 平时菜单栏跟系统设置一样藏不藏
+        // 每次到前台都对一遍（系统设置里中途改了自动隐藏，下次就跟上）
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MenuBarControl.apply()
+        }
         buildMenu()
         applyMenuIcon()
         state.host = self
@@ -895,8 +900,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         let f = screen.frame, v = screen.visibleFrame
         var g = state.geo
         g.size = f.size
-        // 上边留多少：菜单栏显示还是藏全照系统设置。系统让它一直显示就留出它的高度；系统设了自动隐藏就整块屏幕都给启动台，只让开刘海
-        g.top = max(f.maxY - v.maxY, screen.safeAreaInsets.top)
+        // 上边留多少：要显示菜单栏就留出系统报的菜单栏高度（手势打开时它晚一点才滑出来，先留好）；
+        // 不显示就由系统把菜单栏藏起来，整块屏幕都给启动台，只让开刘海
+        let hasMenuBar = screen == NSScreen.screens.first || NSScreen.screensHaveSeparateSpaces
+        let menuBar = settings.data.showMenuBar && hasMenuBar ? max(f.maxY - v.maxY, NSApp.mainMenu?.menuBarHeight ?? 0) : 0
+        g.top = max(menuBar, screen.safeAreaInsets.top)
         var l = v.minX - f.minX, r = f.maxX - v.maxX, b = v.minY - f.minY
         // 程序坞一直显示（没设自动隐藏）：记下它实际占了多少，自动隐藏的浮出来时按这个留位置
         if screen == NSScreen.screens.first, !DockControl.autoHide {
@@ -1362,6 +1370,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         state.prepareForShow()
         let screen = target ?? screenUnderMouse()
         dockReserve = DockControl.willReveal(on: screen)   // 手势打开时等图标清楚了再显示程序坞，跟着一起进退
+        if !settings.data.showMenuBar { MenuBarControl.set(shown: false) }   // 不显示菜单栏：一打开就让系统把它藏起来
         layout(on: screen)
         state.rescan()
         state.refreshBadges()
@@ -1378,13 +1387,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 自动隐藏的程序坞跟启动台一起滑出来 / 一起收回：和鼠标碰到边上时一样，不改系统设置、不改可用区域，别的窗口一点不动。
-    /// 菜单栏不管：显示还是藏全照系统设置
+    /// 菜单栏交给系统：设置里开了「显示菜单栏」就让系统显示它，没开的在打开启动台时就已经让系统藏起来了
     private func revealBars() {
         if dockReserve { DockControl.reveal(on: win.screen) }
+        if settings.data.showMenuBar { MenuBarControl.set(shown: true) }
     }
-    /// 收回：启动台关掉了（或者手势退回去了）
+    /// 收回：启动台关掉了（或者手势退回去了）。手势退到一半时，不显示菜单栏的照样藏着
     private func restoreBars() {
         DockControl.restore()
+        if !visible || settings.data.showMenuBar { MenuBarControl.set(shown: nil) }
     }
 
     /// 打开进度（0 收起 ～ 1 完全打开）。paced：手指在拖（高刷屏上按屏幕刷新率出帧）
@@ -1737,9 +1748,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         case .hiding: setProgress(max(0, min(1, 1 + v)), paced: true)
         case nil: return
         }
-        // 程序坞的滑出动画系统自己控制，没法跟着手指一点点走：等图标基本看清了（拉到 85%）再出来，
+        // 程序坞、菜单栏的滑出动画系统自己控制，没法跟着手指一点点走：等图标基本看清了（拉到 85%）再出来，
         // 退到 55% 以下再收回去（留一段余量，免得在中间来回跳）
-        if dockReserve {
+        if dockReserve || settings.data.showMenuBar {
             let p = state.appear.progress
             if p > 0.85 { revealBars() } else if p < 0.55 { restoreBars() }
         }
@@ -2924,7 +2935,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
         applyKeyMap()
         if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
-        if old == nil || old!.moreIcons != d.moreIcons {
+        if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])   // 列数行数变了：启动台开着的话马上跟着变
         }
         scheduleBackup()   // 设置也在备份里：改了就更新当天的自动备份
@@ -3610,6 +3621,15 @@ enum GuardDog {
 
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--guard", let parent = pid_t(CommandLine.arguments[2]) {
     GuardDog.run(parent: parent)
+}
+
+// 启动台+ 自己不读系统的「自动隐藏菜单栏」（要在建 App 之前定好）：显示还是藏，由 MenuBarControl 告诉系统
+do {
+    let d = UserDefaults.standard
+    var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+    args["_HIHideMenuBar"] = false
+    d.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+    d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
 }
 
 let app = NSApplication.shared
