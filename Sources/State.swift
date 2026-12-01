@@ -148,8 +148,6 @@ enum SystemLook {
     static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }   // 辅助功能「增强对比度」
     /// 系统现在是深色还是浅色模式（磨砂玻璃跟着它）
     static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
-    /// 启动台用的是不是深色玻璃（设置里开了「深色玻璃」，或者系统本来就是深色）
-    static var launcherDark: Bool { AppSettings.shared.data.darkGlass || dark }
     /// 深色玻璃上再压的一层暗色：像 Siri AI 那样的深色透明，背后越亮压得越多
     static func darkVeil(_ glare: Double) -> Double { AppSettings.shared.data.darkGlass ? 0.22 + 0.2 * glare : (dark ? 0.16 : 0.09) * glare }
     /// 系统设置「外观 → 液态玻璃」滑块：0 = 清透，1 = 着色。每次打开启动台时重新读
@@ -161,28 +159,9 @@ enum SystemLook {
     }
 }
 
-// MARK: - 图标名字的样子：每次打开时看一眼启动台背后（磨砂玻璃后面的窗口和壁纸），按平均亮暗选白字还是深色字、配多浓的阴影
+// MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定玻璃要不要帮一把、深色玻璃上名字的阴影多浓
 
 enum Backdrop {
-    typealias CaptureFn = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-    /// 截屏（CGWindowListCreateImage）：开发包里标成不能用了，系统里还在，按名字找
-    private static let capture: CaptureFn? = {
-        guard let h = dlopen(nil, RTLD_NOW), let s = dlsym(h, "CGWindowListCreateImage") else { return nil }
-        return unsafeBitCast(s, to: CaptureFn.self)
-    }()
-    /// 看得到别的 App 的窗口要「屏幕录制」权限：已经允许了才用，绝不为它弹窗；没允许就用系统的文字颜色
-    static var allowed: Bool { CGPreflightScreenCaptureAccess() }
-
-    /// 启动台窗口下面的整块屏幕（不含启动台自己、程序坞、菜单栏），缩成颜色格子
-    static func sample(screen f: CGRect, below window: CGWindowID) -> LumaMap? {
-        guard allowed, let capture else { return nil }
-        let primaryH = NSScreen.screens.first?.frame.height ?? f.height
-        let r = CGRect(x: f.minX, y: primaryH - f.maxY, width: f.width, height: f.height)
-        // 4 = 这个窗口下面的；1 | 16 = 不带边框、按点数（不按像素，快）
-        guard let img = capture(r, 4, window, 1 | 16)?.takeRetainedValue(), img.width > 16 else { return nil }
-        return LumaMap(img)
-    }
-
     /// 系统磨砂液态玻璃把背后的亮度变成多少（2026-11-30 在本机实测：7 档灰 × 液态玻璃滑块 5 档，浅色 / 深色各一张表）。
     /// 浅色模式玻璃往白里拉（黑底透过来也有 0.48），深色模式往黑里压（白底透过来只有 0.64）；滑块往「着色」拉，两边都更明显
     private static let levels: [Double] = [0, 0.15, 0.3, 0.5, 0.7, 0.85, 1]
@@ -214,25 +193,14 @@ enum Backdrop {
         let rows = table.map { lerp(levels, $0, v) }
         return lerp(tints, rows, tint)
     }
-    static func throughGlass(_ c: (Double, Double, Double), dark: Bool, tint: Double) -> (Double, Double, Double) {
-        (throughGlass(c.0, dark: dark, tint: tint), throughGlass(c.1, dark: dark, tint: tint), throughGlass(c.2, dark: dark, tint: tint))
-    }
 
     // MARK: 背后有多亮（白色壁纸、白色窗口多的时候，玻璃和上面的字要多一点对比）
 
-    /// 背后平均多亮（WCAG 相对亮度 0～1）。有「屏幕录制」权限时看真的画面；没有时按窗口摆在哪（不用权限）+ 壁纸估：
-    /// 窗口盖住的地方浅色模式算白（大多数窗口是白底）、深色模式算黑，露出来的地方看壁纸
+    /// 背后平均多亮（WCAG 相对亮度 0～1），不用任何权限：窗口只看摆在哪，
+    /// 窗口盖住的地方浅色模式算白（大多数窗口是白底）、深色模式算黑（dark 是系统的深浅色，别的 App 的窗口跟着它），露出来的地方看壁纸
     static func brightness(screen f: CGRect, region: CGRect? = nil, below window: CGWindowID, dark: Bool, wallpaper: URL?) -> Double {
         let primaryH = NSScreen.screens.first?.frame.height ?? f.height
         let area = region ?? f   // 要看的那一块（屏幕坐标，左下角为原点）
-        if allowed, let capture {
-            let r = CGRect(x: area.minX, y: primaryH - area.maxY, width: area.width, height: area.height)
-            let opt: UInt32 = window == kCGNullWindowID ? 1 : 4   // 1 = 屏幕上看得到的；4 = 这个窗口下面的
-            if let img = capture(r, opt, window, 1 | 16)?.takeRetainedValue(), img.width > 8, let map = LumaMap(img) {
-                return map.meanLum
-            }
-        }
-        // 估：窗口只要位置（不用权限）
         let opts: CGWindowListOption = window == kCGNullWindowID ? [.optionOnScreenOnly, .excludeDesktopElements] : [.optionOnScreenBelowWindow, .excludeDesktopElements]
         let me = ProcessInfo.processInfo.processIdentifier
         let wins = (CGWindowListCopyWindowInfo(opts, window) as? [[String: Any]] ?? []).compactMap { w -> CGRect? in
@@ -293,58 +261,14 @@ enum Backdrop {
     }
 }
 
-struct LumaMap: Equatable {
-    static let w = 96, h = 60
-    var rgb: [Float] = []
-    init() {}
-    init?(_ cg: CGImage) {
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(data: nil, width: Self.w, height: Self.h, bitsPerComponent: 8, bytesPerRow: Self.w * 4,
-                                  space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: Self.w, height: Self.h))
-        guard let p = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        var out = [Float](repeating: 0, count: Self.w * Self.h * 3)   // 内存里第 0 行是图的最上面一行
-        for i in 0..<(Self.w * Self.h) { for k in 0..<3 { out[i * 3 + k] = Float(p[i * 4 + k]) / 255 } }
-        rgb = out
-    }
-    /// 整张图的平均亮度（WCAG 相对亮度）
-    var meanLum: Double {
-        let n = rgb.count / 3
-        guard n > 0 else { return 0 }
-        var s = 0.0
-        for i in 0..<n { s += Ink.relLum((Double(rgb[i * 3]), Double(rgb[i * 3 + 1]), Double(rgb[i * 3 + 2]))) }
-        return s / Double(n)
-    }
-    /// 屏幕上一块地方（左上角为原点）里的每一格颜色
-    func cells(in r: CGRect, size: CGSize) -> [(Double, Double, Double)] {
-        guard rgb.count == Self.w * Self.h * 3, size.width > 0, size.height > 0 else { return [] }
-        func cx(_ v: CGFloat) -> Int { max(0, min(Self.w - 1, Int(v / size.width * CGFloat(Self.w)))) }
-        func cy(_ v: CGFloat) -> Int { max(0, min(Self.h - 1, Int(v / size.height * CGFloat(Self.h)))) }
-        var out: [(Double, Double, Double)] = []
-        for y in cy(r.minY)...max(cy(r.minY), cy(r.maxY)) {
-            for x in cx(r.minX)...max(cx(r.minX), cx(r.maxX)) {
-                let i = (y * Self.w + x) * 3
-                out.append((Double(rgb[i]), Double(rgb[i + 1]), Double(rgb[i + 2])))
-            }
-        }
-        return out
-    }
-}
-
-/// 字的样子：颜色、不透明度、阴影。白字配深色阴影，深色字配一圈淡白光
+/// 深色玻璃上直接放的字（图标名字、页码点、文件夹名）的样子：白字配深色阴影，背后越亮字越不透明、阴影越浓越宽
 struct Ink: Equatable {
-    var r = 1.0, g = 1.0, b = 1.0
-    var dark = false
     var opacity = 1.0           // 字本身的不透明度
-    var glow = 0.45             // 阴影 / 光晕的浓淡
-    var blur: CGFloat = 1.5     // 阴影 / 光晕的宽度
-    static let white = Ink()
-    var color: Color { Color(.sRGB, red: r, green: g, blue: b) }
-    var nsColor: NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
-    var shadow: Color { dark ? Color.white.opacity(glow) : Color.black.opacity(glow) }
+    var glow = 0.45             // 阴影的浓淡
+    var blur: CGFloat = 1.5     // 阴影的宽度
+    var color: Color { .white }
+    var shadow: Color { Color.black.opacity(glow) }
 
-    static func lum(_ c: (Double, Double, Double)) -> Double { 0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2 }
     /// 人眼看到的亮度（WCAG 的相对亮度：先把 sRGB 换成线性光）
     static func relLum(_ c: (Double, Double, Double)) -> Double {
         func lin(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
@@ -353,34 +277,18 @@ struct Ink: Equatable {
     /// 两个亮度之间的对比度（WCAG：1 看不见 ~ 21 黑白）
     static func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
 
-    /// 图标名字统一用的样子：按图标那一片（背后的画面透过磨砂玻璃之后）的整体亮度和对比度算一次，所有名字共用；每次打开重新算。
-    /// 1. 白字还是深色字：比两种字和平均背景的对比度，白字有阴影帮忙、也是启动台原来的样子，给白字 1.25 倍的优势
-    /// 2. 字的不透明度：对平均背景保持 7:1 对比度（无障碍最高一级）的前提下尽量透一点，最少 85%
-    /// 3. 阴影：看字对最难看清的那 15% 地方（白字看最亮的、深色字看最暗的）还剩多少对比度，越不够阴影越浓越宽
-    static func forBackdrop(_ cells: [(Double, Double, Double)]) -> Ink {
-        guard !cells.isEmpty else { return .white }
-        let ls = cells.map { relLum($0) }.sorted()
-        let mean = ls.reduce(0, +) / Double(ls.count)
-        let p15 = ls[Int(Double(ls.count - 1) * 0.15)], p85 = ls[Int(Double(ls.count - 1) * 0.85)]
-        let useDark = contrast(relLum((0.12, 0.12, 0.12)), mean) > contrast(1, mean) * 1.25
-        var ink = Ink.white
-        if useDark {
-            // 深色字：背后的平均颜色，去掉大半饱和度，再压到很暗（带一点背后的色调，不是死黑）
-            let n = Double(cells.count)
-            let avg = cells.reduce((0.0, 0.0, 0.0)) { ($0.0 + $1.0 / n, $0.1 + $1.1 / n, $0.2 + $1.2 / n) }
-            let y = lum(avg), k = 0.13 / max(y, 0.01)
-            func dk(_ v: Double) -> Double { min(1, max(0, (y + (v - y) * 0.35) * k)) }
-            ink = Ink(r: dk(avg.0), g: dk(avg.1), b: dk(avg.2), dark: true)
-        }
-        let lt = relLum((ink.r, ink.g, ink.b))
-        func seen(_ a: Double, _ bg: Double) -> Double { a * lt + (1 - a) * bg }   // 透一点后字的实际亮度
+    /// bg：背后透过深色玻璃之后有多亮（相对亮度），所有名字共用，每次打开重新算
+    /// 1. 字的不透明度：对背景保持 7:1 对比度（无障碍最高一级）的前提下尽量透一点，最少 85%
+    /// 2. 阴影：对比度 7 以上最淡（0.25，宽 1），2 以下最浓（0.65，宽 2.5），中间按对数平滑
+    static func onDarkGlass(_ bg: Double) -> Ink {
+        var ink = Ink()
+        func seen(_ a: Double) -> Double { a + (1 - a) * bg }   // 白字透一点后的实际亮度
         var a = 0.85
-        while a < 1, contrast(seen(a, mean), mean) < 7 { a += 0.01 }
+        while a < 1, contrast(seen(a), bg) < 7 { a += 0.01 }
         ink.opacity = min(1, a)
-        let worst = useDark ? p15 : p85
-        let cw = contrast(seen(ink.opacity, worst), worst)
-        let need = min(1, max(0, (log(7) - log(max(cw, 1.01))) / (log(7) - log(2))))   // 对比度 7 以上阴影最淡，2 以下最浓
-        ink.glow = useDark ? 0.2 + 0.35 * need : 0.25 + 0.4 * need
+        let c = contrast(seen(ink.opacity), bg)
+        let need = min(1, max(0, (log(7) - log(max(c, 1.01))) / (log(7) - log(2))))
+        ink.glow = 0.25 + 0.4 * need
         ink.blur = CGFloat(1 + 1.5 * need)
         return ink
     }
@@ -747,7 +655,7 @@ final class LauncherState: ObservableObject {
     var ghosts: [String: Ghost] = [:]
 
     @Published var geo = Geo()
-    @Published var labelInk: Ink?   // 图标名字、页码点、文件夹名的样子：每次打开看一眼背后算出来；nil = 用系统文字颜色
+    @Published var labelInk: Ink?   // 图标名字、页码点、文件夹名的样子：深色玻璃上每次打开按背后亮暗算；nil = 用系统文字颜色
     @Published var currentPage = 0 { didSet { if currentPage != oldValue { host?.pageChanged() } } }
     /// 手指拖着翻页时偏了多少（点）。不经过 SwiftUI：图标层自己用系统图层动画挪（翻页时整屏图标不用每一帧重算）
     var pageDrag: CGFloat = 0
@@ -2556,31 +2464,27 @@ final class LauncherState: ObservableObject {
         return Array(hits.prefix(30).map { $0.hit })
     }
 
-    /// 打开时看一眼启动台背后，重算图标名字的样子（在后台算，几十毫秒，图标淡入前就好了）。
-    /// 没有「屏幕录制」权限、开了「降低透明度」（玻璃不透明了）：用系统文字颜色
-    /// 同时看背后有多亮（glare）：白色壁纸、白色窗口多时，背景玻璃压暗一点点、玻璃面板加一圈细边和影子，字和图标更清楚。
-    /// 没有「屏幕录制」权限时按窗口位置和壁纸估；开了「降低透明度」（玻璃不透明了）就不用帮
+    /// 打开时看一眼启动台背后有多亮（不用任何权限：窗口摆在哪 + 壁纸估；在后台算，几十毫秒，图标淡入前就好了）：
+    /// glare：白色壁纸、白色窗口多时，背景玻璃压暗一点点、玻璃面板加一圈细边和影子，字和图标更清楚；
+    /// 图标名字：深色玻璃上用白字，背后越亮字越不透明、阴影越浓；没开深色玻璃、开了「降低透明度」（玻璃不透明了）用系统文字颜色
     func refreshLabelInk(screen: CGRect, below window: CGWindowID, on nsScreen: NSScreen?) {
         let opaque = SystemLook.reduceTransparency
-        let canSee = !opaque && Backdrop.allowed
-        if !canSee { labelInk = nil }
-        let dark = SystemLook.launcherDark, tint = SystemLook.glassTint
-        let veil = AppSettings.shared.data.darkGlass ? 1 - SystemLook.darkVeil(0.5) : 1   // 深色玻璃多压的那层暗色（按中等亮度估）
-        let grid = geo.gridRect, size = geo.size
+        let onDark = AppSettings.shared.data.darkGlass && !opaque
+        if !onDark { labelInk = nil }
+        let systemDark = SystemLook.dark, tint = SystemLook.glassTint
         let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let map = canSee ? Backdrop.sample(screen: screen, below: window) : nil
-            let ink = map.map { map in
-                Ink.forBackdrop(map.cells(in: grid, size: size).map {
-                    let c = Backdrop.throughGlass($0, dark: dark, tint: tint)
-                    return (c.0 * veil, c.1 * veil, c.2 * veil)
-                })
-            }
-            let lum = map?.meanLum ?? Backdrop.brightness(screen: screen, below: window, dark: dark, wallpaper: wall)
+            let lum = Backdrop.brightness(screen: screen, below: window, dark: systemDark, wallpaper: wall)
             let glare = opaque ? 0 : Backdrop.glare(lum)
             DispatchQueue.main.async {
                 guard let self else { return }
-                if canSee, self.labelInk != ink { self.labelInk = ink }
+                if onDark {
+                    // 背后平均亮度换回 sRGB 灰度，透过深色玻璃、再压上那层暗色之后有多亮
+                    let v = lum <= 0.0031308 ? 12.92 * lum : 1.055 * pow(lum, 1 / 2.4) - 0.055
+                    let c = Backdrop.throughGlass(v, dark: true, tint: tint) * (1 - SystemLook.darkVeil(glare))
+                    let ink = Ink.onDarkGlass(Ink.relLum((c, c, c)))
+                    if self.labelInk != ink { self.labelInk = ink }
+                }
                 if abs(self.glare - glare) > 0.02 { withAnimation(.easeOut(duration: 0.2)) { self.glare = glare } }
             }
         }

@@ -143,7 +143,7 @@ struct TileView: View {
     let iconSize: CGFloat
     let labelWidth: CGFloat
     var labelFont: CGFloat = 13
-    var ink: Ink? = nil   // 名字的样子：平时按背后算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
+    var ink: Ink? = nil   // 名字的样子：深色玻璃上按背后亮暗算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
     var glare: Double = 0
     var labelOpacity: Double = 1   // 拖着走时名字淡出
 
@@ -220,7 +220,7 @@ struct TileView: View {
             }
             .frame(maxWidth: max(20, labelWidth))
             .frame(width: max(20, labelWidth), height: ceil(labelFont * 1.22))
-            .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: (ink?.dark ?? true) ? 0 : 1)
+            .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: ink == nil ? 0 : 1)
             .opacity(labelOpacity)
         }
         .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
@@ -350,7 +350,7 @@ struct PageDots: View {
         ZStack(alignment: .topLeading) {
             ForEach(0..<count, id: \.self) { i in
                 Circle()
-                    .fill((ink?.color ?? Color.primary).opacity(i == current ? ((ink?.dark ?? true) ? 0.8 : 0.95) : ((ink?.dark ?? true) ? 0.25 : 0.35)))
+                    .fill((ink?.color ?? Color.primary).opacity(i == current ? (ink == nil ? 0.8 : 0.95) : (ink == nil ? 0.25 : 0.35)))
                     .frame(width: 8, height: 8)
                     .position(centers[i])
             }
@@ -504,7 +504,7 @@ struct FolderLayer: View {
                             .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                             .lineLimit(1)
                             .frame(width: fg.title.width)
-                            .shadow(color: ink?.shadow ?? .clear, radius: (ink?.blur ?? 0) + 0.5, y: (ink?.dark ?? true) ? 0 : 1)
+                            .shadow(color: ink?.shadow ?? .clear, radius: (ink?.blur ?? 0) + 0.5, y: ink == nil ? 0 : 1)
                     }
                 }
                 .position(x: fg.title.midX, y: fg.title.midY)

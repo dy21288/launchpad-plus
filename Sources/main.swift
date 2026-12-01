@@ -1042,7 +1042,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if win.isVisible && win.alphaValue > 0.02 { freezeAlpha() } else { setProgress(0) }
         win.ignoresMouseEvents = false
         win.orderFrontRegardless()
-        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后：定图标名字用白字还是深色字、背后亮不亮
+        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后亮不亮：定玻璃要不要帮一把、名字的阴影多浓
         // 一开始就到前台：液态玻璃在 App 不在前台时是另一种暗边的样子，手势打开要是等松手才到前台，搜索框、文件夹的玻璃会在那一刻亮一下
         NSApp.activate(ignoringOtherApps: true)
         focusForMode()   // 到前台的同时把光标放对地方：没进搜索就不在搜索框里

@@ -847,14 +847,6 @@ enum Permissions {
                              _ = AXIsProcessTrustedWithOptions(opts)
                              open(privacy + "?Privacy_Accessibility")
                          }, important: true))
-        list.append(Item(name: L("屏幕录制", "Screen Recording", "Grabación de pantalla", "تسجيل الشاشة"),
-                         why: L("可选：打开启动台时看一眼背后的颜色，让图标名字自动选白字或深色字、配合适的阴影。不录屏、不保存；不开就用系统的文字颜色",
-                                "Optional: when Launchpad opens, it checks the colors behind it so app names pick white or dark text with a fitting shadow. Nothing is recorded or saved. Without it, the system text color is used.",
-                                "Opcional: al abrir Launchpad mira los colores de detrás para que los nombres usen texto blanco u oscuro con la sombra adecuada. No se graba ni guarda nada. Sin él se usa el color de texto del sistema.",
-                                "اختياري: عند فتح Launchpad يتحقق من الألوان خلفه لتختار أسماء التطبيقات نصًا أبيض أو داكنًا مع ظل مناسب. لا يُسجَّل أو يُحفظ أي شيء. بدونه يُستخدم لون نص النظام."),
-                         ok: { CGPreflightScreenCaptureAccess() },
-                         fix: { _ = CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") },
-                         inGuide: false))
         list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
                          fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
