@@ -716,7 +716,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 退出时把接管的都还给系统：程序坞图标、捏合 / 张开手势、⌘Tab、⌘空格
-    /// 谁让我们退出：系统设置开了权限后点的「退出并重新打开」，马上就会重新打开
+    /// 谁让我们退出：系统设置开了权限后点的「退出并重新打开」，守护进程马上把它重新打开
     @objc func quitAction() {
         if visible, NSApp.currentEvent?.type == .keyDown { return }   // 启动台开着时按 ⌘Q 不退；从菜单里点「退出启动台+」照常退
         Controller.quit()
@@ -775,6 +775,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 在「应用程序」文件夹、聚焦搜索等地方再次打开 = 进入设置（菜单栏图标隐藏后靠它进设置）
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if Date().timeIntervalSince(launchedAt) < 2 { return false }   // 启动过程中顺带来的，不弹任何页面
+        // 为了权限刚被守护进程重新打开：系统设置随后补的那次「重新打开」不弹设置
+        if CommandLine.arguments.contains("--relaunched"), Date().timeIntervalSince(launchedAt) < 10 { return false }
         if Self.reopenedFromDock() {
             if visible && interactive == nil {
                 if Date().timeIntervalSince(shownAt) > 0.4 { hide() }
@@ -3487,6 +3489,12 @@ enum GuardDog {
         try? FileManager.default.removeItem(at: relaunchMarker)
         if let marker, -marker.timeIntervalSinceNow < 30 {
             giveBackGestures()
+            // 系统要等守护进程也走了才算「已退出」、才会重新打开，守护进程又在等新的起来，两边互相等，结果谁也不开：
+            // 所以这里自己马上开一个新的（-n：系统还当旧的没退完，不加就只是去激活那个已经没了的）
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            p.arguments = ["-n", Bundle.main.bundlePath, "--args", "--relaunched"]
+            try? p.run()
             waitForRelaunch(tries: 30)
             return
         }
@@ -3537,7 +3545,7 @@ enum GuardDog {
             .contains { $0.processIdentifier != getpid() && $0.processIdentifier != parent && !$0.isTerminated }
     }
 
-    /// 为了权限重新打开：最多等 15 秒，新的启动台+ 起来了就交给它；没起来就全部还给系统
+    /// 为了权限重新打开：守护进程已经开了新的，最多等 15 秒，起来了就交给它；没起来就全部还给系统
     private static func waitForRelaunch(tries: Int) {
         if newOneRunning() { exit(0) }
         guard tries > 0 else {
