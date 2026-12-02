@@ -21,7 +21,7 @@
 - **最近拷贝**：按 ⇧⌘V（可以改）或在空搜索框里按 ↑↓ 打开，回车拷贝那一条，再自己 ⌘V 粘贴
 - **⌘Tab**：只列有窗口的 App；远程控制、虚拟机全屏时，快捷键交给那台电脑
 - **键盘映射**：任意键换成别的键（比如大写锁定换成回车），所有键盘、输密码时都有效
-- **跟着系统的样子**：界面全用 macOS 官方液态玻璃，不另外加效果；启动台固定用像 Siri AI 那样的深色玻璃，⌘Tab、设置、菜单跟着系统的浅色 / 深色；默认显示菜单栏，也可以在设置里关掉、全屏打开
+- **跟着系统的样子**：界面全用 macOS 官方液态玻璃，不另外加效果；启动台固定用像 Siri AI 那样的深色玻璃，⌘Tab、设置、菜单跟着系统的浅色 / 深色；默认全屏、不显示菜单栏，也可以在设置里打开
 - **随时还原**：退出启动台+ 就全部还给系统；意外退出、卡住时也会马上自动还原。只联网检查更新，不收集数据
 
 **安装**：下载 `.dmg`，把「启动台+」拖进「应用程序」。提示「无法验证开发者」时，打开「系统设置 → 隐私与安全性」点「仍要打开」。第一次打开会出欢迎页：看一遍功能、选好用哪些（快捷键、键盘映射当场就能改），点「继续」，再按提示打开「辅助功能」。
@@ -35,7 +35,7 @@ Brings the classic Launchpad back to your Mac, plus a ⌘Tab app switcher, ⌘Sp
 - **Recent Copies**: press ⇧⌘V (you can change it) or ↑↓ in the empty search field; Return copies one, then paste with ⌘V
 - **⌘Tab**: only apps with windows; when a remote-control or VM app is full screen, shortcuts go to that computer
 - **Key mapping**: turn any key into another (like Caps Lock into Return), on every keyboard and even in password fields
-- **Looks like the system**: everything uses macOS’s own Liquid Glass with nothing added on top; Launchpad always uses dark glass like Siri AI, while ⌘Tab, Settings and menus follow the system’s light or dark appearance; keeps the menu bar visible, or turn it off in Settings for full screen
+- **Looks like the system**: everything uses macOS’s own Liquid Glass with nothing added on top; Launchpad always uses dark glass like Siri AI, while ⌘Tab, Settings and menus follow the system’s light or dark appearance; opens full screen with the menu bar hidden, or turn it on in Settings
 - **Undo anytime**: quit Launchpad+ and everything goes back to the system, even after a crash or while it’s not responding. It only goes online to check for updates; no data collection
 
 **Install:** download the `.dmg` and drag Launchpad+ to Applications. If macOS can’t verify the developer, go to System Settings → Privacy & Security and click “Open Anyway”. On first launch, the welcome screen walks you through the features: pick what to use (shortcuts and key mapping can be changed right there), click Continue, then turn on Accessibility as shown.
@@ -49,7 +49,7 @@ Recupera Launchpad en tu Mac, con selector de apps ⌘Tab, búsqueda ⌘Espacio 
 - **Copias recientes**: pulsa ⇧⌘V (se puede cambiar) o ↑↓ con la búsqueda vacía; Retorno copia una y luego pegas con ⌘V
 - **⌘Tab**: solo apps con ventanas; con una app de control remoto o máquina virtual a pantalla completa, los atajos van a ese ordenador
 - **Asignación de teclas**: convierte cualquier tecla en otra (como Bloq Mayús en Retorno), en todos los teclados e incluso en contraseñas
-- **Con el aspecto del sistema**: todo usa el Liquid Glass de macOS sin añadir nada encima; Launchpad usa siempre cristal oscuro como Siri AI, y ⌘Tab, Ajustes y los menús siguen el aspecto claro u oscuro del sistema; mantiene visible la barra de menús, o desactívala en Ajustes para verlo a pantalla completa
+- **Con el aspecto del sistema**: todo usa el Liquid Glass de macOS sin añadir nada encima; Launchpad usa siempre cristal oscuro como Siri AI, y ⌘Tab, Ajustes y los menús siguen el aspecto claro u oscuro del sistema; se abre a pantalla completa con la barra de menús oculta, o actívala en Ajustes
 - **Siempre reversible**: sal de Launchpad+ y todo vuelve al sistema, incluso tras un cierre inesperado o si deja de responder. Solo se conecta para buscar actualizaciones; no recopila datos
 
 **Instalación:** descarga el `.dmg` y arrastra Launchpad+ a Aplicaciones. Si macOS no puede verificar el desarrollador, ve a Ajustes del Sistema → Privacidad y seguridad y haz clic en “Abrir igualmente”. Al abrirlo por primera vez, la pantalla de bienvenida te muestra las funciones: elige cuáles usar (los atajos y la asignación de teclas se cambian ahí mismo), haz clic en Continuar y activa Accesibilidad como se indica.
@@ -65,7 +65,7 @@ Recupera Launchpad en tu Mac, con selector de apps ⌘Tab, búsqueda ⌘Espacio 
 - **النسخ الأخيرة**: اضغط ⇧⌘V (يمكن تغييره) أو ↑↓ وحقل البحث فارغ؛ زر الرجوع ينسخ عنصرًا ثم الصق بـ ⌘V
 - **⌘Tab**: التطبيقات ذات النوافذ فقط؛ وعندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة تذهب الاختصارات إلى ذلك الكمبيوتر
 - **تعيين المفاتيح**: حوّل أي مفتاح إلى آخر (مثل Caps Lock إلى الإدخال)، على كل لوحات المفاتيح وحتى في حقول كلمات المرور
-- **بمظهر النظام**: كل شيء يستخدم الزجاج السائل في macOS دون إضافة أي تأثير فوقه؛ يستخدم Launchpad دائمًا الزجاج الداكن مثل ⁦Siri AI⁩، أما ⁦⌘Tab⁩ والإعدادات والقوائم فتتبع مظهر النظام الفاتح أو الداكن؛ يُبقي شريط القوائم ظاهرًا، أو أوقفه من الإعدادات للعرض بملء الشاشة
+- **بمظهر النظام**: كل شيء يستخدم الزجاج السائل في macOS دون إضافة أي تأثير فوقه؛ يستخدم Launchpad دائمًا الزجاج الداكن مثل ⁦Siri AI⁩، أما ⁦⌘Tab⁩ والإعدادات والقوائم فتتبع مظهر النظام الفاتح أو الداكن؛ يفتح بملء الشاشة مع إخفاء شريط القوائم، أو شغّله من الإعدادات
 - **قابل للتراجع دائمًا**: أنهِ Launchpad+ ليعود كل شيء إلى النظام، حتى بعد إغلاق مفاجئ أو عند توقفه عن الاستجابة. يتصل بالإنترنت فقط للتحقق من التحديثات ولا يجمع أي بيانات
 
 **التثبيت:** نزّل ملف `.dmg` واسحب Launchpad+ إلى التطبيقات. إذا تعذّر على macOS التحقق من المطوّر، افتح إعدادات النظام ← الخصوصية والأمن وانقر «فتح على أي حال». عند الفتح لأول مرة تعرض شاشة الترحيب الميزات: اختر ما تريد استخدامه (ويمكن تغيير الاختصارات وتعيين المفاتيح هناك مباشرة)، وانقر «متابعة»، ثم فعّل إمكانية الوصول كما هو موضح.
