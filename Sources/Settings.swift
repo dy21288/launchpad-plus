@@ -23,7 +23,10 @@ struct SettingsData: Codable, Equatable {
     var searchHiddenExts: [String] = []   // 搜索时不显示的文件后缀（小写、不带点，比如 py）；默认一个都不屏蔽
     var clipHotOn = true         // 快捷键直接打开「最近拷贝」
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
-    var clipHotMods = 768        // 最近拷贝的快捷键：修饰键（Carbon 写法，768 = ⇧⌘）
+    var clipHotMods = 2048       // 最近拷贝的快捷键：修饰键（Carbon 写法，2048 = ⌥）
+    var askOn = false            // 截图问 AI（默认关：要先填自己的 AI 接口）
+    var askHotCode = 19          // 截图问 AI 的快捷键：按键（19 = 2）
+    var askHotMods = 768         // 截图问 AI 的快捷键：修饰键（768 = ⇧⌘）
     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
     var pageCols: Int { moreIcons ? 8 : 7 }
     static let pageRows = 5
@@ -62,6 +65,9 @@ struct SettingsData: Codable, Equatable {
         clipHotOn = try c.decodeIfPresent(Bool.self, forKey: .clipHotOn) ?? def.clipHotOn
         clipHotCode = try c.decodeIfPresent(Int.self, forKey: .clipHotCode) ?? def.clipHotCode
         clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
+        askOn = try c.decodeIfPresent(Bool.self, forKey: .askOn) ?? def.askOn
+        askHotCode = try c.decodeIfPresent(Int.self, forKey: .askHotCode) ?? def.askHotCode
+        askHotMods = try c.decodeIfPresent(Int.self, forKey: .askHotMods) ?? def.askHotMods
         // 以前能自己选几列几行：比 7×5 多的算「更多」
         let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
         moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
@@ -122,7 +128,7 @@ struct KeyButton: View {
 }
 
 /// 录快捷键：点一下，按下新的组合键（要带 ⌘ ⌥ ⌃ 之一）；Esc 或再点一下取消。
-/// 打开搜索、打开最近拷贝 两个快捷键都用它（code / mods 指向哪两项设置）
+/// 打开搜索、打开最近拷贝、截图问 AI 三个快捷键都用它（code / mods 指向哪两项设置）
 struct HotKeyRecorder: View {
     @ObservedObject var settings: AppSettings
     let controller: Controller
@@ -156,6 +162,7 @@ struct HotKeyRecorder: View {
         KeyTap.shared.recording = true
         HotKeys.unregister(130)   // 录的时候别被现在的快捷键截走
         HotKeys.unregister(131)
+        HotKeys.unregister(132)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             if e.keyCode == 53 { stop(); return nil }
             let m = HotKeyText.carbon(e.modifierFlags)
@@ -176,6 +183,7 @@ struct HotKeyRecorder: View {
         KeyTap.shared.recording = false
         controller.applySpotlight()
         controller.applyClipKey()
+        controller.applyAskKey()
     }
 }
 
@@ -445,12 +453,13 @@ enum HotKeys {
 
 /// 设置的分类（左边一栏）
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, search, permissions, update, donate, about
+    case general, search, ask, permissions, update, donate, about
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return L("通用", "General", "General", "عام")
         case .search: return L("搜索", "Search", "Búsqueda", "البحث")
+        case .ask: return L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي")
         case .permissions: return L("权限", "Permissions", "Permisos", "الأذونات")
         case .update: return L("更新", "Updates", "Actualizar", "التحديثات")
         case .donate: return L("捐赠", "Donate", "Donar", "التبرع")
@@ -461,6 +470,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape.fill"
         case .search: return "magnifyingglass"
+        case .ask: return "sparkles"
         case .permissions: return "hand.raised.fill"
         case .update: return "arrow.down.circle.fill"
         case .donate: return "heart.fill"
@@ -472,6 +482,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general, .about: return .gray
         case .search, .permissions, .update: return .blue
         case .donate: return .pink
+        case .ask: return .purple
         }
     }
     /// 菜单栏菜单里用的小图标：和设置左边一栏的彩色小方块一样
@@ -684,7 +695,7 @@ struct SettingsPaneView: View {
                 }
                 if settings.data.clipHotOn {
                     LabeledContent(L("打开最近拷贝", "Open Recent Copies", "Abrir Copias recientes", "فتح النسخ الأخيرة")) {
-                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: cmdKey | shiftKey)
+                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: optionKey)
                     }
                 }
                 Toggle(isOn: $settings.data.switcherOn) {
@@ -759,6 +770,8 @@ struct SettingsPaneView: View {
             }
         case .search:
             SearchSettingsSections(settings: settings)
+        case .ask:
+            AskSettings(settings: settings, controller: controller)
         case .permissions:
             Section {
                 ForEach(Permissions.items, id: \.name) { p in
@@ -824,6 +837,9 @@ enum Permissions {
         list.append(Item(name: L("读取剪贴板", "Clipboard access", "Acceso al portapapeles", "الوصول إلى الحافظة"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
                          fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
+        list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图问 AI」要截下你框选的那一块屏幕", "Lets Ask AI capture the part of the screen you select", "Permite que Preguntar a la IA capture la zona de pantalla que selecciones", "يتيح لميزة اسأل الذكاء الاصطناعي التقاط الجزء الذي تحدده من الشاشة"),
+                         ok: { AppSettings.shared.data.askOn ? CGPreflightScreenCaptureAccess() : nil },
+                         fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }, inGuide: false))
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {
             list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() }, inGuide: false))
@@ -1369,7 +1385,21 @@ struct WelcomeView: View {
             } below: {
                 if settings.data.clipHotOn {
                     LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
-                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: cmdKey | shiftKey)
+                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: optionKey)
+                    }
+                }
+            }
+            Divider().padding(.leading, 40)
+            WelcomeRow("sparkles", .purple, L("截图问 AI", "Ask AI about a screenshot", "Preguntar a la IA con una captura", "اسأل الذكاء الاصطناعي عن لقطة"),
+                       L("按快捷键，框一块屏幕，打一句想问的（不写直接回车也行），答案就出在小窗口里，还能接着问。用你自己的 AI 接口（ChatGPT、Gemini、DeepSeek、Claude 都行），打开后到 设置 → 问 AI 填地址、密钥和模型。",
+                         "Press the shortcut, drag a box on the screen and type your question (or just press Return). The answer appears in a small window and you can keep asking. It uses your own AI service (ChatGPT, Gemini, DeepSeek, Claude…): after turning it on, enter the address, key and model in Settings → Ask AI.",
+                         "Pulsa el atajo, arrastra un recuadro en la pantalla y escribe tu pregunta (o pulsa Retorno sin más). La respuesta aparece en una ventana pequeña y puedes seguir preguntando. Usa tu propio servicio de IA (ChatGPT, Gemini, DeepSeek, Claude…): tras activarlo, introduce la dirección, la clave y el modelo en Ajustes → Preguntar a la IA.",
+                         "اضغط الاختصار واسحب مربعًا على الشاشة واكتب سؤالك (أو اضغط رجوع مباشرة). تظهر الإجابة في نافذة صغيرة ويمكنك متابعة الأسئلة. يستخدم خدمة الذكاء الاصطناعي الخاصة بك (\u{2066}ChatGPT\u{2069}، \u{2066}Gemini\u{2069}، \u{2066}DeepSeek\u{2069}، \u{2066}Claude\u{2069}…): بعد تشغيله أدخل العنوان والمفتاح والنموذج في الإعدادات ← اسأل الذكاء الاصطناعي.")) {
+                toggle($settings.data.askOn)
+            } below: {
+                if settings.data.askOn {
+                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
+                        HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
                     }
                 }
             }
@@ -1443,6 +1473,7 @@ struct WelcomeView: View {
         if d.replaceSystem { rows.append(([Welcome.pinch, L("程序坞图标", "Dock icon", "Icono del Dock", "أيقونة Dock")], L("打开启动台；手指张开关闭", "Open Launchpad; spread to close", "Abrir Launchpad; separa para cerrar", "فتح Launchpad؛ افرد للإغلاق"))) }
         if d.spotlightOn { rows.append(([hk], L("搜索（再按一次关）", "Search (press again to close)", "Buscar (pulsa otra vez para cerrar)", "البحث (اضغط مجددًا للإغلاق)"))) }
         if d.clipHotOn { rows.append(([clipHK, "↑↓"], L("最近拷贝：回车拷回去，再 ⌘V 粘贴", "Recent Copies: Return copies, then ⌘V pastes", "Copias recientes: Retorno copia y ⌘V pega", "النسخ الأخيرة: رجوع للنسخ ثم \u{2066}⌘V\u{2069} للصق"))) }
+        if d.askOn { rows.append(([HotKeyText.text(code: d.askHotCode, mods: d.askHotMods)], L("截图问 AI：框一块屏幕就能问", "Ask AI: drag a box on the screen and ask", "Preguntar a la IA: arrastra un recuadro y pregunta", "اسأل الذكاء الاصطناعي: اسحب مربعًا على الشاشة واسأل"))) }
         if d.switcherOn { rows.append((["⌘Tab"], L("切换 App；按住 ⌘ 再按 Q 退出它", "Switch apps; keep ⌘ held and press Q to quit one", "Cambiar de app; con ⌘ pulsado, Q cierra", "التبديل بين التطبيقات؛ مع إبقاء ⌘ اضغط Q للإنهاء"))) }
         if SiriAI.available { rows.append(([Welcome.space, Welcome.swipe], L("在启动台里切到 Siri AI", "Switch to Siri AI from Launchpad", "Pasar a Siri AI desde Launchpad", "الانتقال إلى \u{2066}Siri AI\u{2069} من Launchpad"))) }
         rows.append((["⌘,"], L("设置（启动台开着时；菜单栏的「+」图标里也有）", "Settings (while Launchpad is open; also in the menu bar + icon)", "Ajustes (con Launchpad abierto; también en el icono + de la barra de menús)", "الإعدادات (أثناء فتح Launchpad؛ وأيضًا من أيقونة + في شريط القوائم)")))

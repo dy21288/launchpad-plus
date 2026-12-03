@@ -50,10 +50,10 @@ enum Store {
     static var layoutURL: URL { dir.appendingPathComponent(".layout.json") }
     static var settingsURL: URL { dir.appendingPathComponent(".settings.json") }
 
-    /// 只在出问题时写日志：系统标准的 ~/Library/Logs/启动台+/QiDongTai.log（自己电脑上的版本写在同目录 Failed_OCR 里）
+    /// 只在出问题时写日志：系统标准的 ~/Library/Logs/启动台+/QiDongTai.log（自己电脑上的版本写在同目录 Downloads 里）
     static var logURL: URL {
         #if PERSONAL
-        let d = dir.appendingPathComponent("Failed_OCR")
+        let d = dir.appendingPathComponent("Downloads")
         #else
         let d = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/启动台+")
         #endif

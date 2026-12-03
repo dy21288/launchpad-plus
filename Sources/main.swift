@@ -609,6 +609,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         applySwitcher()
         applySpotlight()
         applyClipKey()
+        applyAskKey()
         applyKeyMap()
         appliedData = settings.data
         ClipboardHistory.shared.start()
@@ -1047,6 +1048,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 「最近拷贝」快捷键：按一下打开启动台直接进最近拷贝（开在焦点显示器上），再按一下关掉
     func showClipboard() {
+        if editByOption { editByOption = false; state.setEditing(false) }   // 快捷键带 ⌥ 时，按下 ⌥ 那一下图标已进了删除状态：撤掉
         if visible && interactive == nil && state.clipOpen { hide(); return }
         let fresh = !visible
         show(search: true, on: focusedScreen())
@@ -1165,7 +1167,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         check()
     }
 
-    /// 打开启动台时 Siri AI 只有搜索框还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⇧⌘V 打开）：把它收起来，
+    /// 打开启动台时 Siri AI 只有搜索框还浮着（切到 Siri AI 后又捏合、点程序坞图标、按 ⌥V 打开）：把它收起来，
     /// 两个搜索框叠在一起不好看、功能也冲突（2026-12-01 我要的）。已经在对话（对话页面浮着）就不收：和系统一样让它浮着，
     /// 焦点切到启动台（2026-12-01 我改的）。看它在不在要问窗口服务器（几毫秒），放后台问，不耽误打开；
     /// 刚叫了 Siri AI 还没出来（0.6 秒内）就又打开启动台：等它出来再看一次
@@ -2689,7 +2691,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         HotKeys.register(130, code: UInt32(settings.data.hotKeyCode), mods: UInt32(settings.data.hotKeyMods), { [weak self] in self?.showSpotlight() })
     }
 
-    /// 「最近拷贝」快捷键（默认 ⇧⌘V）：和打开搜索的快捷键一样，底层钩子接，备用快捷键兜底；和打开搜索的设成同一个时不管
+    /// 「最近拷贝」快捷键（默认 ⌥V）：和打开搜索的快捷键一样，底层钩子接，备用快捷键兜底；和打开搜索的设成同一个时不管
     func applyClipKey() {
         let d = settings.data
         let on = d.clipHotOn && !(d.clipHotCode == d.hotKeyCode && d.clipHotMods == d.hotKeyMods)
@@ -2714,6 +2716,38 @@ final class Controller: NSObject, NSApplicationDelegate {
     @discardableResult
     private func registerClipKey() -> Bool {
         HotKeys.register(131, code: UInt32(settings.data.clipHotCode), mods: UInt32(settings.data.clipHotMods), { [weak self] in self?.showClipboard() })
+    }
+
+    /// 「截图问 AI」快捷键（默认 ⇧⌘2）：底层钩子接，备用快捷键兜底；和另外两个快捷键设成同一个时不管
+    func applyAskKey() {
+        let d = settings.data
+        let on = d.askOn && !(d.askHotCode == d.hotKeyCode && d.askHotMods == d.hotKeyMods) && !(d.askHotCode == d.clipHotCode && d.askHotMods == d.clipHotMods)
+        KeyTap.shared.askCode = Int64(d.askHotCode)
+        KeyTap.shared.askFlags = HotKeyText.cgFlags(d.askHotMods)
+        KeyTap.shared.onAsk = on ? { AskAI.shared.start() } : nil
+        syncAskMenuKey()
+        AskAI.shared.openSettings = { [weak self] in
+            SettingsNav.shared.pane = .ask
+            self?.openSettings()
+        }
+        if on {
+            KeyTap.shared.ensure()
+            registerAskKey()
+            // 点进远程 / 虚拟机后交给那边：备用快捷键先撤掉，出来再装回
+            KeyTap.shared.onRemoteChange["ask"] = { [weak self] inRemote in
+                guard let self, self.settings.data.askOn else { return }
+                if inRemote { HotKeys.unregister(132) } else { self.registerAskKey() }
+            }
+            if KeyTap.shared.inRemote { HotKeys.unregister(132) }
+        } else {
+            KeyTap.shared.onRemoteChange["ask"] = nil
+            HotKeys.unregister(132)
+        }
+    }
+
+    @discardableResult
+    private func registerAskKey() -> Bool {
+        HotKeys.register(132, code: UInt32(settings.data.askHotCode), mods: UInt32(settings.data.askHotMods), { AskAI.shared.start() })
     }
 
     func applySwitcher() {
@@ -2881,6 +2915,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             d.replaceSystem = false
             d.spotlightOn = false
             d.clipHotOn = false
+            d.askOn = false
             d.switcherOn = false
             d.keyMapOn = false
         }
@@ -2933,6 +2968,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         if old == nil || old!.spotlightOn != d.spotlightOn || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
         if old == nil || old!.clipHotOn != d.clipHotOn || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
+        if old == nil || old!.askOn != d.askOn || old!.askHotCode != d.askHotCode || old!.askHotMods != d.askHotMods
+            || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods { applyAskKey() }
         applyKeyMap()
         if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
         if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
@@ -3123,6 +3160,23 @@ final class Controller: NSObject, NSApplicationDelegate {
         if statusItem == nil { makeStatusItem() }
     }
 
+    private weak var askMenuItem: NSMenuItem?
+
+    /// 菜单里「问 AI」旁边标上现在的快捷键（功能关着就不标）
+    private func syncAskMenuKey() {
+        guard let it = askMenuItem else { return }
+        let d = settings.data
+        let key = HotKeyText.key(d.askHotCode)
+        guard d.askOn, d.askHotCode == 49 || key.count == 1 else { it.keyEquivalent = ""; return }
+        it.keyEquivalent = d.askHotCode == 49 ? " " : key.lowercased()
+        var f: NSEvent.ModifierFlags = []
+        if d.askHotMods & cmdKey != 0 { f.insert(.command) }
+        if d.askHotMods & shiftKey != 0 { f.insert(.shift) }
+        if d.askHotMods & optionKey != 0 { f.insert(.option) }
+        if d.askHotMods & controlKey != 0 { f.insert(.control) }
+        it.keyEquivalentModifierMask = f
+    }
+
     private func makeStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Self.statusIcon()
@@ -3137,7 +3191,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             m.items.last?.image = pane.menuIcon
             if pane == .general { m.items.last?.keyEquivalent = "," }
+            if pane == .ask { askMenuItem = m.items.last }
         }
+        syncAskMenuKey()
         m.addItem(.separator())
         add(m, L("退出启动台+", "Quit Launchpad+", "Salir de Launchpad+", "إنهاء \u{2066}Launchpad+\u{2069}")) { Controller.quit() }
         item.menu = m
@@ -3185,7 +3241,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             "打了字再两指往下滑，这句话直接交给它回答",
         ]),
         GuideSection(title: "最近拷贝", lines: [
-            "按 ⇧⌘V，最近拷过的 9 样都在，选一个回车就能再用",
+            "按 ⌥V，最近拷过的 9 样都在，选一个回车就能再用",
+        ]),
+        GuideSection(title: "截图问 AI", lines: [
+            "在 设置 → 问 AI 打开，填上自己的 AI 接口",
+            "按 ⇧⌘2 框一块屏幕，打一句想问的，答案出在小窗口里",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "只列开着窗口的 App；按住 ⌘ 再按 Q，关掉选中的那个",
@@ -3219,7 +3279,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             "Typed something? Swipe down with two fingers and Siri AI answers it",
         ]),
         GuideSection(title: "Recent Copies", lines: [
-            "Press ⇧⌘V for your last 9 copies; pick one and press Return to use it again",
+            "Press ⌥V for your last 9 copies; pick one and press Return to use it again",
+        ]),
+        GuideSection(title: "Ask AI", lines: [
+            "Turn it on in Settings → Ask AI and enter your own AI service",
+            "Press ⇧⌘2, drag a box on the screen and ask; the answer appears in a small window",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Shows only apps with open windows; hold ⌘ and press Q to quit the selected one",
@@ -3253,7 +3317,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             "¿Ya escribiste algo? Desliza dos dedos hacia abajo y Siri AI lo responde",
         ]),
         GuideSection(title: "Copias recientes", lines: [
-            "Pulsa ⇧⌘V para ver tus 9 últimas copias; elige una y pulsa Retorno para usarla otra vez",
+            "Pulsa ⌥V para ver tus 9 últimas copias; elige una y pulsa Retorno para usarla otra vez",
+        ]),
+        GuideSection(title: "Preguntar a la IA", lines: [
+            "Actívalo en Ajustes → Preguntar a la IA e introduce tu propio servicio de IA",
+            "Pulsa ⇧⌘2, arrastra un recuadro en la pantalla y pregunta; la respuesta aparece en una ventana pequeña",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Solo muestra apps con ventanas abiertas; mantén ⌘ y pulsa Q para cerrar la seleccionada",
@@ -3287,7 +3355,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             "كتبت شيئًا؟ اسحب بإصبعين للأسفل ليجيب عنه Siri AI",
         ]),
         GuideSection(title: "النسخ الأخيرة", lines: [
-            "اضغط \u{2066}⇧⌘V\u{2069} لعرض آخر 9 عناصر نسختها؛ اختر واحدًا واضغط زر الرجوع لاستخدامه مجددًا",
+            "اضغط \u{2066}⌥V\u{2069} لعرض آخر 9 عناصر نسختها؛ اختر واحدًا واضغط زر الرجوع لاستخدامه مجددًا",
+        ]),
+        GuideSection(title: "اسأل الذكاء الاصطناعي", lines: [
+            "شغّله من الإعدادات ← اسأل الذكاء الاصطناعي وأدخل خدمة الذكاء الاصطناعي الخاصة بك",
+            "اضغط \u{2066}⇧⌘2\u{2069} واسحب مربعًا على الشاشة واسأل؛ تظهر الإجابة في نافذة صغيرة",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "يعرض فقط التطبيقات التي لها نوافذ مفتوحة؛ اضغط ⌘ مع الاستمرار ثم Q لإنهاء التطبيق المحدد",

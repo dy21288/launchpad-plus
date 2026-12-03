@@ -706,9 +706,12 @@ final class KeyTap {
     var onCmdUp: (() -> Void)?     // ⌘Tab 切换中松开 ⌘
     var hotCode: Int64 = 49 { didSet { sync() } }                          // 打开启动台+ 搜索的快捷键（默认 ⌘空格）
     var hotFlags: CGEventFlags = .maskCommand { didSet { sync() } }
-    var onClip: (() -> Void)? { didSet { sync() } }                       // 打开最近拷贝的快捷键（默认 ⇧⌘V）
+    var onClip: (() -> Void)? { didSet { sync() } }                       // 打开最近拷贝的快捷键（默认 ⌥V）
     var clipCode: Int64 = 9 { didSet { sync() } }
-    var clipFlags: CGEventFlags = [.maskCommand, .maskShift] { didSet { sync() } }
+    var clipFlags: CGEventFlags = .maskAlternate { didSet { sync() } }
+    var onAsk: (() -> Void)? { didSet { sync() } }                        // 截图问 AI 的快捷键（默认 ⇧⌘2）
+    var askCode: Int64 = 19 { didSet { sync() } }
+    var askFlags: CGEventFlags = [.maskShift, .maskCommand] { didSet { sync() } }
     var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
     var whileSwitchingActive = false { didSet { sync() } }                 // ⌘Tab 面板正开着（这时照常处理）
     private(set) var running = false
@@ -719,7 +722,8 @@ final class KeyTap {
     // 放不放行在这里马上定，要做的事（打开搜索、切换 App）交给主线程去做
     private struct Snap {
         var hotCode: Int64 = 49, hotFlags: CGEventFlags = .maskCommand
-        var clipCode: Int64 = 9, clipFlags: CGEventFlags = [.maskCommand, .maskShift]
+        var clipCode: Int64 = 9, clipFlags: CGEventFlags = .maskAlternate
+        var askCode: Int64 = 19, askFlags: CGEventFlags = [.maskShift, .maskCommand], ask = false
         var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, remote = false
     }
     private var snap = Snap()                // 主线程改设置时更新，钩子线程读
@@ -730,7 +734,7 @@ final class KeyTap {
 
     private func sync() {
         snapLock.lock()
-        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags, recording: recording,
+        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags, askCode: askCode, askFlags: askFlags, ask: onAsk != nil, recording: recording,
                     switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil, remote: wasInRemote)
         snapLock.unlock()
     }
@@ -815,9 +819,10 @@ final class KeyTap {
         let mods = f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
         let isHot = code == s.hotCode && mods == s.hotFlags
         let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !isHot
+        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !isHot && !isClip
         let switching = s.switching || tabHeld
         // 正在操作远程控制 / 虚拟机（全屏或点进去过）：快捷键交给它（发给被控的电脑），启动台+ 不管
-        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip, (code == 48 && f.contains(.maskCommand)) || isHot || isClip, !switching, s.remote {
+        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isAsk, !switching, s.remote {
             return pass
         }
         // 一直按着不放时系统会连发：只认按下的那一下（不然按住就一开一关来回闪）
@@ -832,6 +837,11 @@ final class KeyTap {
         if type == .keyDown, isClip, !switching {   // 打开最近拷贝的快捷键（可以自己设）
             swallowUp.insert(code)
             if !repeated { perform { KeyTap.shared.onClip?() } }
+            return nil
+        }
+        if type == .keyDown, isAsk, !switching {   // 截图问 AI 的快捷键（可以自己设）
+            swallowUp.insert(code)
+            if !repeated { perform { KeyTap.shared.onAsk?() } }
             return nil
         }
         if type == .keyUp {
