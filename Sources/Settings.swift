@@ -815,12 +815,14 @@ enum Permissions {
         let ok: () -> Bool?     // nil = 这台电脑上不需要
         let fix: () -> Void
         var important = false   // 缺了它主要功能就不完整：开机后会弹权限引导
-        var inGuide = true      // 开机的权限引导里列不列（搜索 App 内容用的那几个不列，要用时在设置里开）
+        var needed: () -> Bool = { true }   // 现在开着的功能用不用得到它：用得到的才列进权限引导、欢迎页
         var onMain = false      // 只能在主线程问（剪贴板）
     }
 
     /// 还有没开的重要权限
     static var missingImportant: Bool { items.contains { $0.important && $0.ok() == false } }
+    /// 权限引导、欢迎页里列的：现在开着的功能用得到的，全部列出来
+    static var guideItems: [Item] { items.filter { $0.needed() } }
 
     private static func open(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
     private static let privacy = "x-apple.systempreferences:com.apple.preference.security"
@@ -839,33 +841,54 @@ enum Permissions {
                          fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
         list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图问 AI」要截下你框选的那一块屏幕", "Lets Ask AI capture the part of the screen you select", "Permite que Preguntar a la IA capture la zona de pantalla que selecciones", "يتيح لميزة اسأل الذكاء الاصطناعي التقاط الجزء الذي تحدده من الشاشة"),
                          ok: { AppSettings.shared.data.askOn ? CGPreflightScreenCaptureAccess() : nil },
-                         fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }, inGuide: false))
+                         fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }))
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {
-            list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() }, inGuide: false))
+            list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() },
+                             needed: { AppSettings.shared.data.spotlightOn && SpotKind.contentKinds.contains { $0.permission == p && $0.isOn } }))
         }
         return list
     }()
 
-    /// 没有苹果正式签名：装了新版后，系统里旧的「允许」对新程序不算数（开关看着开着，其实没用，要手动删掉重加）。
-    /// 记住哪些权限以前允许过；现在不算数了，就把系统里那条旧记录清掉，用户只要重新打开一次开关
-    private static var checks: [(service: String, key: String, ok: Bool)] {
-        [("Accessibility", "perm.ok.accessibility", AXIsProcessTrusted())]
-            + ContentPermission.allCases.map { ($0.tcc, "perm.ok." + $0.rawValue, $0.ok) }
+    /// 没有苹果正式签名：装了新版后，系统里旧的「允许」对新程序不算数（系统设置里开关看着开着，其实没用，要手动删掉重加）。
+    /// 所以换了一版程序后第一次打开时，把现在不算数的权限在系统里的旧记录全清掉，再让用户重新允许一次
+    private static func checks(clipboard: Bool?) -> [(service: String, key: String, ok: Bool)] {
+        var list = [("Accessibility", "perm.ok.accessibility", AXIsProcessTrusted()),
+                    ("ScreenCapture", "perm.ok.screen", CGPreflightScreenCaptureAccess())]
+        if let clipboard { list.append(("Pasteboard", "perm.ok.clipboard", clipboard)) }
+        return list + ContentPermission.allCases.map { ($0.tcc, "perm.ok." + $0.rawValue, $0.ok) }
     }
+    /// 读取剪贴板允许了没有（只能在主线程问）；这台电脑不需要这项权限时是 nil
+    static var clipboardOK: Bool? { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil }
     /// 运行中随时记下：哪些权限已经允许了（用户常常是用到一半才去开）
-    static func remember() {
-        for c in checks where c.ok { UserDefaults.standard.set(true, forKey: c.key) }
+    static func remember(clipboard: Bool?) {
+        for c in checks(clipboard: clipboard) where c.ok { UserDefaults.standard.set(true, forKey: c.key) }
     }
-    static func clearStale() {
+    /// 这一版程序的记号：版本号 + 程序文件的时间和大小（换了一版就不一样）
+    private static var buildID: String {
+        let info = Bundle.main.infoDictionary
+        let attrs = Bundle.main.executableURL.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }
+        let time = Int((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
+        let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
+        return "\(info?["CFBundleShortVersionString"] ?? "")-\(info?["CFBundleVersion"] ?? "")-\(time)-\(size)"
+    }
+    /// 返回 true = 有以前允许过、这次被清掉的（要弹权限引导让用户重新允许）
+    @discardableResult
+    static func clearStale() -> Bool {
         let d = UserDefaults.standard
-        for (service, key, ok) in checks {
+        let build = buildID
+        let newBuild = d.string(forKey: "perm.build") != build
+        d.set(build, forKey: "perm.build")
+        var lost = false
+        for (service, key, ok) in checks(clipboard: clipboardOK) {
             if ok { d.set(true, forKey: key); continue }
             // 以前允许过；以前的版本没记这个，用过启动台+（接管过）的也当作允许过（只算辅助功能）
             let legacy = service == "Accessibility"
             let before = d.object(forKey: key) == nil ? (legacy && AppSettings.shared.data.didTakeOver) : d.bool(forKey: key)
-            guard before, let id = Bundle.main.bundleIdentifier else { continue }
             d.set(false, forKey: key)
+            // 同一版程序里不算数：是用户自己关的，不动它
+            guard newBuild, let id = Bundle.main.bundleIdentifier else { continue }
+            if before { lost = true }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             p.arguments = ["reset", service, id]
@@ -874,6 +897,7 @@ enum Permissions {
             try? p.run()
             p.waitUntilExit()
         }
+        return lost
     }
 
     /// 依次触发：系统会弹出各自的确认窗口；已经允许的不会再弹
@@ -1132,7 +1156,7 @@ struct PermissionRows: View {
     @ObservedObject private var status = SettingsStatus.shared
 
     var body: some View {
-        let items = Permissions.items.filter { status.perms[$0.name] != nil && $0.inGuide }
+        let items = Permissions.guideItems.filter { status.perms[$0.name] != nil }
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { i, p in
                 HStack(spacing: 10) {
@@ -1156,12 +1180,12 @@ struct PermissionRows: View {
     }
 }
 
-/// 重要的权限都开了
+/// 列出来的权限都开了
 private func permissionsAllOK(_ status: SettingsStatus) -> Bool {
-    !Permissions.items.contains { $0.important && status.perms[$0.name] == false }
+    !Permissions.guideItems.contains { status.perms[$0.name] == false }
 }
 
-// MARK: - 权限引导：缺重要权限时开机弹一次（比如装了新版、旧的「允许」不算数了），逐项点「去允许」，状态实时变；都好了自己关
+// MARK: - 权限引导：缺重要权限、或装了新版后旧的「允许」不算数了，开机弹一次，用得到的权限全列出来，逐项点「去允许」，状态实时变；都好了自己关
 
 struct PermissionGuideView: View {
     let done: (_ later: Bool) -> Void
@@ -1193,7 +1217,7 @@ struct PermissionGuideView: View {
         .onAppear { SettingsStatus.shared.watch("guide", true) }
         .onDisappear { SettingsStatus.shared.watch("guide", false) }
         .onChange(of: status.perms) {
-            // 重要的都开好了：停一下让人看到打勾，再自己关掉
+            // 列出来的都开好了：停一下让人看到打勾，再自己关掉
             if permissionsAllOK(status) && !closing {
                 closing = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { done(false) }

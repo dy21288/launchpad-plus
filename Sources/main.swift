@@ -688,17 +688,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.checkUpdates() }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
         // 记下已经允许的权限，换新版时好认出失效的（在后台问，不占主线程）
-        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in DispatchQueue.global(qos: .utility).async { Permissions.remember() } }
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            let clipboard = Permissions.clipboardOK   // 剪贴板那项只能在主线程问
+            DispatchQueue.global(qos: .utility).async { Permissions.remember(clipboard: clipboard) }
+        }
         // 「辅助功能」一打开马上接管 ⌘Tab、⌘空格（不用重启，也不用等）
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { KeyTap.shared.ensure() }
         }
     }
 
-    /// 缺重要权限（辅助功能）时弹一次权限引导；这个版本里点过「以后再说」就不弹
+    /// 缺重要权限（辅助功能）、或换了新版后有权限不算数被清掉时，弹一次权限引导；这个版本里点过「以后再说」就不弹
     private func showGuideIfNeeded(force: Bool = false) {
-        Permissions.clearStale()   // 换了新版、旧的「允许」不算数了：先清掉，下面的引导让用户重新打开一次
-        guard inApplications, Permissions.missingImportant, force || settings.data.guideDismissed != Self.version,
+        // 换了新版、旧的「允许」不算数了：先清掉，下面的引导让用户重新允许一次
+        let lost = Permissions.clearStale() && Permissions.guideItems.contains { $0.ok() == false }
+        guard inApplications, Permissions.missingImportant || lost, force || settings.data.guideDismissed != Self.version,
               welcomeWindow?.isVisible != true else { return }   // 欢迎页开着：权限在它的第 2 页
         if guideWindow == nil {
             let host = NSHostingView(rootView: PermissionGuideView { [weak self] later in
