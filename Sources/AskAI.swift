@@ -569,10 +569,10 @@ final class AskAI: NSObject, NSWindowDelegate {
         }
         w.contentViewController = hc
         w.setContentSize(size)
-        // 开在鼠标所在的显示器中间偏上
+        // 开在鼠标所在的显示器：左右居中，顶边紧贴菜单栏、不留缝（答案变长时往下长）
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let v = screen?.visibleFrame {
-            w.setFrameOrigin(NSPoint(x: v.midX - size.width / 2, y: v.maxY - v.height * 0.12 - size.height))
+        if let screen {
+            w.setFrameOrigin(NSPoint(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height))
         }
         panel = w
         NSApp.activate(ignoringOtherApps: true)
