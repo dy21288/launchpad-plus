@@ -167,17 +167,15 @@ if gh release view "$TAG" >/dev/null 2>&1; then
     gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --clobber
 else
     gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
-**中文**：把「启动台」带回 Mac（框选多个图标一起拖进文件夹；用了一阵的电脑还能一键按使用情况排：常用的在最前，几乎不用的收进「其他」），另带 ⌘Tab 切换 App、⌘空格 搜索（还能搜备忘录、信息、联系人等苹果 App 的内容，算算式、换算单位、打网址直接打开、打「锁屏」「关机」直接执行，常选的排第一）、最近拷贝、键盘映射（比如大写锁定换成回车）和问 AI（框一块屏幕、或在搜索框里打字就能问，还能贴图一起问，AI 服务自己填）；界面用 macOS 自带的液态玻璃（启动台是像 Siri AI 那样的深色透明玻璃），还能和 Siri AI 一起用（双指上下滑切过去）。下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」；提示无法验证开发者时，在「系统设置 → 隐私与安全性」点「仍要打开」。退出即还原系统，只联网检查更新，不收集数据。
+把「启动台」带回 Mac，另带 ⌘Tab 切换、⌘空格 搜索、最近拷贝（⌥V）和截图问 AI。
 
-**English**: Brings Launchpad back to your Mac (select several icons with a box and drop them into a folder together, and it can arrange it by how much you use each app: most used first, rarely used ones in “Other”), plus ⌘Tab switching, ⌘Space search (including Notes, Messages, Contacts and other Apple apps; sums, unit conversions, typed addresses, commands like Lock Screen or Shut Down, and what you usually pick first), Recent Copies, key mapping (like Caps Lock to Return) and Ask AI (drag a box on the screen or just type in search, with pasted images too, using your own AI service), all in macOS’s own Liquid Glass (Launchpad in dark, see-through glass like Siri AI), and it works alongside Siri AI (swipe up or down with two fingers to switch). Download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications; if macOS can’t verify the developer, click “Open Anyway” in System Settings → Privacy & Security. Quit it to restore everything; it only goes online to check for updates.
+**安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。退出就全部还给系统，不收集数据。
 
-**Español**: Recupera Launchpad en tu Mac (selecciona varios iconos con un recuadro y mételos juntos en una carpeta, y puede ordenarlo según cuánto usas cada app: las más usadas primero y las que casi no usas en “Otros”), con ⌘Tab, búsqueda ⌘Espacio (también en Notas, Mensajes, Contactos y otras apps de Apple; cálculos, conversión de unidades, direcciones web, comandos como Bloquear pantalla o Apagar, y lo que sueles elegir primero), copias recientes, asignación de teclas (como Bloq Mayús a Retorno) y preguntar a la IA (arrastra un recuadro en la pantalla o escribe en la búsqueda, también con imágenes pegadas, con tu propio servicio de IA), todo con el Liquid Glass de macOS (Launchpad en cristal oscuro y translúcido como Siri AI), y convive con Siri AI (desliza arriba o abajo con dos dedos para pasar a él). Descarga LaunchpadPlus-$VER.dmg y arrastra Launchpad+ a Aplicaciones; si macOS no puede verificar el desarrollador, haz clic en “Abrir igualmente” en Ajustes del Sistema → Privacidad y seguridad. Al salir todo vuelve al sistema; solo se conecta para buscar actualizaciones.
+---
 
-<div dir="rtl">
+Launchpad is back on your Mac, with ⌘Tab, ⌘Space search, Recent Copies (⌥V) and Ask AI.
 
-**العربية**: يعيد Launchpad إلى جهاز Mac (حدّد عدة أيقونات بمستطيل وضعها في مجلد معًا، ويمكنه ترتيبه حسب مدى استخدامك لكل تطبيق: الأكثر استخدامًا أولًا، وما بالكاد تستخدمه في «أخرى»)، مع ⌘Tab والبحث بـ ⌘مسافة (ويشمل الملاحظات والرسائل وجهات الاتصال وتطبيقات Apple الأخرى، والحسابات وتحويل الوحدات وفتح العناوين وأوامر مثل قفل الشاشة وإيقاف التشغيل، وما تختاره عادةً أولًا) والنسخ الأخيرة وتعيين المفاتيح (مثل Caps Lock إلى الإدخال) وسؤال الذكاء الاصطناعي (اسحب مربعًا على الشاشة أو اكتب في البحث، مع صور ملصقة أيضًا، بخدمة الذكاء الاصطناعي الخاصة بك)، وكل ذلك بالزجاج السائل في macOS (Launchpad بزجاج داكن وشفاف مثل Siri AI)، ويعمل مع Siri AI (اسحب بإصبعين إلى الأعلى أو الأسفل للانتقال إليه). نزّل LaunchpadPlus-$VER.dmg واسحب Launchpad+ إلى التطبيقات؛ وإذا تعذّر التحقق من المطوّر فانقر «فتح على أي حال» في إعدادات النظام ← الخصوصية والأمن. عند إنهائه يعود كل شيء إلى النظام، ويتصل بالإنترنت فقط للتحقق من التحديثات.
-
-</div>
+**Install:** drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. Quit to undo everything. No data collection.
 
 [README](https://github.com/$LOGIN/$REPO#readme) · vrv@live.com
 NOTES

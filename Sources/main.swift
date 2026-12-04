@@ -44,6 +44,36 @@ extension LauncherWindow: QLPreviewPanelDataSource {
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! { previewURL as NSURL? }
 }
 
+/// 「在所有桌面显示」的窗口会掉出后来的桌面，而且自己补不回来（实测：图标窗口只剩第一桌面，背景玻璃两个桌面都在，
+/// 在第二桌面打开就只看得到一层模糊、没有图标）。摆出来之前看一眼：哪块屏幕现在的桌面上没有它，就补上
+extension NSWindow {
+    private typealias SpaceConnFn = @convention(c) () -> Int32
+    private typealias DisplaySpacesFn = @convention(c) (Int32) -> Unmanaged<CFArray>?
+    private typealias WindowSpacesFn = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias AddToSpacesFn = @convention(c) (Int32, CFArray, CFArray) -> Void
+    private static let spaceSky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
+    private static let spaceConn: SpaceConnFn? = spaceSky.flatMap { dlsym($0, "SLSMainConnectionID") }.map { unsafeBitCast($0, to: SpaceConnFn.self) }
+    private static let displaySpaces: DisplaySpacesFn? = spaceSky.flatMap { dlsym($0, "SLSCopyManagedDisplaySpaces") }.map { unsafeBitCast($0, to: DisplaySpacesFn.self) }
+    private static let windowSpaces: WindowSpacesFn? = spaceSky.flatMap { dlsym($0, "SLSCopySpacesForWindows") }.map { unsafeBitCast($0, to: WindowSpacesFn.self) }
+    private static let addToSpaces: AddToSpacesFn? = spaceSky.flatMap { dlsym($0, "SLSAddWindowsToSpaces") }.map { unsafeBitCast($0, to: AddToSpacesFn.self) }
+
+    /// 返回这次补了几个桌面（没缺的是 0）
+    @discardableResult
+    func joinCurrentSpaces() -> Int {
+        guard windowNumber > 0, let conn = Self.spaceConn, let displaySpaces = Self.displaySpaces,
+              let windowSpaces = Self.windowSpaces, let add = Self.addToSpaces else { return 0 }
+        let c = conn()
+        let ids = [windowNumber] as CFArray
+        // 还没摆出来过的窗口哪个桌面都不在：第一次摆出来时系统自己放好
+        guard let mine = windowSpaces(c, 7, ids)?.takeRetainedValue() as? [Int], !mine.isEmpty,
+              let displays = displaySpaces(c)?.takeRetainedValue() as? [[String: Any]] else { return 0 }
+        let current = displays.compactMap { ($0["Current Space"] as? [String: Any])?["ManagedSpaceID"] as? Int }
+        let missing = current.filter { !mine.contains($0) }
+        if !missing.isEmpty { add(c, ids, missing as CFArray) }
+        return missing.count
+    }
+}
+
 final class ComposeTextView: NSTextView {
     var onComposing: ((Bool) -> Void)?
     /// 键盘从启动台一打开就接在这里，但被启动台自己用掉的键（选图标时的空格、回车）输入法还是会把字补送过来
@@ -1520,6 +1550,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.ignoresMouseEvents = false
         // 直接告诉窗口第一个接键盘的是搜索框：不然窗口一摆到前面，系统要在整个界面里挨个找能打字的地方，白费十几毫秒
         if let f = state.searchField, win.initialFirstResponder !== f { win.initialFirstResponder = f }
+        if win.joinCurrentSpaces() + glassWin.joinCurrentSpaces() > 0 { Store.log("启动台窗口不在当前桌面上（打开后只有模糊背景、没有图标），已补上") }
         win.orderFrontRegardless()
         orderGlass()
         state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后亮不亮：定名字多不透明
@@ -3037,9 +3068,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         w.setContentSize(size)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
-        w.isOpaque = false
-        w.backgroundColor = .clear   // 背景由界面里的系统玻璃画
-        w.isMovableByWindowBackground = true
+        w.isMovableByWindowBackground = true   // 背景是系统默认的窗口底色，和设置窗口一样
         w.title = L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}")
         w.isReleasedWhenClosed = false
         w.center()
@@ -3140,8 +3169,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.contentViewController = hc
             w.setContentSize(size)
-            w.isOpaque = false
-            w.backgroundColor = .clear   // 背景由界面里的系统玻璃画
             w.toolbarStyle = .unified
             w.title = L("启动台+ 设置", "Launchpad+ Settings", "Ajustes de Launchpad+", "إعدادات \u{2066}Launchpad+\u{2069}")
             w.isReleasedWhenClosed = false
@@ -3234,10 +3261,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 设置里的「默认布局」：给新电脑、新用户，不看使用记录
     func resetLayout() -> String {
         guard ask(L("换成默认布局？", "Switch to the default layout?", "¿Cambiar a la disposición predeterminada?", "هل تريد التبديل إلى الترتيب الافتراضي؟"),
-                  L("适合新电脑、刚开始用：搜索里屏蔽的 App、实用工具和小工具放进一个「其他工具」文件夹（一页放得下）；终端、快捷指令和其余 App 摆在外面，系统自带的在前，按名称排列。",
-                    "Best for a new Mac: apps hidden from search, utilities and small Apple tools go into one “Other Tools” folder (one page); Terminal, Shortcuts and all other apps stay outside, Apple apps first, sorted by name.",
-                    "Ideal para un Mac nuevo: las apps ocultas en la búsqueda, las utilidades y pequeñas herramientas de Apple van a una carpeta “Otras herramientas” (una página); Terminal, Atajos y el resto de apps quedan fuera, primero las de Apple, por nombre.",
-                    "مناسب لجهاز Mac جديد: تُوضع التطبيقات المخفية من البحث والأدوات المساعدة وأدوات Apple الصغيرة في مجلد واحد باسم «أدوات أخرى» (صفحة واحدة)، ويبقى Terminal والاختصارات وبقية التطبيقات خارجه، تطبيقات Apple أولًا، مرتبة حسب الاسم.") + "\n" + savedNote,
+                  L("适合新电脑、刚开始用：搜索里屏蔽的 App、实用工具和不常用的系统 App 放进一个「其他工具」文件夹（放满一页）；终端、快捷指令和其余 App 摆在外面，系统自带的在前，按名称排列。",
+                    "Best for a new Mac: apps hidden from search, utilities and rarely used Apple apps fill one “Other Tools” folder (one full page); Terminal, Shortcuts and all other apps stay outside, Apple apps first, sorted by name.",
+                    "Ideal para un Mac nuevo: las apps ocultas en la búsqueda, las utilidades y las apps de Apple poco usadas llenan una carpeta “Otras herramientas” (una página completa); Terminal, Atajos y el resto de apps quedan fuera, primero las de Apple, por nombre.",
+                    "مناسب لجهاز Mac جديد: تُوضع التطبيقات المخفية من البحث والأدوات المساعدة وتطبيقات Apple قليلة الاستخدام في مجلد واحد باسم «أدوات أخرى» (صفحة كاملة)، ويبقى Terminal والاختصارات وبقية التطبيقات خارجه، تطبيقات Apple أولًا، مرتبة حسب الاسم.") + "\n" + savedNote,
                   L("换成默认布局", "Use Default", "Usar predeterminada", "استخدام الافتراضي")) else { return "" }
         state.resetToDefault()
         return L("已换成默认布局 ✅", "Default layout applied ✅", "Disposición predeterminada aplicada ✅", "تم تطبيق الترتيب الافتراضي ✅")

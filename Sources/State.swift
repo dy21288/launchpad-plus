@@ -1010,24 +1010,29 @@ final class LauncherState: ObservableObject {
         return ps
     }
 
-    /// 默认布局的「其他工具」文件夹除了系统「实用工具」，还收这些小工具类的系统 App（按身份认，换语言也对）；越靠后越先被挤到外面
+    /// 默认布局的「其他工具」文件夹除了系统「实用工具」，还收这些不常用的系统 App（按身份认，换语言也对），按顺序补到放满一页；越靠后越先被挤到外面
     static let otherFolderExtras = [
-        "com.apple.exposelauncher", "com.apple.backup.launcher", "com.apple.FontBook", "com.apple.Image_Capture",
+        "com.apple.apps.launcher", "com.apple.exposelauncher", "com.apple.backup.launcher", "com.apple.FontBook", "com.apple.Image_Capture",
         "com.apple.Dictionary", "com.apple.Stickies", "com.apple.calculator", "com.apple.Automator",
         "com.apple.QuickTimePlayerX", "com.apple.Preview", "com.apple.PhotoBooth", "com.apple.Chess",
         "com.apple.stocks", "com.apple.weather", "com.apple.helpviewer", "com.apple.Passwords",
         "com.apple.findmy", "com.apple.freeform", "com.apple.AddressBook",
+        "com.apple.games", "com.apple.GenerativePlaygroundApp", "com.apple.journal", "com.apple.news",
+        "com.apple.Home", "com.apple.ScreenContinuity", "com.apple.clock", "com.apple.podcasts",
+        "com.apple.TV", "com.apple.iBooksX", "com.apple.VoiceMemos", "com.apple.mobilephone",
     ]
 
-    /// 默认布局（给新电脑、新用户：不看使用记录）：只建一个「其他工具」文件夹，放搜索里屏蔽的 App、实用工具和小工具，最多一页（放不下的小工具留外面）；
+    /// 默认布局（给新电脑、新用户：不看使用记录）：只建一个「其他工具」文件夹，放搜索里屏蔽的 App、实用工具和不常用的系统 App，放满一页（放不下的留外面）；
     /// 终端、快捷指令、常用的系统 App 和所有第三方 App 都摆在外面：系统自带的在前，各自按名称
     func defaultPages(_ list: [AppInfo]) -> [[Item]] {
         let sorted = list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        // 搜索里屏蔽的 App（设置 → 搜索 →「搜索时不显示这些 App」）= 不喜欢的：一定放进文件夹，先占位置，剩下的位置再给实用工具和小工具
+        // 搜索里屏蔽的 App（设置 → 搜索 →「搜索时不显示这些 App」）= 不喜欢的：一定放进文件夹，先占位置，剩下的位置再按顺序给实用工具和不常用的系统 App
         let hidden = sorted.filter { HiddenApps.isHidden($0) }
-        let util = sorted.filter { $0.id.hasPrefix("/System/Applications/Utilities/") && $0.bundleID != "com.apple.Terminal" }
+        let util = sorted.filter { ($0.id.hasPrefix("/System/Applications/Utilities/") || $0.id.hasPrefix("/Applications/Utilities/")) && $0.bundleID != "com.apple.Terminal" }
         let extras = Self.otherFolderExtras.compactMap { b in sorted.first { $0.bundleID == b } }
-        let inFolder = Set(hidden.map { $0.id } + (util + extras).prefix(max(0, geo.perPage - hidden.count)).map { $0.id })
+        // 一个 App 只算一次（屏蔽的里面也有实用工具、小工具），补到放满一页为止
+        var inFolder = Set(hidden.map { $0.id })
+        for a in util + extras where inFolder.count < geo.perPage { inFolder.insert(a.id) }
         let rest = sorted.filter { !inFolder.contains($0.id) }
         func apple(_ a: AppInfo) -> Bool { a.id.hasPrefix("/System/") || (a.bundleID?.hasPrefix("com.apple.") ?? false) }
         var items: [Item] = []

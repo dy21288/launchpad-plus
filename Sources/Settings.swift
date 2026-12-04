@@ -547,8 +547,8 @@ struct SettingsView: View {
                 .ignoresSafeArea()
                 .navigationTitle(p.title)
         }
-        // 窗口背景：系统液态玻璃（磨砂的那种，和系统菜单、聚焦搜索一样），跟着「外观 → 液态玻璃」滑块走
-        .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
+        // 窗口背景用系统默认的（和系统设置 App 一样：左边栏是系统玻璃，右边是系统窗口底色），不另外铺玻璃：
+        // 整块铺液态玻璃时，系统液态玻璃调成「透明」的电脑上背后的东西全透出来，字都看不清
         .frame(minWidth: 680, minHeight: 420)
     }
 }
@@ -1322,7 +1322,6 @@ struct WelcomeView: View {
             buttons.padding(.horizontal, 26).padding(.vertical, 14)
         }
         .frame(width: 700, height: height)
-        .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
         .animation(.smooth(duration: 0.2), value: page)
         .onChange(of: page) { SettingsStatus.shared.watch("welcome", page == 1) }
         .onDisappear { SettingsStatus.shared.watch("welcome", false) }
