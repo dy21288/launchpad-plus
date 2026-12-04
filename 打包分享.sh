@@ -153,7 +153,7 @@ cd "$SRC"
 git add -A
 git -c user.name="$LOGIN" -c user.email="$UID_NUM+$LOGIN@users.noreply.github.com" \
     commit -q -m "启动台+ $VER" || echo "源代码没有变化"
-DESC="启动台+ · Launchpad+ — Launchpad, ⌘Tab and ⌘Space search for macOS 27+ (Apple silicon) · 中文 / English / Español / العربية"
+DESC="启动台+：把启动台带回 Mac，另带 ⌘Tab 切换、⌘空格 搜索、最近拷贝和问 AI（macOS 27+，Apple 芯片）"
 if [ "$CREATE" = 1 ]; then
     gh repo create "$REPO" "--$VIS" --source . --push --description "$DESC"
 else
