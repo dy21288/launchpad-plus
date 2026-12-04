@@ -2123,7 +2123,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         case .outside:
             if s.openFolderID != nil { s.closeFolder() } else { hide() }
         case .spotRow(let i):
-            if s.spotHit(p) == i { s.spotActivate(i, reveal: NSEvent.modifierFlags.contains(.command)) }
+            if s.spotHit(p) == i { s.spotActivate(i, reveal: NSEvent.modifierFlags.contains(.command), makeDefault: NSEvent.modifierFlags.contains(.option)) }
         case .clipRow(let i):
             if s.clipHit(p) == i { s.clipActivate(i) }
         }
@@ -2332,6 +2332,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 switch e.keyCode {
                 case 125: s.spotMove(1); previewFollow(); return nil
                 case 126: s.spotMove(-1); previewFollow(); return nil
+                case 36 where f.contains(.option), 76 where f.contains(.option):
+                    closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
                 case 36, 76: s.spotActivate(); return nil
                 case 53 where previewOpen, 49 where previewOpen: closePreview(); return nil   // 预览开着：Esc、空格先关预览
                 case 53: escape(); return nil
@@ -2668,6 +2670,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         KeyTap.shared.hotCode = Int64(d.hotKeyCode)
         KeyTap.shared.hotFlags = HotKeyText.cgFlags(d.hotKeyMods)
         KeyTap.shared.onCmdSpace = d.spotlightOn ? { [weak self] in self?.showSpotlight() } : nil
+        syncMenuKeys()
         if d.spotlightOn { KeyTap.shared.ensure() }
         if d.spotlightOn {
             // 用的是 ⌘空格 才关掉系统聚焦的 ⌘空格；换成别的键就把 ⌘空格 还给聚焦
@@ -2729,9 +2732,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         KeyTap.shared.askCode = Int64(d.askHotCode)
         KeyTap.shared.askFlags = HotKeyText.cgFlags(d.askHotMods)
         KeyTap.shared.onAsk = on ? { AskAI.shared.start() } : nil
-        syncAskMenuKey()
+        syncMenuKeys()
         AskAI.shared.openSettings = { [weak self] in
-            SettingsNav.shared.pane = .ask
+            SettingsNav.shared.pane = .search
             self?.openSettings()
         }
         if on {
@@ -2979,20 +2982,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])   // 列数行数变了：启动台开着的话马上跟着变
         }
-        scheduleBackup()   // 设置也在备份里：改了就更新当天的自动备份
     }
 
     func refreshInkIfVisible() {
         if visible, let w = win { state.refreshLabelInk(screen: w.frame, below: CGWindowID(w.windowNumber), on: w.screen) }
-    }
-
-    /// 连着改好几项时只备份一次：停手 2 秒后再写
-    private var backupWork: DispatchWorkItem?
-    func scheduleBackup() {
-        backupWork?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.backupWork = nil; self?.state.autoBackup() }
-        backupWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: w)
     }
 
     // MARK: 设置窗口
@@ -3054,7 +3047,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private var savedNote: String {
-        L("现在的排列会先存一份，不满意可以在「从备份恢复」里找回。", "The current layout is saved first. If you don’t like the result, find it in Restore from Backup.", "Primero se guarda la disposición actual. Si no te gusta el resultado, la encontrarás en Restaurar desde copia.", "يُحفظ الترتيب الحالي أولًا. إن لم تعجبك النتيجة فستجده في الاستعادة من نسخة احتياطية.")
+        L("想留着现在的排列，先点「备份排列和设置…」。", "To keep your current layout, use Back Up Layout & Settings… first.", "Para conservar la disposición actual, usa antes Copia de seguridad de disposición y ajustes….", "للاحتفاظ بترتيبك الحالي، استخدم «نسخ الترتيب والإعدادات احتياطيًا…» أولًا.")
     }
 
     /// 把现在的排列和设置存成一个备份文件（默认放桌面）
@@ -3074,23 +3067,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 从备份文件恢复排列和设置（默认打开自动备份所在的文件夹）
+    /// 从备份文件恢复排列和设置（默认打开桌面）
     func restoreFromBackup() -> String {
         let p = NSOpenPanel()
         p.title = L("从备份恢复", "Restore from Backup", "Restaurar desde copia", "الاستعادة من نسخة احتياطية")
-        p.message = L("选一份备份。自动备份每天一份，就在这个文件夹里（文件名是日期）。",
-                      "Choose a backup. Automatic backups (one per day, named by date) are in this folder.", "Elige una copia. Las copias automáticas (una al día, con la fecha como nombre) están en esta carpeta.", "اختر نسخة احتياطية. النسخ التلقائية (واحدة يوميًا، باسم التاريخ) موجودة في هذا المجلد.")
-        p.directoryURL = LauncherState.backupDir
-        p.showsHiddenFiles = true
+        p.message = L("选一份之前备份的文件。", "Choose a backup file you saved earlier.", "Elige un archivo de copia que guardaste antes.", "اختر ملف نسخة احتياطية حفظته من قبل.")
+        p.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         p.allowedContentTypes = [.json]
         p.canChooseDirectories = false
         NSApp.activate(ignoringOtherApps: true)
         guard p.runModal() == .OK, let url = p.url else { return "" }
         guard ask(L("用这份备份替换现在的排列和设置？", "Replace the current layout and settings with this backup?", "¿Sustituir la disposición y los ajustes actuales por esta copia?", "هل تريد استبدال الترتيب والإعدادات الحالية بهذه النسخة؟"),
-                  L("设置包括：代替系统的启动台 / 快捷键 / ⌘Tab、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏。还没装的 App 装好后会自动回到备份里的位置。",
-                    "Settings include: replacing Launchpad / the shortcut / ⌘Tab, the shortcut, search options, apps hidden from search, open at login and the menu bar. Apps that aren't installed yet go back to their saved spot once installed.",
-                    "Los ajustes incluyen: sustituir Launchpad / el atajo / ⌘Tab, el atajo, las opciones de búsqueda, las apps ocultas en la búsqueda, abrir al iniciar sesión y la barra de menús. Las apps que aún no están instaladas volverán a su sitio cuando se instalen.",
-                    "تشمل الإعدادات: استبدال Launchpad والاختصار و\u{2066}⌘Tab\u{2069}، والاختصار، وخيارات البحث، والتطبيقات المخفية من البحث، والفتح عند تسجيل الدخول، وشريط القوائم. التطبيقات غير المثبتة بعد ستعود إلى مكانها المحفوظ بعد تثبيتها.") + "\n" + savedNote,
+                  L("排列和全部设置都换成备份里的。还没装的 App，装好后会回到原来的位置。",
+                    "Your layout and all settings are replaced with the backup. Apps that aren’t installed yet go back to their spot once installed.",
+                    "La disposición y todos los ajustes se sustituyen por los de la copia. Las apps que aún no están instaladas volverán a su sitio cuando se instalen.",
+                    "يُستبدل الترتيب وكل الإعدادات بما في النسخة الاحتياطية. التطبيقات غير المثبتة بعد ستعود إلى مكانها بعد تثبيتها.") + "\n" + savedNote,
                   L("恢复", "Restore", "Restaurar", "استعادة")) else { return "" }
         return state.importLayout(from: url) ? L("已从备份恢复 ✅", "Restored from backup ✅", "Restaurado desde la copia ✅", "تمت الاستعادة من النسخة الاحتياطية ✅")
             : L("这个文件不是启动台+ 的排列备份", "This file isn't a Launchpad+ layout backup", "Este archivo no es una copia de disposición de Launchpad+", "هذا الملف ليس نسخة احتياطية لترتيب \u{2066}Launchpad+\u{2069}")
@@ -3164,20 +3155,25 @@ final class Controller: NSObject, NSApplicationDelegate {
         if statusItem == nil { makeStatusItem() }
     }
 
+    private weak var searchMenuItem: NSMenuItem?
     private weak var askMenuItem: NSMenuItem?
 
-    /// 菜单里「问 AI」旁边标上现在的快捷键（功能关着就不标）
-    private func syncAskMenuKey() {
-        guard let it = askMenuItem else { return }
+    /// 菜单里「搜索」「问 AI」旁边标上启动台+ 自己现在的快捷键（打开搜索、截图问 AI；功能关着就不标）
+    private func syncMenuKeys() {
         let d = settings.data
-        let key = HotKeyText.key(d.askHotCode)
-        guard d.askOn, d.askHotCode == 49 || key.count == 1 else { it.keyEquivalent = ""; return }
-        it.keyEquivalent = d.askHotCode == 49 ? " " : key.lowercased()
+        if let it = searchMenuItem { setMenuKey(it, on: d.spotlightOn, code: d.hotKeyCode, mods: d.hotKeyMods) }
+        if let it = askMenuItem { setMenuKey(it, on: d.askOn, code: d.askHotCode, mods: d.askHotMods) }
+    }
+
+    private func setMenuKey(_ it: NSMenuItem, on: Bool, code: Int, mods: Int) {
+        let key = HotKeyText.key(code)
+        guard on, code == 49 || key.count == 1 else { it.keyEquivalent = ""; return }
+        it.keyEquivalent = code == 49 ? " " : key.lowercased()
         var f: NSEvent.ModifierFlags = []
-        if d.askHotMods & cmdKey != 0 { f.insert(.command) }
-        if d.askHotMods & shiftKey != 0 { f.insert(.shift) }
-        if d.askHotMods & optionKey != 0 { f.insert(.option) }
-        if d.askHotMods & controlKey != 0 { f.insert(.control) }
+        if mods & cmdKey != 0 { f.insert(.command) }
+        if mods & shiftKey != 0 { f.insert(.shift) }
+        if mods & optionKey != 0 { f.insert(.option) }
+        if mods & controlKey != 0 { f.insert(.control) }
         it.keyEquivalentModifierMask = f
     }
 
@@ -3187,7 +3183,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         item.button?.toolTip = Lang.app
         let m = NSMenu()   // 系统菜单：磨砂液态玻璃由系统画
         m.autoenablesItems = false
-        // 设置左边那 6 栏：点哪个就直接打开设置的哪一页（「通用」旁边标上 ⌘,）
+        // 设置左边那 5 栏：点哪个就直接打开设置的哪一页（「通用」旁边标上 ⌘,）；「搜索」下面多一行「问 AI」
         for pane in SettingsPane.allCases {
             add(m, pane.title) { [weak self] in
                 SettingsNav.shared.pane = pane
@@ -3195,16 +3191,28 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             m.items.last?.image = pane.menuIcon
             if pane == .general { m.items.last?.keyEquivalent = "," }
-            if pane == .ask { askMenuItem = m.items.last }
+            if pane == .search, let it = m.items.last {
+                // 系统设置「键盘快捷键 → App 快捷键」里给所有 App 的「搜索」设过快捷键时，会硬盖到这一行上；
+                // 名字后面加一个看不见的字，对不上那条，显示的就是启动台+ 自己打开搜索的快捷键
+                it.title += "\u{2060}"
+                searchMenuItem = it
+                // 「问 AI」设置在「搜索」页里，菜单里照样单独一行「截图问 AI」，标着它的快捷键，点了打开「搜索」那页
+                add(m, L("截图问 AI", "Screenshot Ask AI", "Captura a la IA", "لقطة إلى الذكاء الاصطناعي")) { [weak self] in
+                    SettingsNav.shared.pane = .search
+                    self?.openSettings()
+                }
+                m.items.last?.image = SettingsPane.menuIcon("sparkles", .purple)
+                askMenuItem = m.items.last
+            }
         }
-        syncAskMenuKey()
+        syncMenuKeys()
         m.addItem(.separator())
         add(m, L("退出启动台+", "Quit Launchpad+", "Salir de Launchpad+", "إنهاء \u{2066}Launchpad+\u{2069}")) { Controller.quit() }
         item.menu = m
         statusItem = item
     }
 
-    /// 关于启动台+：就是设置里的「关于」（版本、功能说明、反馈、捐赠）
+    /// 关于启动台+：就是设置里的「关于」（版本和检查更新、功能说明、反馈）
     @objc func showAbout() {
         SettingsNav.shared.pane = .about
         openSettings()
@@ -3247,9 +3255,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "最近拷贝", lines: [
             "按 ⌥V，最近拷过的 9 样都在，选一个回车就能再用",
         ]),
-        GuideSection(title: "截图问 AI", lines: [
-            "在 设置 → 问 AI 打开，填上自己的 AI 接口",
+        GuideSection(title: "问 AI", lines: [
+            "在 设置 → 搜索 →「问 AI」打开，填上自己的 AI 接口",
             "按 ⇧⌘2 框一块屏幕，打一句想问的，答案出在小窗口里",
+            "不用截图的：在搜索框里打字，选「问 AI」那一行；按 ⌥↩ 以后它排前面",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "只列开着窗口的 App；按住 ⌘ 再按 Q，关掉选中的那个",
@@ -3286,8 +3295,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             "Press ⌥V for your last 9 copies; pick one and press Return to use it again",
         ]),
         GuideSection(title: "Ask AI", lines: [
-            "Turn it on in Settings → Ask AI and enter your own AI service",
+            "Turn it on in Settings → Search → Ask AI and enter your own AI service",
             "Press ⇧⌘2, drag a box on the screen and ask; the answer appears in a small window",
+            "No screenshot needed: type in the search field and pick the Ask AI row; ⌥↩ puts it first from then on",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Shows only apps with open windows; hold ⌘ and press Q to quit the selected one",
@@ -3324,8 +3334,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             "Pulsa ⌥V para ver tus 9 últimas copias; elige una y pulsa Retorno para usarla otra vez",
         ]),
         GuideSection(title: "Preguntar a la IA", lines: [
-            "Actívalo en Ajustes → Preguntar a la IA e introduce tu propio servicio de IA",
+            "Actívalo en Ajustes → Búsqueda → Preguntar a la IA e introduce tu propio servicio de IA",
             "Pulsa ⇧⌘2, arrastra un recuadro en la pantalla y pregunta; la respuesta aparece en una ventana pequeña",
+            "Sin captura: escribe en el campo de búsqueda y elige la fila Preguntar a la IA; ⌥↩ la pone primero desde entonces",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Solo muestra apps con ventanas abiertas; mantén ⌘ y pulsa Q para cerrar la seleccionada",
@@ -3362,8 +3373,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             "اضغط \u{2066}⌥V\u{2069} لعرض آخر 9 عناصر نسختها؛ اختر واحدًا واضغط زر الرجوع لاستخدامه مجددًا",
         ]),
         GuideSection(title: "اسأل الذكاء الاصطناعي", lines: [
-            "شغّله من الإعدادات ← اسأل الذكاء الاصطناعي وأدخل خدمة الذكاء الاصطناعي الخاصة بك",
+            "شغّله من الإعدادات ← البحث ← اسأل الذكاء الاصطناعي وأدخل خدمة الذكاء الاصطناعي الخاصة بك",
             "اضغط \u{2066}⇧⌘2\u{2069} واسحب مربعًا على الشاشة واسأل؛ تظهر الإجابة في نافذة صغيرة",
+            "دون لقطة: اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي؛ و\u{2066}⌥↩\u{2069} يجعله أولًا بعد ذلك",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "يعرض فقط التطبيقات التي لها نوافذ مفتوحة؛ اضغط ⌘ مع الاستمرار ثم Q لإنهاء التطبيق المحدد",

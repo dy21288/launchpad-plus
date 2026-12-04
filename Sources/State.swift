@@ -316,6 +316,7 @@ enum SpotRow: Identifiable {
     case file(FileHit)
     case content(ContentHit)   // 苹果自带 App 里的内容（备忘录、信息、联系人……）
     case web(String)
+    case ask(String)           // 问 AI（设置里开了「问 AI」才有）：打的字直接问
     var id: String {
         switch self {
         case .calc: return "c:"
@@ -328,6 +329,7 @@ enum SpotRow: Identifiable {
         case .file(let f): return "f:" + f.id
         case .content(let h): return "x:" + h.id
         case .web(let q): return "w:" + q
+        case .ask(let q): return "q:" + q
         }
     }
     /// 选了会被记住、下次排前面的（结果是跟着打字马上出来的，不会等一下再冒出来把位置挤掉）
@@ -827,23 +829,10 @@ final class LauncherState: ObservableObject {
 
     func save() {
         LayoutStore.save(pages: pages, ghosts: ghosts, fresh: fresh, mtimes: mtimes)
-        autoBackup()
     }
 
-    // MARK: 备份：排列 + 设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏……）
-    // 自动每天一份（留最近 10 天），排列或设置一变就更新当天这份；也能手动备份到任何地方；恢复时按 App 的身份认，还没装的装好后回原位
-
-    static var backupDir: URL { Store.dir.appendingPathComponent(".layout_backups") }
-    private static let dayFormat: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
-
-    /// 当天的自动备份：排列或设置一变就更新当天这份；旧的只留最近 10 天
-    func autoBackup() {
-        let fm = FileManager.default, dir = Self.backupDir
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? exportLayout(to: dir.appendingPathComponent("auto-\(Self.dayFormat.string(from: Date())).json"))
-        let autos = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("auto-") && $0.hasSuffix(".json") }.sorted()
-        for name in autos.dropLast(10) { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
-    }
+    // MARK: 备份：排列 + 设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏、问 AI 的接口……）
+    // 只有手动备份：用户自己点「备份排列和设置…」存到想放的地方；恢复时按 App 的身份认，还没装的装好后回原位
 
     /// 写一份备份：每个 App 记路径、身份（Bundle ID）和名字，换电脑、App 挪了位置也认得出来；设置一起写进去
     func exportLayout(to url: URL) throws {
@@ -869,6 +858,7 @@ final class LauncherState: ObservableObject {
                                   "created": ISO8601DateFormatter().string(from: Date()), "pages": raw, "settings": Self.backupSettings()]
         let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)   // 里面有问 AI 的密钥：只有自己能读
     }
 
     /// 从备份恢复排列和设置。先把现在的存进备份文件夹；还没装的 App 记成「回来后放回原位」；老备份（只有排列）设置不动
@@ -914,7 +904,6 @@ final class LauncherState: ObservableObject {
             }
             ps.append(items)
         }
-        keepPrevious()
         pages = ps
         ghosts = newGhosts
         currentPage = 0
@@ -933,6 +922,8 @@ final class LauncherState: ObservableObject {
         for k in internalKeys { obj[k] = nil }
         obj["searchHiddenApps"] = AppSettings.shared.data.searchHiddenApps.map { $0.hasPrefix("/") ? ($0 as NSString).abbreviatingWithTildeInPath : $0 }
         obj["openAtLogin"] = LoginItem.isOn   // 登录时打开记在系统里，单独存
+        // 问 AI 的接口（地址、密钥、模型……）单独存在 .askai.json，备份时一起带上
+        if let a = try? JSONEncoder().encode(AskStore.shared.config), let ao = try? JSONSerialization.jsonObject(with: a) { obj["askai"] = ao }
         return obj
     }
 
@@ -940,7 +931,9 @@ final class LauncherState: ObservableObject {
     static func restoreSettings(_ s: [String: Any]) {
         guard let d = try? JSONEncoder().encode(AppSettings.shared.data),
               var cur = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-        for (k, v) in s where !internalKeys.contains(k) && k != "openAtLogin" { cur[k] = v }
+        for (k, v) in s where !internalKeys.contains(k) && k != "openAtLogin" && k != "askai" { cur[k] = v }
+        if let ao = s["askai"], let a = try? JSONSerialization.data(withJSONObject: ao),
+           let c = try? JSONDecoder().decode(AskConfig.self, from: a) { AskStore.shared.config = c }
         if let hidden = cur["searchHiddenApps"] as? [String] {
             cur["searchHiddenApps"] = hidden.map { $0.hasPrefix("~") ? ($0 as NSString).expandingTildeInPath : $0 }
         }
@@ -1117,19 +1110,7 @@ final class LauncherState: ObservableObject {
         return (ps.isEmpty ? [[]] : ps, shown.count, folded.count)
     }
 
-    /// 换默认布局、从备份恢复之前，把现在的排列存进备份文件夹（留最近 5 份），在「从备份恢复」里就能找回
-    private func keepPrevious() {
-        save()
-        let fm = FileManager.default, dir = Self.backupDir
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd-HHmmss"
-        try? exportLayout(to: dir.appendingPathComponent("before-\(f.string(from: Date())).json"))
-        let olds = ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).filter { $0.hasPrefix("before-") && $0.hasSuffix(".json") }.sorted()
-        for name in olds.dropLast(5) { try? fm.removeItem(at: dir.appendingPathComponent(name)) }
-        try? fm.removeItem(at: Store.dir.appendingPathComponent(".layout_prev.json"))   // 旧版留下的，不再用
-    }
-
-    /// 设置里的「默认布局」：排回新电脑的样子（排之前先存一份备份）
+    /// 设置里的「默认布局」：排回新电脑的样子
     func resetToDefault() {
         let list = AppScanner.scan()
         apply(defaultPages(list), list)
@@ -1142,9 +1123,8 @@ final class LauncherState: ObservableObject {
         return (list, r.pages, r.shown, r.folded)
     }
 
-    /// 换上新的排列：先把现在的存一份备份
+    /// 换上新的排列
     func apply(_ newPages: [[Item]], _ list: [AppInfo]) {
-        keepPrevious()
         pages = newPages
         ghosts = [:]
         currentPage = 0
@@ -2066,7 +2046,7 @@ final class LauncherState: ObservableObject {
     // MARK: ⌘空格 搜索
 
     /// 下拉列表的位置：最佳匹配、计算器、换算、网站、应用程序、系统命令、快捷指令、系统设置、联系人、词典、备忘录、信息、日历、提醒事项、Safari、网页、文件与文件夹；
-    /// 「在网上搜索」放在文件上面（文件多又杂，放最底下要翻过一长串才到）；
+    /// 「在网上搜索」放在文件上面（文件多又杂，放最底下要翻过一长串才到）；「问 AI」紧挨着它，谁在上面看设置 → 搜索 里「排在前面」；
     /// 最佳匹配是这几个字以前常选的那一条（App、系统设置、系统命令），放最上面，回车就是它；它原来那组里不再重复出现；
     /// 屏幕放不下时先把 App 内容每类减到 2 条、应用程序减到 5 个，再减到 1 条、3 个，最后从下往上去掉几类；剩下的地方都给文件
     var spotLayout: SpotLayout {
@@ -2087,7 +2067,12 @@ final class LauncherState: ObservableObject {
         let sets = settingHits.map { SpotRow.setting($0) }.filter { $0.id != topID }
         let def = defineHit.map { [SpotRow.define($0)] } ?? []
         let web = SpotKind.web.isOn ? [SpotRow.web(q)] : []
+        let ask = AppSettings.shared.data.askOn ? [SpotRow.ask(q)] : []
         func rows(_ k: SpotKind) -> [SpotRow] { (contentHits[k] ?? []).prefix(3).map { SpotRow.content($0) } }
+        // 「在网上搜索」和「问 AI」谁在上面：看设置
+        let webGroup = (title: L("网页", "Web", "Web", "الويب"), rows: web, content: false)
+        let askGroup = (title: L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"), rows: ask, content: false)
+        let pair = AppSettings.shared.data.askFirst ? (askGroup, webGroup) : (webGroup, askGroup)
         // 每一组：标题、内容；App 内容的组可以缩
         let appsTitle = L("应用程序", "Applications", "Aplicaciones", "التطبيقات")
         var groups: [(title: String, rows: [SpotRow], content: Bool)] = [
@@ -2108,7 +2093,8 @@ final class LauncherState: ObservableObject {
             (SpotKind.reminders.title, rows(.reminders), true),
             (L("Safari", "Safari"), rows(.safari), true),
             (SpotKind.browsers.title, rows(.browsers), true),
-            (L("网页", "Web", "Web", "الويب"), web, false),
+            pair.0,
+            pair.1,
             (L("文件与文件夹", "Files & Folders", "Archivos y carpetas", "الملفات والمجلدات"), Array(fileHits.prefix(3)).map { SpotRow.file($0) }, true),
         ]
         func height() -> CGFloat {
@@ -2215,7 +2201,8 @@ final class LauncherState: ObservableObject {
         return URL(fileURLWithPath: f.id)
     }
 
-    func spotActivate(_ i: Int? = nil, reveal: Bool = false) {
+    /// makeDefault（⌥↩、⌥点）：选着「在网上搜索」「问 AI」时，用它并设为默认，以后排在另一行上面（像老 Mac 开机选启动磁盘）；别的行和 ↩ 一样
+    func spotActivate(_ i: Int? = nil, reveal: Bool = false, makeDefault: Bool = false) {
         let rows = spotLayout.rows
         let idx = i ?? spotSelected
         guard rows.indices.contains(idx) else { return }
@@ -2265,11 +2252,23 @@ final class LauncherState: ObservableObject {
             }
             host?.hide(.launch, deactivate: false)
         case .web(let q):
+            if makeDefault { settings.data.askFirst = false }
             WebSearch.open(q)   // 默认浏览器自己设的搜索引擎
             host?.hide(.launch, deactivate: false)
+        case .ask(let q):
+            if makeDefault { settings.data.askFirst = true }
+            askAI(q)
         case .content(let h):
             contentActivate(h, alt: reveal)
         }
+    }
+
+    /// 打的字直接问 AI：启动台收起，问答小窗口弹出来马上问
+    func askAI(_ text: String? = nil) {
+        let q = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, AppSettings.shared.data.askOn else { return }
+        host?.hide(.launch, deactivate: false)
+        AskAI.shared.ask(q)
     }
 
     /// App 内容：↩ 打开到那一条（快捷指令是运行）；⌘↩ 拷贝（快捷指令是打开编辑）

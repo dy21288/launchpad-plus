@@ -673,6 +673,7 @@ struct SpotRowView: View {
                 case .command(let c): Image(systemName: c.symbol).font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .web: Image(systemName: "globe").font(.system(size: 23)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .ask: Image(systemName: "sparkles").font(.system(size: 23)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .content(let h):
                     if let img = h.image {   // 联系人头像：圆的
                         Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 34, height: 34).clipShape(Circle())
@@ -703,6 +704,17 @@ struct SpotRowView: View {
         .animation(.smooth(duration: 0.1), value: selected)
     }
     static let calcIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Calculator.app")
+    static var makeDefault: String { L("⌥↩ 设为默认", "⌥↩ Make Default", "⌥↩ Predeterminar", "\u{2066}⌥↩\u{2069} تعيين كافتراضي") }
+    /// 「在网上搜索」「问 AI」两行都有、选中的这行又不在上面时，提示 ⌥↩ 能把它设为默认
+    private var canMakeDefault: Bool {
+        let d = AppSettings.shared.data
+        guard d.askOn, SpotKind.web.isOn else { return false }
+        switch row {
+        case .web: return d.askFirst
+        case .ask: return !d.askFirst
+        default: return false
+        }
+    }
     static let dictIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Dictionary.app")
 
     private var title: String {
@@ -716,6 +728,7 @@ struct SpotRowView: View {
         case .define(let d): return d.word
         case .file(let f): return f.name
         case .web(let q): return L("在网上搜索「\(q)」", "Search the web for “\(q)”", "Buscar “\(q)” en la web", "البحث في الويب عن «\(q)»")
+        case .ask(let q): return L("问 AI「\(q)」", "Ask AI “\(q)”", "Preguntar a la IA “\(q)”", "اسأل الذكاء الاصطناعي «\(q)»")
         case .content(let h): return h.title
         }
     }
@@ -737,6 +750,10 @@ struct SpotRowView: View {
         case .web:
             let e = WebSearch.current
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
+        case .ask:
+            let c = AskStore.shared.config
+            guard c.ready else { return L("还没填 AI 接口，回车去设置", "No AI service set up yet. Press Return to set one up", "Aún no hay servicio de IA. Pulsa Retorno para configurarlo", "لم تُضبط خدمة الذكاء الاصطناعي بعد. اضغط الرجوع لضبطها") }
+            return L("用 \(c.useModel) 回答", "Answered by \(c.useModel)", "Responde \(c.useModel)", "يجيب \(c.useModel)")
         case .content(let h): return h.sub
         }
     }
@@ -757,7 +774,8 @@ struct SpotRowView: View {
         case .file: return L("↩ 打开   ⌘↩ 在访达中显示   ⌘Y 预览", "↩ Open   ⌘↩ Show in Finder   ⌘Y Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   ⌘Y Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   \u{2066}⌘Y\u{2069} معاينة")
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
-        case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث")
+        case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث") + (canMakeDefault ? "   " + Self.makeDefault : "")
+        case .ask: return L("↩ 问", "↩ Ask", "↩ Preguntar", "↩ اسأل") + (canMakeDefault ? "   " + Self.makeDefault : "")
         case .content(let h):
             let open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
             switch h.kind {

@@ -1,8 +1,10 @@
-// 截图问 AI：按快捷键框选截图，补一句提问，发给自己填的 AI 接口，答案显示在小窗口里
+// 问 AI：按快捷键框选截图补一句提问，或在搜索框里打字直接问（小窗口里 ⌘V 贴图、拖图进来一起问），发给自己填的 AI 接口，答案显示在小窗口里
 import AppKit
 import SwiftUI
 import Carbon
 import ScreenCaptureKit
+import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - 接口的设置（单独一个文件，只有自己能读；不进排列和设置的备份）
 
@@ -62,23 +64,79 @@ final class AskStore: ObservableObject {
 
 // MARK: - 问接口
 
-enum AskAPI {
-    struct Failure: Error { let text: String }
+/// 一起问的一张图（截图、⌘V 贴进来的图）：发出去的数据已经缩好
+struct AskImage: Identifiable {
+    let id = UUID()
+    let image: NSImage
+    let data: Data
+    let mediaType: String
 
-    private static var system: String {
-        L("用户发来一张电脑截图，请认真看清图里的内容再回答。用中文回答，先说结论，再说理由或步骤。回答会按纯文本显示：不要用 Markdown 符号（不要 #、**、表格、代码块围栏），分点就用「1.」「2.」或「-」。",
-          "The user sent a screenshot. Read it carefully before answering. Lead with the conclusion, then the reasoning or steps. The answer is shown as plain text: no Markdown symbols (no #, **, tables or code fences); use \"1.\", \"2.\" or \"-\" for lists.",
-          "El usuario envió una captura de pantalla. Léela con atención antes de responder, en español. Empieza por la conclusión y luego explica. La respuesta se muestra como texto sin formato: no uses símbolos de Markdown (ni #, **, tablas ni bloques de código); para listas usa «1.», «2.» o «-».",
-          "أرسل المستخدم لقطة شاشة. اقرأها بعناية قبل الإجابة، وأجب بالعربية. ابدأ بالخلاصة ثم الشرح. تُعرض الإجابة كنص عادي: لا تستخدم رموز Markdown (لا # ولا ** ولا جداول ولا كتل كود)؛ للقوائم استخدم «1.» و«2.» أو «-».")
+    /// 太大就缩小（最长边 2576），照片的方向摆正；PNG、JPEG 原样发，其他格式（TIFF、HEIC……）转成 PNG，超过 3.5MB 改存 JPEG
+    static func make(_ raw: Data) -> AskImage? {
+        guard let src = CGImageSourceCreateWithData(raw as CFData, nil), CGImageSourceGetCount(src) > 0 else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+        let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let turned = (props[kCGImagePropertyOrientation] as? Int ?? 1) != 1
+        let type = CGImageSourceGetType(src) as String? ?? ""
+        let edge = 2576, maxBytes = 3_500_000
+        let keep: String? = type == UTType.png.identifier ? "image/png" : type == UTType.jpeg.identifier ? "image/jpeg" : nil
+        if let keep, !turned, w > 0, max(w, h) <= edge, raw.count <= maxBytes, let img = NSImage(data: raw) {
+            return AskImage(image: img, data: raw, mediaType: keep)
+        }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: max(w, h) > 0 ? min(edge, max(w, h)) : edge]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        if let png = rep.representation(using: .png, properties: [:]), png.count <= maxBytes { return AskImage(image: img, data: png, mediaType: "image/png") }
+        if let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) { return AskImage(image: img, data: jpg, mediaType: "image/jpeg") }
+        return nil
     }
 
-    /// turns：一问一答轮流排（第一条是带截图的提问）。回调在主线程
-    static func ask(_ cfg: AskConfig, image: Data, mediaType: String, turns: [(mine: Bool, text: String)],
-                    done: @escaping (Result<String, Failure>) -> Void) {
+    /// 剪贴板里的图：访达里拷的图片文件，或者图片本身（截图到剪贴板、网页 / Telegram 里拷的图）。nil = 剪贴板里没有图
+    static func fromPasteboard(_ pb: NSPasteboard = .general) -> [AskImage]? {
+        var found = false
+        var out: [AskImage] = []
+        for item in pb.pasteboardItems ?? [] {
+            if let s = item.string(forType: .fileURL), let u = URL(string: s) {
+                // 拷的是文件：只看文件本身（访达还会附上文件图标，那个不算）
+                guard UTType(filenameExtension: u.pathExtension)?.conforms(to: .image) == true else { continue }
+                found = true
+                let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                if size <= 100_000_000, let d = try? Data(contentsOf: u), let a = make(d) { out.append(a) }
+            } else if let t = item.types.first(where: { UTType($0.rawValue)?.conforms(to: .image) == true }) {
+                found = true
+                if let d = item.data(forType: t), let a = make(d) { out.append(a) }
+            }
+        }
+        return found ? out : nil
+    }
+}
+
+enum AskAPI {
+    struct Failure: Error { let text: String }
+    typealias Turn = (mine: Bool, text: String, images: [AskImage])
+
+    /// 现在几点：AI 自己不知道今天是哪天，问天气、新闻时会说错日子
+    private static var now: String {
+        let f = DateFormatter()
+        f.dateStyle = .full
+        f.timeStyle = .short
+        return f.string(from: Date())
+    }
+
+    private static var system: String {
+        L("现在是 \(now)。用户在电脑上提问，可能附上截图或图片：有图就认真看清图里的内容再回答。用中文回答，先说结论，再说理由或步骤。回答会按纯文本显示：不要用 Markdown 符号（不要 #、**、表格、代码块围栏），分点就用「1.」「2.」或「-」。",
+          "It is now \(now). The user is asking from their computer and may attach screenshots or images; if there are any, read them carefully before answering. Lead with the conclusion, then the reasoning or steps. The answer is shown as plain text: no Markdown symbols (no #, **, tables or code fences); use \"1.\", \"2.\" or \"-\" for lists.",
+          "Ahora es \(now). El usuario pregunta desde su ordenador y puede adjuntar capturas o imágenes; si las hay, léelas con atención antes de responder, en español. Empieza por la conclusión y luego explica. La respuesta se muestra como texto sin formato: no uses símbolos de Markdown (ni #, **, tablas ni bloques de código); para listas usa «1.», «2.» o «-».",
+          "الوقت الآن \(now). يسأل المستخدم من حاسوبه وقد يرفق لقطات شاشة أو صورًا؛ إن وُجدت فاقرأها بعناية قبل الإجابة، وأجب بالعربية. ابدأ بالخلاصة ثم الشرح. تُعرض الإجابة كنص عادي: لا تستخدم رموز Markdown (لا # ولا ** ولا جداول ولا كتل كود)؛ للقوائم استخدم «1.» و«2.» أو «-».")
+    }
+
+    /// turns：一问一答轮流排，问的那句可以带几张图。回调在主线程
+    static func ask(_ cfg: AskConfig, turns: [Turn], done: @escaping (Result<String, Failure>) -> Void) {
         let key = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         var base = cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
-        let b64 = image.base64EncodedString()
         var req: URLRequest
         var body: [String: Any]
         if cfg.isClaude {
@@ -86,17 +144,14 @@ enum AskAPI {
             guard let u = URL(string: base + "/v1/messages") else { return done(.failure(Failure(text: badURL))) }
             req = URLRequest(url: u)
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            if key.hasPrefix("sk-ant-oat") { req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-            else { req.setValue(key, forHTTPHeaderField: "x-api-key") }
-            var msgs: [[String: Any]] = []
-            for (i, t) in turns.enumerated() {
-                if i == 0 {
-                    msgs.append(["role": "user", "content": [
-                        ["type": "image", "source": ["type": "base64", "media_type": mediaType, "data": b64]],
-                        ["type": "text", "text": t.text]]])
-                } else {
-                    msgs.append(["role": t.mine ? "user" : "assistant", "content": t.text])
+            req.setValue(key, forHTTPHeaderField: "x-api-key")
+            let msgs: [[String: Any]] = turns.map { t in
+                guard t.mine, !t.images.isEmpty else { return ["role": t.mine ? "user" : "assistant", "content": t.text] }
+                var parts: [[String: Any]] = t.images.map {
+                    ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
                 }
+                parts.append(["type": "text", "text": t.text])
+                return ["role": "user", "content": parts]
             }
             body = ["model": cfg.useModel, "max_tokens": 16000, "system": system, "messages": msgs]
             if cfg.web { body["tools"] = [["type": "web_search_20250305", "name": "web_search", "max_uses": 5]] }
@@ -106,14 +161,13 @@ enum AskAPI {
             req = URLRequest(url: u)
             req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
             var msgs: [[String: Any]] = [["role": "system", "content": system]]
-            for (i, t) in turns.enumerated() {
-                if i == 0 {
-                    msgs.append(["role": "user", "content": [
-                        ["type": "image_url", "image_url": ["url": "data:\(mediaType);base64,\(b64)"]],
-                        ["type": "text", "text": t.text]]])
-                } else {
-                    msgs.append(["role": t.mine ? "user" : "assistant", "content": t.text])
+            for t in turns {
+                guard t.mine, !t.images.isEmpty else { msgs.append(["role": t.mine ? "user" : "assistant", "content": t.text]); continue }
+                var parts: [[String: Any]] = t.images.map {
+                    ["type": "image_url", "image_url": ["url": "data:\($0.mediaType);base64,\($0.data.base64EncodedString())"]]
                 }
+                parts.append(["type": "text", "text": t.text])
+                msgs.append(["role": "user", "content": parts])
             }
             body = ["model": cfg.useModel, "messages": msgs]
         }
@@ -122,7 +176,6 @@ enum AskAPI {
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         run(req, body, claude: cfg.isClaude, left: 3, done: done)
     }
-
     /// 发出去等结果。联网搜索时间长了接口会先停一下（pause_turn）：把已有的内容原样带上接着要，最多接 3 次
     private static func run(_ req: URLRequest, _ body: [String: Any], claude: Bool, left: Int, done: @escaping (Result<String, Failure>) -> Void) {
         var r = req
@@ -181,51 +234,94 @@ enum AskAPI {
 
 }
 
-// MARK: - 一次提问（一张截图 + 来回几句）
+// MARK: - 一次提问（来回几句，每句可以带几张图）
 
 final class AskSession: ObservableObject {
-    struct Turn: Identifiable { let id = UUID(); let mine: Bool; let text: String }
-    let image: NSImage
-    let data: Data
-    let mediaType: String
+    struct Turn: Identifiable { let id = UUID(); let mine: Bool; let text: String; var images: [AskImage] = [] }
+    static let maxImages = 10
     @Published var turns: [Turn] = []
+    @Published var pending: [AskImage] = []   // 下一句一起问的图：框选的截图、⌘V 贴进来的
     @Published var input = ""
     @Published var busy = false
     @Published var error = ""
-    @Published var note = ""      // 已拷贝
+    @Published var note = ""      // 已拷贝、图读不出来
     var onHeight: ((CGFloat) -> Void)?   // 内容多高：窗口跟着变
     private var alive = true
 
-    init(image: NSImage, data: Data, mediaType: String) {
-        self.image = image
-        self.data = data
-        self.mediaType = mediaType
-    }
+    init(images: [AskImage] = []) { pending = images }
 
     func close() { alive = false }
+
+    /// ⌘V：剪贴板里有图就贴进来，和下一句一起问；没有图返回 false（照常粘贴文字）
+    func paste() -> Bool {
+        guard let imgs = AskImage.fromPasteboard() else { return false }
+        error = ""
+        if imgs.isEmpty {
+            note = L("这张图读不出来", "Couldn’t read that image", "No se pudo leer esa imagen", "تعذّرت قراءة هذه الصورة")
+            return true
+        }
+        add(imgs)
+        return true
+    }
+
+    /// 贴进来、拖进来的图：排在下一句一起问，一次最多 10 张
+    func add(_ imgs: [AskImage]) {
+        let room = max(0, Self.maxImages - pending.count)
+        pending += imgs.prefix(room)
+        note = imgs.count > room ? L("一次最多 10 张图", "Up to 10 images at a time", "Hasta 10 imágenes a la vez", "حتى 10 صور في المرة") : ""
+    }
+
+    /// 从访达拖进来的图片文件、从网页 / 别的 App 拖进来的图
+    func drop(_ providers: [NSItemProvider]) -> Bool {
+        var took = false
+        for p in providers {
+            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                took = true
+                _ = p.loadObject(ofClass: URL.self) { [weak self] url, _ in
+                    guard let url, UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true,
+                          ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) <= 100_000_000,
+                          let d = try? Data(contentsOf: url), let a = AskImage.make(d) else { return }
+                    DispatchQueue.main.async { self?.error = ""; self?.add([a]) }
+                }
+            } else if let t = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
+                took = true
+                _ = p.loadDataRepresentation(forTypeIdentifier: t) { [weak self] d, _ in
+                    guard let d, let a = AskImage.make(d) else { return }
+                    DispatchQueue.main.async { self?.error = ""; self?.add([a]) }
+                }
+            }
+        }
+        return took
+    }
+
+    func remove(_ a: AskImage) { pending.removeAll { $0.id == a.id } }
 
     func send() {
         guard !busy else { return }
         let cfg = AskStore.shared.config
         var q = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty {
-            guard turns.isEmpty else { return }   // 追问时什么都没写：不发
-            q = cfg.useQuestion
+        let imgs = pending
+        let typed = !q.isEmpty
+        if !typed {
+            guard !imgs.isEmpty else { return }   // 没写字也没有图：不发
+            q = cfg.useQuestion                  // 只有图：问默认那句
         }
         input = ""
         error = ""
         note = ""
-        turns.append(Turn(mine: true, text: q))
+        pending = []
+        turns.append(Turn(mine: true, text: q, images: imgs))
         busy = true
-        AskAPI.ask(cfg, image: data, mediaType: mediaType, turns: turns.map { ($0.mine, $0.text) }) { [weak self] r in
+        AskAPI.ask(cfg, turns: turns.map { ($0.mine, $0.text, $0.images) }) { [weak self] r in
             guard let self, self.alive else { return }
             self.busy = false
             switch r {
             case .success(let text):
                 self.turns.append(Turn(mine: false, text: text))
             case .failure(let f):
-                self.turns.removeLast()   // 没问成：这句放回输入框，改改再发
-                self.input = q == cfg.useQuestion && self.turns.isEmpty ? "" : q
+                self.turns.removeLast()   // 没问成：字和图都放回去，改改再发
+                self.pending = imgs + self.pending
+                self.input = typed ? q : ""
                 self.error = f.text
             }
         }
@@ -242,6 +338,7 @@ final class AskSession: ObservableObject {
 // MARK: - 小窗口
 
 private final class AskPanel: NSPanel {
+    var onPaste: (() -> Bool)?   // ⌘V 时剪贴板里有图：贴进来一起问
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func cancelOperation(_ sender: Any?) { close() }
@@ -251,6 +348,7 @@ private final class AskPanel: NSPanel {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "w": performClose(nil); return true
             case "m": performMiniaturize(nil); return true
+            case "v": if onPaste?() == true { return true }
             default: break
             }
         }
@@ -273,55 +371,52 @@ struct AskView: View {
         VStack(alignment: .leading, spacing: 10) {
             if !store.config.ready {
                 HStack(spacing: 10) {
-                    thumb
+                    if let a = session.pending.first { thumb(a).frame(maxHeight: 120) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L("还没填 AI 接口", "No AI service set up yet", "Aún no hay servicio de IA configurado", "لم تُضبط خدمة الذكاء الاصطناعي بعد")).font(.headline)
-                        Text(L("到 设置 → 问 AI 填上自己的接口地址、密钥和模型", "Open Settings → Ask AI and enter your own API address, key and model", "Abre Ajustes → Preguntar a la IA e introduce tu dirección, clave y modelo", "افتح الإعدادات ← اسأل الذكاء الاصطناعي وأدخل العنوان والمفتاح والنموذج"))
+                        Text(L("到 设置 → 搜索 →「问 AI」填上自己的接口地址、密钥和模型", "In Settings → Search → Ask AI, enter your own API address, key and model", "En Ajustes → Búsqueda → Preguntar a la IA, introduce tu dirección, clave y modelo", "في الإعدادات ← البحث ← اسأل الذكاء الاصطناعي أدخل العنوان والمفتاح والنموذج"))
                             .font(.callout).foregroundStyle(.secondary)
                         Button(L("打开设置…", "Open Settings…", "Abrir Ajustes…", "فتح الإعدادات…"), action: openSettings)
                     }
                 }
                 Spacer(minLength: 0)
             } else {
-                do {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 10) {
-                                if session.turns.isEmpty && !session.busy {
-                                    HStack { Spacer(); thumb.frame(maxHeight: 180); Spacer() }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(session.turns) { t in
+                                if t.mine {
+                                    if !t.images.isEmpty { images(t.images, height: 70) }
+                                    Text(t.text).font(.callout).foregroundStyle(.secondary)
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
                                 } else {
-                                    HStack { thumb.frame(maxHeight: 70); Spacer() }
+                                    Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                ForEach(session.turns) { t in
-                                    if t.mine {
-                                        Text(t.text).font(.callout).foregroundStyle(.secondary)
-                                            .padding(.horizontal, 10).padding(.vertical, 6)
-                                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
-                                    } else {
-                                        Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                }
-                                if session.busy { ProgressView().controlSize(.small) }
-                                Color.clear.frame(height: 1).id("end")
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(GeometryReader { g in Color.clear.preference(key: AskHeightKey.self, value: g.size.height) })
+                            if session.busy { ProgressView().controlSize(.small) }
+                            // 还没发的图：刚框好的截图大一点放中间，后来贴进来的小图排在最下面，右上角 × 拿掉
+                            if !session.pending.isEmpty {
+                                let first = session.turns.isEmpty && !session.busy
+                                images(session.pending, height: first ? 180 : 70, removable: true, center: first && session.pending.count == 1)
+                            }
+                            Color.clear.frame(height: 1).id("end")
                         }
-                        .onPreferenceChange(AskHeightKey.self) { h in
-                            // 滚动区以外还有：上下留白、输入框一行、报错 / 提示
-                            session.onHeight?(h + 18 + 34 + (session.error.isEmpty ? 0 : 60) + (session.note.isEmpty ? 0 : 22))
-                        }
-                        .onChange(of: session.turns.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(GeometryReader { g in Color.clear.preference(key: AskHeightKey.self, value: g.size.height) })
                     }
+                    .onPreferenceChange(AskHeightKey.self) { h in
+                        // 滚动区以外还有：上下留白、输入框一行、报错 / 提示
+                        session.onHeight?(h + 18 + 34 + (session.error.isEmpty ? 0 : 60) + (session.note.isEmpty ? 0 : 22))
+                    }
+                    .onChange(of: session.turns.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
+                    .onChange(of: session.pending.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 }
                 if !session.error.isEmpty {
                     Text(session.error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
                 }
                 HStack(spacing: 8) {
-                    TextField(session.turns.isEmpty
-                              ? L("想问什么？不写直接回车 = ", "Ask anything. Return with nothing typed = ", "Pregunta lo que quieras. Retorno sin escribir = ", "اسأل ما تشاء. زر الرجوع دون كتابة = ") + store.config.useQuestion
-                              : L("接着问…", "Ask a follow-up…", "Sigue preguntando…", "تابع السؤال…"),
-                              text: $session.input)
+                    TextField(placeholder, text: $session.input)
                         .textFieldStyle(.roundedBorder)
                         .focused($focused)
                         .onSubmit { session.send() }
@@ -341,12 +436,40 @@ struct AskView: View {
         .frame(minWidth: 420, minHeight: 120)
         // 背景：系统液态玻璃铺满整个窗口（连标题栏那一条），跟着深浅色、「液态玻璃」滑块走
         .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
+        .onDrop(of: [.fileURL, .image], isTargeted: nil) { session.drop($0) }
         .onAppear { focused = true }
         .onChange(of: session.busy) { _, b in if !b { focused = true } }
     }
 
-    private var thumb: some View {
-        Image(nsImage: session.image).resizable().scaledToFit()
+    private var placeholder: String {
+        if !session.turns.isEmpty { return L("接着问，⌘V 可以贴图", "Ask a follow-up (⌘V pastes an image)", "Sigue preguntando (⌘V pega una imagen)", "تابع السؤال (\u{2066}⌘V\u{2069} للصق صورة)") }
+        if session.pending.isEmpty { return L("想问什么？⌘V 可以贴图", "Ask anything (⌘V pastes an image)", "Pregunta lo que quieras (⌘V pega una imagen)", "اسأل ما تشاء (\u{2066}⌘V\u{2069} للصق صورة)") }
+        return L("想问什么？不写直接回车 = ", "Ask anything. Return with nothing typed = ", "Pregunta lo que quieras. Retorno sin escribir = ", "اسأل ما تشاء. زر الرجوع دون كتابة = ") + store.config.useQuestion
+    }
+
+    /// 一排图：图多了每张跟着变窄
+    private func images(_ list: [AskImage], height: CGFloat, removable: Bool = false, center: Bool = false) -> some View {
+        HStack(spacing: 8) {
+            if center { Spacer(minLength: 0) }
+            ForEach(list) { a in
+                thumb(a).frame(maxHeight: height)
+                    .overlay(alignment: .topTrailing) {
+                        if removable {
+                            Button { session.remove(a) } label: {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 17))
+                                    .symbolRenderingMode(.palette).foregroundStyle(.white, Color.black.opacity(0.6))
+                            }
+                            .buttonStyle(.plain)
+                            .padding(4)
+                        }
+                    }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func thumb(_ a: AskImage) -> some View {
+        Image(nsImage: a.image).resizable().scaledToFit()
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
     }
@@ -505,30 +628,24 @@ final class AskAI: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 截图太大就缩小再发（最长边 2576，超过 3.5MB 改存 JPEG）
-    private static func shrink(_ data: Data) -> (Data, String) {
-        guard let rep = NSBitmapImageRep(data: data) else { return (data, "image/png") }
-        let w = rep.pixelsWide, h = rep.pixelsHigh, edge = 2576, maxBytes = 3_500_000
-        if max(w, h) <= edge && data.count <= maxBytes { return (data, "image/png") }
-        let k = min(1, CGFloat(edge) / CGFloat(max(w, h)))
-        let nw = max(1, Int(CGFloat(w) * k)), nh = max(1, Int(CGFloat(h) * k))
-        guard let cg = rep.cgImage,
-              let ctx = CGContext(data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return (data, "image/png") }
-        ctx.interpolationQuality = .high
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: nw, height: nh))
-        guard let out = ctx.makeImage() else { return (data, "image/png") }
-        let small = NSBitmapImageRep(cgImage: out)
-        if let png = small.representation(using: .png, properties: [:]), png.count <= maxBytes { return (png, "image/png") }
-        if let jpg = small.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) { return (jpg, "image/jpeg") }
-        return (data, "image/png")
+    private func show(_ raw: Data) {
+        guard let a = AskImage.make(raw) else { return }
+        open(AskSession(images: [a]))
     }
 
-    private func show(_ raw: Data) {
-        guard let image = NSImage(data: raw) else { return }
-        let (data, type) = Self.shrink(raw)
+    /// 搜索框里打的字直接问（没有截图）：弹小窗口马上发出去；没填接口就直接打开设置的「问 AI」一页
+    func ask(_ text: String) {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        guard AskStore.shared.config.ready else { openSettings?(); return }
+        let s = AskSession()
+        open(s)
+        s.input = q
+        s.send()
+    }
+
+    private func open(_ s: AskSession) {
         panel?.close()
-        let s = AskSession(image: image, data: data, mediaType: type)
         session = s
         let size = NSSize(width: 520, height: 300)
         // 正常的窗口：左上角红绿灯，⌘W 关、能缩进程序坞、能拖大小；标题栏透明，整块还是一片系统玻璃
@@ -574,6 +691,7 @@ final class AskAI: NSObject, NSWindowDelegate {
         if let screen {
             w.setFrameOrigin(NSPoint(x: screen.frame.midX - size.width / 2, y: screen.visibleFrame.maxY - size.height))
         }
+        w.onPaste = { [weak s] in s?.paste() ?? false }
         panel = w
         NSApp.activate(ignoringOtherApps: true)
         w.makeKeyAndOrderFront(nil)
@@ -595,8 +713,9 @@ final class AskAI: NSObject, NSWindowDelegate {
     }
 }
 
-// MARK: - 设置里的「问 AI」一页
+// MARK: - 设置 →「搜索」最上面的「问 AI」
 
+/// 设置 →「搜索」里的「问 AI」一组：截图快速问 AI 的开关、快捷键、搜索框里排谁在前，下面是接口（地址、密钥、模型、默认提问、联网搜索）
 struct AskSettings: View {
     @ObservedObject var settings: AppSettings
     let controller: Controller
@@ -606,28 +725,41 @@ struct AskSettings: View {
         Section {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(L("截图问 AI", "Ask AI about a screenshot", "Preguntar a la IA sobre una captura", "اسأل الذكاء الاصطناعي عن لقطة شاشة"))
-                    Text(L("按快捷键框选屏幕上的一块，补一句提问，答案显示在小窗口里。AI 服务自己填",
-                           "Press the shortcut, drag over part of the screen, add a question, and read the answer in a small window. You bring your own AI service.",
-                           "Pulsa el atajo, selecciona una zona de la pantalla, añade una pregunta y lee la respuesta en una ventana pequeña. El servicio de IA lo pones tú.",
-                           "اضغط الاختصار، حدّد جزءًا من الشاشة، أضف سؤالًا، واقرأ الإجابة في نافذة صغيرة. خدمة الذكاء الاصطناعي تُدخلها أنت."))
+                    Text(L("截图快速问 AI", "Quick Ask AI with a screenshot", "Preguntar rápido a la IA con una captura", "اسأل الذكاء الاصطناعي بسرعة بلقطة شاشة"))
+                    Text(L("按快捷键框选屏幕上的一块，补一句提问，答案显示在小窗口里；不用截图的，在搜索框里打字选「问 AI」那一行。AI 服务自己填",
+                           "Press the shortcut, drag over part of the screen, add a question, and read the answer in a small window. Without a screenshot, type in the search field and pick the Ask AI row. You bring your own AI service.",
+                           "Pulsa el atajo, selecciona una zona de la pantalla, añade una pregunta y lee la respuesta en una ventana pequeña. Sin captura, escribe en el campo de búsqueda y elige la fila Preguntar a la IA. El servicio de IA lo pones tú.",
+                           "اضغط الاختصار، حدّد جزءًا من الشاشة، أضف سؤالًا، واقرأ الإجابة في نافذة صغيرة. ودون لقطة، اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي. خدمة الذكاء الاصطناعي تُدخلها أنت."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             if settings.data.askOn {
-                LabeledContent(L("截图提问", "Capture and ask", "Capturar y preguntar", "التقاط وسؤال")) {
+                LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
                     HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
                 }
-            }
-        }
-        if settings.data.askOn {
-            Section {
+                Picker(selection: $settings.data.askFirst) {
+                    Text(L("在网上搜索", "Search the Web", "Buscar en la web", "البحث في الويب")).tag(false)
+                    Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي")).tag(true)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("搜索框里排在前面", "Listed first in search", "Primero en la búsqueda", "يظهر أولًا في البحث"))
+                        Text(L("别的都没对上时，回车就是排在前面的那行。在搜索结果里选中另一行按 ⌥↩，用它并直接设为默认",
+                               "When nothing else matches, Return picks the first one. In the results, select the other row and press ⌥↩ to use it and make it the default",
+                               "Si nada más coincide, Retorno elige la primera. En los resultados, selecciona la otra fila y pulsa ⌥↩ para usarla y dejarla como predeterminada",
+                               "إذا لم يطابق شيء آخر فزر الرجوع يختار الأول. في النتائج حدّد السطر الآخر واضغط \u{2066}⌥↩\u{2069} لاستخدامه وجعله الافتراضي"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: $store.config.baseURL, prompt: Text(""))
                 SecureField(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"), text: $store.config.apiKey, prompt: Text(""))
                 TextField(L("模型", "Model", "Modelo", "النموذج"), text: $store.config.model, prompt: Text(""))
                 TextField(L("默认提问", "Default question", "Pregunta predeterminada", "السؤال الافتراضي"), text: $store.config.question, prompt: Text(AskConfig.defaultQuestion))
                 Toggle(L("联网搜索", "Web search", "Búsqueda web", "البحث في الويب"), isOn: $store.config.web)
-            } footer: {
+            }
+        } header: {
+            Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
+        } footer: {
+            if settings.data.askOn {
                 Text(L("填你自己的 AI 服务，模型要能看图。ChatGPT、Gemini、DeepSeek 这类填到 /v1 这一层的地址；Claude 填 https://api.anthropic.com。联网搜索：Claude 直接支持，其他服务请选自带联网的模型",
                        "Enter your own AI service; the model must accept images. For ChatGPT, Gemini, DeepSeek and similar, use the address up to /v1; for Claude use https://api.anthropic.com. Web search works directly with Claude; with other services, pick a model that searches the web itself",
                        "Introduce tu propio servicio de IA; el modelo debe aceptar imágenes. Para ChatGPT, Gemini, DeepSeek y similares, la dirección hasta /v1; para Claude, https://api.anthropic.com. La búsqueda web funciona directamente con Claude; con otros servicios, elige un modelo que busque en la web",

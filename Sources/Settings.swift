@@ -27,6 +27,7 @@ struct SettingsData: Codable, Equatable {
     var askOn = false            // 截图问 AI（默认关：要先填自己的 AI 接口）
     var askHotCode = 19          // 截图问 AI 的快捷键：按键（19 = 2）
     var askHotMods = 768         // 截图问 AI 的快捷键：修饰键（768 = ⇧⌘）
+    var askFirst = false         // 搜索框里打的字：false =「在网上搜索」排在「问 AI」上面，true = 反过来
     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
     var pageCols: Int { moreIcons ? 8 : 7 }
     static let pageRows = 5
@@ -68,6 +69,7 @@ struct SettingsData: Codable, Equatable {
         askOn = try c.decodeIfPresent(Bool.self, forKey: .askOn) ?? def.askOn
         askHotCode = try c.decodeIfPresent(Int.self, forKey: .askHotCode) ?? def.askHotCode
         askHotMods = try c.decodeIfPresent(Int.self, forKey: .askHotMods) ?? def.askHotMods
+        askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? def.askFirst
         // 以前能自己选几列几行：比 7×5 多的算「更多」
         let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
         moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
@@ -370,14 +372,13 @@ final class SettingsStatus: ObservableObject {
     }
 
     /// 开关马上动，系统那边在后台改（要等系统回话，放主线程上开关会顿一下）
-    func setLogin(_ on: Bool, then: @escaping () -> Void = {}) {
+    func setLogin(_ on: Bool) {
         loginOn = on
         loginPending += 1
         queue.async {
             LoginItem.set(on)
             DispatchQueue.main.async {
                 self.loginPending -= 1
-                then()
                 self.refresh()
             }
         }
@@ -453,15 +454,13 @@ enum HotKeys {
 
 /// 设置的分类（左边一栏）
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, search, ask, permissions, update, donate, about
+    case general, search, permissions, donate, about
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return L("通用", "General", "General", "عام")
         case .search: return L("搜索", "Search", "Búsqueda", "البحث")
-        case .ask: return L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي")
         case .permissions: return L("权限", "Permissions", "Permisos", "الأذونات")
-        case .update: return L("更新", "Updates", "Actualizar", "التحديثات")
         case .donate: return L("捐赠", "Donate", "Donar", "التبرع")
         case .about: return L("关于", "About", "Acerca de", "حول")
         }
@@ -470,9 +469,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape.fill"
         case .search: return "magnifyingglass"
-        case .ask: return "sparkles"
         case .permissions: return "hand.raised.fill"
-        case .update: return "arrow.down.circle.fill"
         case .donate: return "heart.fill"
         case .about: return "info"
         }
@@ -480,16 +477,16 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var color: Color {
         switch self {
         case .general, .about: return .gray
-        case .search, .permissions, .update: return .blue
+        case .search, .permissions: return .blue
         case .donate: return .pink
-        case .ask: return .purple
         }
     }
     /// 菜单栏菜单里用的小图标：和设置左边一栏的彩色小方块一样
-    var menuIcon: NSImage {
+    var menuIcon: NSImage { Self.menuIcon(symbol, color) }
+    static func menuIcon(_ symbol: String, _ color: Color) -> NSImage {
         let side: CGFloat = 16
         let base = NSColor(color)
-        // 图形涂成白色，镂空的地方（比如「更新」圆圈里的箭头）照样透出底色
+        // 图形涂成白色，镂空的地方照样透出底色
         let white = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
             .map { s in
@@ -672,20 +669,6 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: $settings.data.spotlightOn) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("快捷键", "Keyboard shortcut", "Atajo de teclado", "اختصار لوحة المفاتيح"))
-                        Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
-                            Text(L("Siri AI：启动台里按空格或双指往下拉；打了字再往下拉，交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, swipe down to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, desliza hacia abajo para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اسحب للأسفل لسؤال Siri AI"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if settings.data.spotlightOn {
-                    LabeledContent(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث")) { HotKeyRecorder(settings: settings, controller: controller) }
-                }
                 Toggle(isOn: $settings.data.clipHotOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"))
@@ -728,7 +711,7 @@ struct SettingsPaneView: View {
             }
             Section {
                 Toggle(L("登录 Mac 时自动打开", "Open at login", "Abrir al iniciar sesión", "الفتح عند تسجيل الدخول"), isOn: Binding(get: { status.loginOn },
-                                                                         set: { status.setLogin($0) { controller.scheduleBackup() } }))
+                                                                         set: { status.setLogin($0) }))
                 LabeledContent(L("菜单栏图标", "Menu bar icon", "Icono de la barra de menús", "أيقونة شريط القوائم")) {
                     Button(L("在系统设置中管理…", "Manage in System Settings…", "Gestionar en Ajustes del Sistema…", "الإدارة في إعدادات النظام…")) {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
@@ -743,8 +726,11 @@ struct SettingsPaneView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             } footer: {
-                Text(L("菜单栏图标在系统设置的「菜单栏」里打开或关掉；关掉后，在「应用程序」文件夹里再次打开启动台+，就会进入这里的设置。启动台默认全屏、不显示菜单栏；想一直看到菜单栏就打开「显示菜单栏」。\n每页默认和系统原版一样；选「更多」每页多放一列，图标稍微小一点，间距比例不变；图标、间距按 13 寸 MacBook Air 上的比例跟着屏幕等比放大，名字在大屏上适度放大、不会跟图标一样大。换了以后排列不打乱，一页放不下的挪到后面一页。",
-                       "Turn the menu bar icon on or off in System Settings → Menu Bar. With it off, open Launchpad+ again from the Applications folder to get to these settings. Launchpad opens full screen with the menu bar hidden; turn on “Show menu bar” to keep it visible.\nPages match the original by default; More adds a column per page, with slightly smaller icons and the same spacing. Icons and spacing scale with the screen in the same proportions as on a 13-inch MacBook Air; names grow more gently on large screens. Switching keeps your layout; whatever no longer fits moves to the next page.", "Activa o desactiva el icono en Ajustes del Sistema → Barra de menús. Si está desactivado, vuelve a abrir Launchpad+ desde la carpeta Aplicaciones para llegar a estos ajustes. Launchpad se abre a pantalla completa, con la barra de menús oculta; activa “Mostrar la barra de menús” para mantenerla visible.\nPor defecto las páginas son como en el original; Más añade una columna por página, con iconos algo más pequeños y el mismo espaciado. Iconos y espacios se escalan con la pantalla en las mismas proporciones que en un MacBook Air de 13 pulgadas; los nombres crecen con más moderación en pantallas grandes. Al cambiar se conserva tu disposición; lo que no cabe pasa a la página siguiente.", "شغّل أيقونة شريط القوائم أو أوقفها من إعدادات النظام ← شريط القوائم. عند إيقافها، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من مجلد التطبيقات للوصول إلى هذه الإعدادات. يفتح Launchpad بملء الشاشة مع إخفاء شريط القوائم؛ شغّل «إظهار شريط القوائم» لإبقائه ظاهرًا.\nتكون الصفحات افتراضيًا مثل الأصل؛ ويضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا والمسافات نفسها. وتتناسب الأيقونات والمسافات مع الشاشة بالنسب نفسها كما في MacBook Air مقاس 13 بوصة، وتكبر الأسماء بقدر أقل على الشاشات الكبيرة. عند التبديل يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
+                Text(L("菜单栏图标关掉后，在「应用程序」里再打开一次启动台+ 就能进设置。\n「更多」每页多放一列，图标稍小；换了不会打乱排列，放不下的挪到下一页。",
+                       "With the menu bar icon off, open Launchpad+ again from Applications to get to Settings.\nMore adds a column per page with slightly smaller icons. Your layout is kept; whatever no longer fits moves to the next page.",
+                       "Con el icono de la barra de menús desactivado, abre Launchpad+ otra vez desde Aplicaciones para llegar a Ajustes.\nMás añade una columna por página con iconos algo más pequeños. Se conserva tu disposición; lo que no cabe pasa a la página siguiente.",
+                       "عند إيقاف أيقونة شريط القوائم، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من التطبيقات للوصول إلى الإعدادات.\nيضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا. يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
+
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
@@ -762,16 +748,35 @@ struct SettingsPaneView: View {
             } header: {
                 Text(L("排列与备份", "Layout & Backup", "Disposición y copia", "الترتيب والنسخ الاحتياطي"))
             } footer: {
-                Text(L("默认布局适合新电脑：系统 App 在前、按名称排，实用工具收进「其他工具」；自适应布局适合用了一阵的电脑：按最近 30 天用得多少排，几乎不用的收进「其他」。\n备份里有排列和全部设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏）。每天自动备份一次，留 10 天；换默认布局、自适应布局、从备份恢复之前也会先存一份，都能在「从备份恢复」里找回。",
-                       "Default Layout suits a new Mac: Apple apps first, sorted by name, with utilities in “Other Tools”. Arrange by Use suits a Mac you’ve used for a while: apps sorted by use over the past 30 days, with rarely used ones in “Other”.\nBackups include your layout and all settings (what to replace, the shortcut, search options, apps hidden from search, open at login, menu bar). A backup is made daily and kept for 10 days, and one is saved before any rearranging. Find them in Restore from Backup.",
-                       "La disposición predeterminada es ideal para un Mac nuevo: primero las apps de Apple, por nombre, y las utilidades en “Otras herramientas”. Ordenar por uso es ideal para un Mac que ya usas: apps según su uso en los últimos 30 días y las poco usadas en “Otros”.\nLas copias incluyen la disposición y todos los ajustes (qué sustituir, el atajo, las opciones de búsqueda, las apps ocultas en la búsqueda, abrir al iniciar sesión, la barra de menús). Se hace una copia al día durante 10 días y otra antes de reorganizar. Encontrarás las copias en Restaurar desde copia.",
-                       "الترتيب الافتراضي مناسب لجهاز Mac جديد: تطبيقات Apple أولًا حسب الاسم، والأدوات المساعدة في «أدوات أخرى». والترتيب حسب الاستخدام مناسب لجهاز تستخدمه منذ مدة: التطبيقات حسب استخدامها في آخر 30 يومًا، وقليلة الاستخدام في «أخرى».\nتشمل النسخ الاحتياطية الترتيب وكل الإعدادات (ما يُستبدل، والاختصار، وخيارات البحث، والتطبيقات المخفية من البحث، والفتح عند تسجيل الدخول، وشريط القوائم). تُنشأ نسخة يوميًا وتُحفظ 10 أيام، ونسخة قبل أي إعادة ترتيب. تجدها في الاستعادة من نسخة احتياطية."))
+                Text(L("默认布局：系统 App 在前、按名称排，适合新电脑。自适应布局：按最近 30 天用得多少排，不常用的收进「其他」。\n备份里有排列和全部设置，包括问 AI 的接口和密钥，别随便发给别人。",
+                       "Default Layout: Apple apps first, sorted by name; good for a new Mac. Arrange by Use: sorted by use over the past 30 days, with rarely used apps in “Other”.\nA backup holds your layout and all settings, including the Ask AI service and key, so don’t share it.",
+                       "Predeterminada: primero las apps de Apple, por nombre; ideal para un Mac nuevo. Ordenar por uso: según el uso de los últimos 30 días, con las poco usadas en “Otros”.\nUna copia guarda la disposición y todos los ajustes, incluidos el servicio y la clave de Preguntar a la IA, así que no la compartas.",
+                       "الترتيب الافتراضي: تطبيقات Apple أولًا حسب الاسم، مناسب لجهاز Mac جديد. الترتيب حسب الاستخدام: حسب الاستخدام في آخر 30 يومًا، وقليلة الاستخدام في «أخرى».\nتحفظ النسخة الاحتياطية الترتيب وكل الإعدادات، بما فيها خدمة اسأل الذكاء الاصطناعي ومفتاحها، فلا تشاركها."))
+
                     .font(.footnote).foregroundStyle(.secondary)
             }
         case .search:
-            SearchSettingsSections(settings: settings)
-        case .ask:
+            // 最上面打开搜索的快捷键（⌘空格）；下面「问 AI」一组（截图快速问 AI、接口）；再下面是搜索结果里显示什么
+            Section {
+                Toggle(isOn: $settings.data.spotlightOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث"))
+                        Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
+                            Text(L("Siri AI：启动台里按空格或双指往下拉；打了字再往下拉，交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, swipe down to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, desliza hacia abajo para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اسحب للأسفل لسؤال Siri AI"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if settings.data.spotlightOn {
+                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) { HotKeyRecorder(settings: settings, controller: controller) }
+                }
+            } header: {
+                Text(L("快捷键", "Shortcuts", "Atajos", "الاختصارات"))
+            }
             AskSettings(settings: settings, controller: controller)
+            SearchSettingsSections(settings: settings)
         case .permissions:
             Section {
                 ForEach(Permissions.items, id: \.name) { p in
@@ -796,8 +801,6 @@ struct SettingsPaneView: View {
                 Text(L("点「去允许」后，在打开的系统设置里把「启动台+」的开关打开；这里会自动变成「已允许」。", "After clicking “Allow”, turn on Launchpad+ in the System Settings page that opens. This will change to “Allowed” automatically.", "Tras hacer clic en “Permitir”, activa Launchpad+ en la página de Ajustes del Sistema que se abre. Esto cambiará a “Permitido” automáticamente.", "بعد النقر على «السماح»، فعّل \u{2066}Launchpad+\u{2069} في صفحة إعدادات النظام التي تُفتح. سيتغير هذا إلى «مسموح» تلقائيًا."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-        case .update:
-            UpdateSections()
         case .donate:
             DonateSections()
         case .about:
@@ -1027,43 +1030,6 @@ enum Updater {
     }
 }
 
-/// 关于启动台+：功能说明、反馈邮件、捐赠（地址、二维码、一键拷贝）
-/// 设置里「关于」那一栏：版本、功能说明、反馈、捐赠
-/// 设置里「更新」那一栏：现在的版本、上次检查时间、手动检查
-struct UpdateSections: View {
-    @ObservedObject private var status = SettingsStatus.shared
-    private static let dateFormat: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f
-    }()
-
-    var body: some View {
-        Section {
-            HStack(spacing: 14) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L("启动台+ \(Controller.version)", "Launchpad+ \(Controller.version)")).font(.headline)
-                    Text(lastText).font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Button(L("检查更新…", "Check for Updates…", "Buscar actualizaciones…", "التحقق من التحديثات…")) { Updater.manualCheck() }
-            }
-            .padding(.vertical, 4)
-        } footer: {
-            Text(L("每天自动检查一次，有新版本会提醒你，点「去下载」打开 GitHub 下载页。只问 GitHub 最新的版本号，不发送任何个人信息。",
-                   "Launchpad+ checks once a day and lets you know when a new version is out; “Download” opens the GitHub download page. It only asks GitHub for the latest version number and sends no personal information.", "Launchpad+ comprueba una vez al día y te avisa cuando hay una versión nueva; “Descargar” abre la página de descarga de GitHub. Solo pregunta a GitHub el número de la última versión y no envía ningún dato personal.", "يتحقق \u{2066}Launchpad+\u{2069} مرة يوميًا وينبهك عند صدور إصدار جديد، وزر «تنزيل» يفتح صفحة التنزيل على GitHub. يسأل GitHub عن رقم أحدث إصدار فقط ولا يرسل أي معلومات شخصية."))
-                .font(.footnote).foregroundStyle(.secondary)
-        }
-    }
-
-    private var lastText: String {
-        guard let d = status.lastCheck else { return L("还没检查过", "Not checked yet", "Aún no se ha comprobado", "لم يتم التحقق بعد") }
-        return L("上次检查：", "Last checked: ", "Última comprobación: ", "آخر تحقق: ") + Self.dateFormat.string(from: d)
-    }
-}
-
 /// 设置里「捐赠」那一栏
 struct DonateSections: View {
     @State private var copied = ""
@@ -1101,9 +1067,17 @@ struct DonateSections: View {
     }
 }
 
+/// 设置里「关于」那一栏：版本和检查更新、功能说明、反馈
 struct AboutSections: View {
     let controller: Controller
+    @ObservedObject private var status = SettingsStatus.shared
     @State private var emailCopied = false
+    private static let dateFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
 
     var body: some View {
         Section {
@@ -1112,12 +1086,21 @@ struct AboutSections: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(Lang.app).font(.title2.bold())
                     Text(L("版本 ", "Version ", "Versión ", "الإصدار ") + Controller.version).foregroundStyle(.secondary)
+                    Text(lastText).font(.footnote).foregroundStyle(.secondary)
                     Text(Controller.guideIntro).font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.vertical, 4)
-            Button(L("再看一次介绍…", "Show Welcome Again…", "Ver la bienvenida otra vez…", "عرض الترحيب مجددًا…")) { controller.showWelcome(replay: true) }
+            HStack(spacing: 10) {
+                Button(L("检查更新…", "Check for Updates…", "Buscar actualizaciones…", "التحقق من التحديثات…")) { Updater.manualCheck() }
+                Button(L("再看一次介绍…", "Show Welcome Again…", "Ver la bienvenida otra vez…", "عرض الترحيب مجددًا…")) { controller.showWelcome(replay: true) }
+                Spacer(minLength: 0)
+            }
+        } footer: {
+            Text(L("每天自动检查一次更新，有新版本会提醒你。只问 GitHub 最新的版本号，不发送任何个人信息。",
+                   "Checks for updates once a day and lets you know when a new version is out. It only asks GitHub for the latest version number and sends no personal information.", "Busca actualizaciones una vez al día y te avisa cuando hay una versión nueva. Solo pregunta a GitHub el número de la última versión y no envía ningún dato personal.", "يتحقق من التحديثات مرة يوميًا وينبهك عند صدور إصدار جديد. يسأل GitHub عن رقم أحدث إصدار فقط ولا يرسل أي معلومات شخصية."))
+                .font(.footnote).foregroundStyle(.secondary)
         }
         Section {
             ForEach(Controller.guide, id: \.self) { sec in
@@ -1147,6 +1130,11 @@ struct AboutSections: View {
         } header: {
             Text(L("反馈", "Feedback", "Comentarios", "الملاحظات"))
         }
+    }
+
+    private var lastText: String {
+        guard let d = status.lastCheck else { return L("还没检查过", "Not checked yet", "Aún no se ha comprobado", "لم يتم التحقق بعد") }
+        return L("上次检查：", "Last checked: ", "Última comprobación: ", "آخر تحقق: ") + Self.dateFormat.string(from: d)
     }
 }
 
@@ -1371,7 +1359,7 @@ struct WelcomeView: View {
     }
 
     private var loginBinding: Binding<Bool> {
-        firstRun ? $login : Binding(get: { status.loginOn }, set: { status.setLogin($0) { controller.scheduleBackup() } })
+        firstRun ? $login : Binding(get: { status.loginOn }, set: { status.setLogin($0) })
     }
 
     private func toggle(_ on: Binding<Bool>) -> some View {
@@ -1415,10 +1403,10 @@ struct WelcomeView: View {
             }
             Divider().padding(.leading, 40)
             WelcomeRow("sparkles", .purple, L("截图问 AI", "Ask AI about a screenshot", "Preguntar a la IA con una captura", "اسأل الذكاء الاصطناعي عن لقطة"),
-                       L("按快捷键，框一块屏幕，打一句想问的（不写直接回车也行），答案就出在小窗口里，还能接着问。用你自己的 AI 接口（ChatGPT、Gemini、DeepSeek、Claude 都行），打开后到 设置 → 问 AI 填地址、密钥和模型。",
-                         "Press the shortcut, drag a box on the screen and type your question (or just press Return). The answer appears in a small window and you can keep asking. It uses your own AI service (ChatGPT, Gemini, DeepSeek, Claude…): after turning it on, enter the address, key and model in Settings → Ask AI.",
-                         "Pulsa el atajo, arrastra un recuadro en la pantalla y escribe tu pregunta (o pulsa Retorno sin más). La respuesta aparece en una ventana pequeña y puedes seguir preguntando. Usa tu propio servicio de IA (ChatGPT, Gemini, DeepSeek, Claude…): tras activarlo, introduce la dirección, la clave y el modelo en Ajustes → Preguntar a la IA.",
-                         "اضغط الاختصار واسحب مربعًا على الشاشة واكتب سؤالك (أو اضغط رجوع مباشرة). تظهر الإجابة في نافذة صغيرة ويمكنك متابعة الأسئلة. يستخدم خدمة الذكاء الاصطناعي الخاصة بك (\u{2066}ChatGPT\u{2069}، \u{2066}Gemini\u{2069}، \u{2066}DeepSeek\u{2069}، \u{2066}Claude\u{2069}…): بعد تشغيله أدخل العنوان والمفتاح والنموذج في الإعدادات ← اسأل الذكاء الاصطناعي.")) {
+                       L("按快捷键，框一块屏幕，打一句想问的（不写直接回车也行），答案就出在小窗口里，还能接着问。用你自己的 AI 接口（ChatGPT、Gemini、DeepSeek、Claude 都行），打开后到 设置 → 搜索 →「问 AI」填地址、密钥和模型。",
+                         "Press the shortcut, drag a box on the screen and type your question (or just press Return). The answer appears in a small window and you can keep asking. It uses your own AI service (ChatGPT, Gemini, DeepSeek, Claude…): after turning it on, enter the address, key and model in Settings → Search → Ask AI.",
+                         "Pulsa el atajo, arrastra un recuadro en la pantalla y escribe tu pregunta (o pulsa Retorno sin más). La respuesta aparece en una ventana pequeña y puedes seguir preguntando. Usa tu propio servicio de IA (ChatGPT, Gemini, DeepSeek, Claude…): tras activarlo, introduce la dirección, la clave y el modelo en Ajustes → Búsqueda → Preguntar a la IA.",
+                         "اضغط الاختصار واسحب مربعًا على الشاشة واكتب سؤالك (أو اضغط رجوع مباشرة). تظهر الإجابة في نافذة صغيرة ويمكنك متابعة الأسئلة. يستخدم خدمة الذكاء الاصطناعي الخاصة بك (\u{2066}ChatGPT\u{2069}، \u{2066}Gemini\u{2069}، \u{2066}DeepSeek\u{2069}، \u{2066}Claude\u{2069}…): بعد تشغيله أدخل العنوان والمفتاح والنموذج في الإعدادات ← البحث ← اسأل الذكاء الاصطناعي.")) {
                 toggle($settings.data.askOn)
             } below: {
                 if settings.data.askOn {
@@ -1542,10 +1530,10 @@ struct WelcomeView: View {
               "Drag an app into the Dock to keep it there; hold a dragged icon at the left or right edge to change pages",
               "Arrastra una app al Dock para fijarla; mantén un icono arrastrado en el borde izquierdo o derecho para cambiar de página",
               "اسحب تطبيقًا إلى شريط Dock لتثبيته؛ وأبقِ الأيقونة المسحوبة عند الحافة اليسرى أو اليمنى لتغيير الصفحة"),
-            L("设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排；排列每天自动备份",
-              "In Settings, Default Layout starts fresh and Arrange by Use sorts apps by how much you use them; your layout is backed up daily",
-              "En Ajustes, Disposición predeterminada lo deja como nuevo y Ordenar por uso coloca las apps según cuánto las usas; la disposición se copia a diario",
-              "في الإعدادات، يعيد «الترتيب الافتراضي» الشكل الأصلي ويرتّب «الترتيب حسب الاستخدام» التطبيقات حسب استخدامك؛ ويُنسخ الترتيب احتياطيًا يوميًا"),
+            L("设置里「默认布局」排回新电脑的样子，「自适应布局」按用得多少重排；排列和设置可以手动备份",
+              "In Settings, Default Layout starts fresh and Arrange by Use sorts apps by how much you use them; you can back up your layout and settings",
+              "En Ajustes, Disposición predeterminada lo deja como nuevo y Ordenar por uso coloca las apps según cuánto las usas; puedes hacer copia de la disposición y los ajustes",
+              "في الإعدادات، يعيد «الترتيب الافتراضي» الشكل الأصلي ويرتّب «الترتيب حسب الاستخدام» التطبيقات حسب استخدامك؛ ويمكنك نسخ الترتيب والإعدادات احتياطيًا"),
             L("在 设置 → 搜索 里允许后，还能搜备忘录、信息、联系人、日历、提醒事项、Safari",
               "Allow it in Settings → Search to also search Notes, Messages, Contacts, Calendar, Reminders and Safari",
               "Permítelo en Ajustes → Búsqueda para buscar también en Notas, Mensajes, Contactos, Calendario, Recordatorios y Safari",
