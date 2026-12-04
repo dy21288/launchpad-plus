@@ -184,7 +184,6 @@ struct ClipboardLayer: View {
         ZStack(alignment: .topLeading) {
             shape.fill(Color.clear).glassEffect(.regular, in: shape)
             .frame(width: lay.panel.width, height: lay.panel.height)
-            .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
             .position(x: lay.panel.midX, y: lay.panel.midY)
 
             Text(L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"))

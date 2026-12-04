@@ -90,22 +90,6 @@ enum Refresh {
         let m = Float(fps(screen))
         return CAFrameRateRange(minimum: 60, maximum: m, preferred: m)
     }
-    /// 和 CAMediaTimingFunction 一样的三次贝塞尔缓动（x → y）
-    static func bezier(_ p1x: Double, _ p1y: Double, _ p2x: Double, _ p2y: Double) -> (Double) -> Double {
-        let cx = 3 * p1x, bx = 3 * (p2x - p1x) - cx, ax = 1 - cx - bx
-        let cy = 3 * p1y, by = 3 * (p2y - p1y) - cy, ay = 1 - cy - by
-        return { x in
-            var t = x
-            for _ in 0..<8 {   // 牛顿法：从 x 反求 t
-                let d = (3 * ax * t + 2 * bx) * t + cx
-                if abs(d) < 1e-6 { break }
-                t -= (((ax * t + bx) * t + cx) * t - x) / d
-            }
-            t = min(1, max(0, t))
-            return ((ay * t + by) * t + cy) * t
-        }
-    }
-    static let easeIn = bezier(0.42, 0, 1, 1)
     /// 系统的「平滑」弹簧（不回弹，和 SwiftUI 的 .smooth、CASpringAnimation 的 bounce 0 同一条）：d 是看起来的时长。
     /// 给逐帧淡入淡出用：返回跑到停稳（差不到千分之一）要多久，和那段时间里的曲线（0 → 1）
     static func smooth(_ d: Double) -> (duration: Double, curve: (Double) -> Double) {
@@ -116,7 +100,86 @@ enum Refresh {
     }
 }
 
-/// 整个窗口淡入淡出：按这块显示器的最高刷新率一帧一帧改窗口透明度
+/// 启动台整屏淡入淡出：交给系统图层动画，在系统的渲染进程里按屏幕最高刷新率跑，主线程忙一下也不掉帧。
+/// 启动台窗口没有窗口阴影，淡它的根图层和淡整个窗口看起来一样；
+/// 以前淡窗口透明度要主线程一帧一帧推，每帧还要和窗口服务器同步一次，打开那一下主线程一忙就跳帧
+final class LayerFader {
+    private let views: [NSView]   // 一起淡的几层（图标窗口、玻璃窗口的根图层），永远同一个透明度
+    private var gen = 0
+    init(_ v: NSView...) { views = v }
+    private var layers: [CALayer] { views.compactMap(\.layer) }
+
+    /// 现在屏幕上看到的透明度（动画半路上也准）
+    var shown: CGFloat {
+        guard let l = layers.first else { return 0 }
+        return CGFloat((l.presentation() ?? l).opacity)
+    }
+
+    /// 马上到 value（手指拖着、收起后）
+    func set(_ value: CGFloat) {
+        stop()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in layers { l.opacity = Float(value) }
+        CATransaction.commit()
+    }
+
+    /// 停在现在看到的样子（手势接手、反过来走），原来的收尾不再做
+    func stop() {
+        gen += 1
+        let running = layers.filter { $0.animation(forKey: "fade") != nil }
+        guard !running.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in running {
+            let v = (l.presentation() ?? l).opacity
+            l.removeAnimation(forKey: "fade")
+            l.opacity = v
+        }
+        CATransaction.commit()
+    }
+
+    /// 系统「平滑」弹簧（不回弹）淡到 value，d = 看起来的时长
+    func fade(to value: CGFloat, spring d: Double, completion: (() -> Void)? = nil) {
+        let a = CASpringAnimation(perceptualDuration: d, bounce: 0)
+        a.duration = a.settlingDuration
+        run(a, to: value, completion)
+    }
+
+    /// 按给定的快慢曲线淡到 value（关启动台时先慢后快地离开）
+    func fade(to value: CGFloat, duration d: Double, timing: CAMediaTimingFunction, completion: (() -> Void)? = nil) {
+        let a = CABasicAnimation()
+        a.duration = d
+        a.timingFunction = timing
+        run(a, to: value, completion)
+    }
+
+    private func run(_ a: CABasicAnimation, to value: CGFloat, _ completion: (() -> Void)?) {
+        stop()
+        let ls = layers
+        guard let first = ls.first else { completion?(); return }
+        let from = first.opacity
+        guard abs(CGFloat(from) - value) > 0.001, a.duration > 0 else { set(value); completion?(); return }
+        let g = gen
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.gen == g else { return }   // 半路被停下、换了新动画：原来的收尾不做
+            completion?()
+        }
+        a.keyPath = "opacity"
+        a.fromValue = from
+        a.toValue = Float(value)
+        a.preferredFrameRateRange = Refresh.range(views.first?.window?.screen)
+        for l in ls {
+            l.opacity = Float(value)
+            l.add(a, forKey: "fade")   // 加进去的是一份拷贝，几层用同一个也没事；同一次提交，同时开始
+        }
+        CATransaction.commit()
+    }
+}
+
+/// 整个窗口淡入淡出（⌘Tab 面板用：它有系统画的窗口阴影，要连阴影一起淡）：按这块显示器的最高刷新率一帧一帧改窗口透明度
 /// （系统自带的窗口渐变不保证跟上 120 / 144 Hz）；半路可以停，停在当时看到的样子
 final class WindowFader: NSObject {
     private weak var window: NSWindow?
@@ -254,12 +317,15 @@ final class PagerView: NSView {
     }
 
     /// 弹簧滑到 x：从现在看到的位置出发，接上手指松开时的速度（点 / 秒，往右为正），慢慢减速停稳，带一点点回弹
-    func slide(to x: CGFloat, velocity: CGFloat) {
-        guard let l = layer else { return }
+    func slide(to x: CGFloat, velocity: CGFloat, settled: (() -> Void)? = nil) {
+        guard let l = layer else { settled?(); return }
         let from = shownOffset
         l.removeAnimation(forKey: "page")
         put(x)
-        guard abs(from - x) > 0.5 else { return }
+        guard abs(from - x) > 0.5 else { settled?(); return }
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { settled?() }
+        defer { CATransaction.commit() }
         let a: CABasicAnimation
         if SystemLook.reduceMotion {
             a = CABasicAnimation()
@@ -294,12 +360,12 @@ final class PagerView: NSView {
         l.opacity = Float(1 - 0.55 * p)
         if blur != nil { l.setValue(16 * p, forKeyPath: "filters.blur.inputRadius") }
         CATransaction.commit()
-        guard animated else { if p == 0 { detachBlur() }; return }
+        guard animated else { settleDim(); return }
         let gen = dimGen
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
-            guard let self, self.dimGen == gen, self.dim == 0 else { return }
-            self.detachBlur()   // 清楚了就把模糊摘掉，翻页时不白算
+            guard let self, self.dimGen == gen else { return }
+            self.settleDim()
         }
         func anim(_ key: String, _ from: Any, _ to: Any) {
             let a = CASpringAnimation(perceptualDuration: 0.32, bounce: 0)
@@ -313,6 +379,11 @@ final class PagerView: NSView {
         anim("opacity", fromOpacity, Float(1 - 0.55 * p))
         if blur != nil { anim("filters.blur.inputRadius", fromRadius, 16 * p) }
         CATransaction.commit()
+    }
+
+    /// 糊到位以后：清楚了就把模糊摘掉，翻页时不白算
+    private func settleDim() {
+        if dim == 0 { detachBlur() }
     }
 
     private func attachBlur() {
@@ -506,9 +577,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var pager: PagerView?  // 图标网格（content 里最下面那层）
     private var gridBox: NSView!   // 包着图标网格的一层：交给 Siri AI 时单独淡掉它（PagerView 自己的透明度留给变糊变暗用）
     private var backdrop: NSView!  // 整屏背景玻璃
+    private var glassWin: NSWindow!   // 背景玻璃单独一个窗口，垫在图标窗口正下方
     private var handoffBar = false // 这次关启动台是交给 Siri AI 的输入条（搜索框留在原地等它盖上来）
     private var handoffGen = 0
-    private lazy var winFader = WindowFader(win)   // 整个窗口淡入淡出（按显示器最高刷新率逐帧推）
+    private lazy var rootFader = LayerFader(win.contentView!, glassWin.contentView!)   // 整屏淡入淡出：图标窗口和玻璃窗口一起（系统图层动画，按显示器最高刷新率跑）
     // 手指跟随在高刷屏上按屏幕刷新率出帧：捏合开关启动台、双指翻页
     private lazy var progressPacer = FramePacer { [weak self] p in self?.applyProgress(p) }
     private lazy var pagePacer = FramePacer { [weak self] x in self?.pager?.set(x) }
@@ -841,13 +913,35 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.animationBehavior = .none
         win.acceptsMouseMovedEvents = true
         win.appearance = NSAppearance(named: .darkAqua)   // 启动台固定用系统深色玻璃（像 Siri AI），不跟系统浅色 / 深色变；搜索框、文件夹、搜索列表、最近拷贝都在这个窗口里。⌘Tab、设置、菜单栏菜单跟着系统
-        // 背景（系统液态玻璃）和图标分两层：整个窗口淡入的同时，图标那层再单独淡入，
-        // 刚开始窗口还半透明时图标几乎看不见，不会和桌面叠在一起显得发虚，也看不到图标缩放时的位移
+        // 背景（系统液态玻璃）单独放一个窗口，垫在图标窗口正下方，两个窗口一起出来、一起淡：
+        // 放在同一个窗口里时，图标一动（翻页、抖动、搜索）系统就把整屏玻璃重算一遍，集成显卡吃不消；
+        // 分开后玻璃是同一块官方液态玻璃，样子不变，M1 上翻页少用约 1/6 显卡、抖动少用约 1/3
+        let glassBase = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        glassBase.autoresizingMask = [.width, .height]
+        glassBase.wantsLayer = true
+        glassBase.layer?.opacity = 0
+        backdrop = Self.host(glassBase.bounds, LauncherBackground(s: state))
+        backdrop.wantsLayer = true
+        glassBase.addSubview(backdrop)
+        let gw = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        gw.isOpaque = false
+        gw.backgroundColor = .clear
+        gw.hasShadow = false
+        gw.ignoresMouseEvents = true   // 点击都落在上面的图标窗口
+        gw.level = Self.baseLevel
+        gw.collectionBehavior = win.collectionBehavior
+        gw.isReleasedWhenClosed = false
+        gw.animationBehavior = .none
+        gw.isExcludedFromWindowsMenu = true
+        gw.appearance = win.appearance
+        gw.contentView = glassBase
+        glassWin = gw
+        // 图标和背景分两层：整个启动台淡入的同时，图标那层再单独淡入，
+        // 刚开始还半透明时图标几乎看不见，不会和桌面叠在一起显得发虚，也看不到图标缩放时的位移
         let base = NSView(frame: NSRect(origin: .zero, size: frame.size))
         base.autoresizingMask = [.width, .height]
-        backdrop = Self.host(base.bounds, LauncherBackground(s: state))
-        backdrop.wantsLayer = true
-        base.addSubview(backdrop)
+        base.wantsLayer = true   // 整屏淡入淡出淡的是它的图层
+        base.layer?.opacity = 0
         // 图标层：下面是图标网格（PagerView 用系统动画左右滑、变糊变暗），上面是搜索框、页码点、文件夹、拖着的图标
         content = NSView(frame: base.bounds)
         content.autoresizingMask = [.width, .height]
@@ -893,12 +987,25 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func park() {
         progressPacer.stop()
         pagePacer.stop()
-        winFader.stop()
-        win.alphaValue = 0
+        rootFader.set(0)
         content.layer?.removeAllAnimations()
         content.alphaValue = 0
         win.ignoresMouseEvents = true
         win.orderOut(nil)
+        glassWin.orderOut(nil)
+    }
+
+    /// 玻璃窗口跟着图标窗口：一样大、紧贴在它下面一层
+    private func orderGlass() {
+        if glassWin.frame != win.frame { glassWin.setFrame(win.frame, display: false) }
+        if glassWin.level != win.level { glassWin.level = win.level }
+        glassWin.order(.below, relativeTo: win.windowNumber)
+    }
+
+    /// 弹确认框时启动台先降到普通窗口那一层（不然会挡住确认框），完了再放回去；玻璃窗口跟着
+    private func setLevel(_ l: NSWindow.Level) {
+        win.level = l
+        if win.isVisible { orderGlass() } else { glassWin.level = l }
     }
 
     private func updateGeo(for screen: NSScreen) {
@@ -945,6 +1052,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         laidOut = true
         let f = screen.frame
         if win.frame != f { win.setFrame(f, display: false) }
+        if glassWin.frame != f { glassWin.setFrame(f, display: false) }
         pageJump()   // 屏幕宽度变了：第几页对应的位置也跟着变
     }
 
@@ -953,22 +1061,46 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 换页了（翻页、拖着图标碰边、整理后跳到某页）：弹簧滑过去
     func pageChanged() {
         pagePacer.stop()
-        pager?.slide(to: CGFloat(state.currentPage) * state.geo.W - state.pageDrag, velocity: 0)
+        slidePages(velocity: 0)
         previewFollow()   // 翻页后选中的换了一个：预览跟着换
     }
     /// 手指拖着：马上跟到手指的位置
     func pageFollow() {
-        pagePacer.push(CGFloat(state.currentPage) * state.geo.W - state.pageDrag, screen: win?.screen)
+        slideGen += 1
+        let p = state.currentPage
+        liveJiggle(max(0, p - 1)...min(state.pageCount - 1, p + 1))   // 两边的页随时会被拖进来：先抖起来
+        pagePacer.push(CGFloat(p) * state.geo.W - state.pageDrag, screen: win?.screen)
     }
     /// 松手：弹簧回到这一页（或翻到的那页），接上手指的速度
     func pageSettle(velocity: CGFloat) {
         pagePacer.stop()
-        pager?.slide(to: CGFloat(state.currentPage) * state.geo.W - state.pageDrag, velocity: velocity)
+        slidePages(velocity: velocity)
     }
     /// 不要动画，直接摆好（打开前、关掉后、换屏幕）
     func pageJump() {
         pagePacer.stop()
+        slideGen += 1
         pager?.set(CGFloat(state.currentPage) * state.geo.W - state.pageDrag)
+        liveJiggle(state.currentPage...state.currentPage)
+    }
+    /// 滑到当前页：滑的路上经过的几页都抖，停稳后只剩这一页抖
+    private func slidePages(velocity: CGFloat) {
+        let W = max(state.geo.W, 1), to = CGFloat(state.currentPage) * W - state.pageDrag
+        let from = pager?.shownOffset ?? to
+        let lo = Int((min(from, to) / W).rounded(.down)), hi = Int((max(from, to) / W).rounded(.up))
+        liveJiggle(max(0, lo)...max(0, min(state.pageCount - 1, hi)))
+        slideGen += 1
+        let gen = slideGen
+        pager?.slide(to: to, velocity: velocity) { [weak self] in
+            guard let self, self.slideGen == gen, self.state.pageDrag == 0 else { return }   // 半路又翻、又拖：等那次停稳
+            self.liveJiggle(self.state.currentPage...self.state.currentPage)
+        }
+    }
+    private var slideGen = 0
+    /// 编辑时哪几页在抖（看不见的页不抖：每个抖着的图标每帧都要主线程算一遍）
+    private func liveJiggle(_ r: ClosedRange<Int>) {
+        guard state.editing, state.jigglePages != r else { return }
+        state.jigglePages = r
     }
     /// 还在滑的半路上手指又放上来：停在现在看到的位置，返回它相对这一页偏了多少（接着拖就从这里开始）
     private func pageGrab() -> CGFloat {
@@ -982,7 +1114,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     func syncDim(animated: Bool = true) {
         let s = state
         let p: CGFloat = s.openFolderID != nil || s.searching ? 1 : (s.clipOpen ? 1 - s.clipFold : 0)
-        pager?.setDim(p, animated: animated && visible)
+        pager?.setDim(p, animated: animated && visible && rootFader.shown > 0.02)   // 启动台还看不见（刚要打开）：直接到位，跟着一起淡入
     }
 
     private func screenUnderMouse() -> NSScreen {
@@ -1055,11 +1187,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         if editByOption { editByOption = false; state.setEditing(false) }   // 快捷键带 ⌥ 时，按下 ⌥ 那一下图标已进了删除状态：撤掉
         if visible && interactive == nil && state.clipOpen { hide(); return }
         let fresh = !visible
-        show(search: true, on: focusedScreen())
-        if fresh { state.openedForClips = true }
-        state.query = ""
-        state.searchField?.stringValue = ""
-        state.openClips()
+        show(search: true, on: focusedScreen()) { [self] in
+            if fresh { state.openedForClips = true }
+            state.query = ""
+            state.searchField?.stringValue = ""
+            state.openClips(animated: !fresh)   // 刚打开：跟启动台一起淡入，不再自己另外动一遍
+        }
     }
 
     /// 下拉算数：交给 Siri AI
@@ -1305,7 +1438,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// search = true：一打开就在搜索框里（⌘空格）；否则方向键在图标里选。screen：开在哪块屏幕，不给就是鼠标所在的那块
-    func show(search: Bool = false, on screen: NSScreen? = nil) {
+    func show(search: Bool = false, on screen: NSScreen? = nil, before: (() -> Void)? = nil) {
         if !visible {
             beginShow(on: screen)
             state.openedForSearch = search
@@ -1313,6 +1446,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         } else if search {
             enterSearch()
         }
+        before?()   // 打开时就要摆好的（比如最近拷贝）：放在淡入之前，跟启动台一起出来
         commitShow()
     }
 
@@ -1382,10 +1516,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         state.refreshBadges()
         state.appear.exitScale = SystemLook.reduceMotion ? 1 : 1.05   // 从稍大一点收进来，幅度小、不晃眼
         // 还在收起的半路上又打开：从现在看到的样子接着出来，不先闪没再出来
-        if win.isVisible && win.alphaValue > 0.02 { freezeAlpha() } else { setProgress(0) }
+        if win.isVisible && rootFader.shown > 0.02 { freezeAlpha() } else { setProgress(0) }
         win.ignoresMouseEvents = false
+        // 直接告诉窗口第一个接键盘的是搜索框：不然窗口一摆到前面，系统要在整个界面里挨个找能打字的地方，白费十几毫秒
+        if let f = state.searchField, win.initialFirstResponder !== f { win.initialFirstResponder = f }
         win.orderFrontRegardless()
-        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后亮不亮：定玻璃要不要帮一把、名字的阴影多浓
+        orderGlass()
+        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后亮不亮：定名字多不透明
         // 一开始就到前台：液态玻璃在 App 不在前台时是另一种暗边的样子，手势打开要是等松手才到前台，搜索框、文件夹的玻璃会在那一刻亮一下
         NSApp.activate(ignoringOtherApps: true)
         focusForMode()   // 到前台的同时把光标放对地方：没进搜索就不在搜索框里
@@ -1416,8 +1553,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     private func applyProgress(_ p: CGFloat) {
         content.layer?.removeAllAnimations()   // 手势接手：停掉还在跑的淡入淡出，跟着手指走
-        winFader.stop()
-        win.alphaValue = p
+        rootFader.set(p)
         content.alphaValue = p   // 图标层再乘一次：手势拉到一半时背景先出来，图标后出来
         setScale(scaleTransform(p))
     }
@@ -1522,7 +1658,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             content.alphaValue = shown
             setScale(scale)
         }
-        winFader.stop()   // 窗口透明度停在现在的样子
+        rootFader.stop()   // 整屏透明度停在现在的样子
     }
 
     /// 完成显示：从当前进度顺滑地走到完全显示
@@ -1530,6 +1666,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         interactive = nil
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+        orderGlass()
         revealBars()   // 键盘、点图标打开：和启动台一起出来；手势打开：松手确定打开时还没出来的这时出来
         focusForMode()
         // 手势、开机这类不是直接点到它的情况，系统可能不让它切到前台：没切过去就强制切，
@@ -1537,7 +1674,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ensureFront(tries: 6)
         let remain = 1 - state.appear.progress
         freezeAlpha()
-        winFader.fade(to: 1, spring: 0.06 + 0.1 * Double(remain))   // 渐显短一点，少透出后面的桌面
+        rootFader.fade(to: 1, spring: 0.06 + 0.1 * Double(remain))   // 渐显短一点，少透出后面的桌面
         fadeContent(to: 1, spring: 0.16 + 0.08 * Double(remain))     // 图标比背景晚一点点出来
         state.appear.progress = 1
         let spring = CASpringAnimation(perceptualDuration: 0.22 + 0.1 * Double(remain), bounce: 0.14)
@@ -1556,6 +1693,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 Switcher.forceFront(ProcessInfo.processInfo.processIdentifier)
             }
             self.win.makeKeyAndOrderFront(nil)
+            self.orderGlass()
             self.focusForMode()
             if tries > 1 { self.ensureFront(tries: tries - 1) }
         }
@@ -1619,7 +1757,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                     DispatchQueue.main.async {
                         guard let self, gen == self.handoffGen, !self.visible else { return }
                         if !up && Date().timeIntervalSince(start) < 0.9 { wait(); return }
-                        self.winFader.fade(to: 0, spring: 0.12) { [weak self] in
+                        self.rootFader.fade(to: 0, spring: 0.12) { [weak self] in
                             guard let self, gen == self.handoffGen, !self.visible else { return }
                             finish()
                             self.endHandoff()
@@ -1637,7 +1775,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             state.appear.progress = 0
             freezeAlpha()
             fadeContent(to: 0, spring: 0.35)
-            winFader.fade(to: 0, spring: 0.45, completion: finish)
+            rootFader.fade(to: 0, spring: 0.45, completion: finish)
             return
         }
         let launch = style == .launch
@@ -1651,7 +1789,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         out.timingFunction = CAMediaTimingFunction(controlPoints: 0.4, 0, 0.9, 0.6)
         animateScale(to: scaleTransform(0), out)
         fadeContent(to: 0, duration: dur, .easeIn)
-        winFader.fade(to: 0, duration: dur, curve: Refresh.easeIn, completion: finish)
+        rootFader.fade(to: 0, duration: dur, timing: CAMediaTimingFunction(name: .easeIn), completion: finish)
     }
 
     /// 启动台已经关了、手指也都离开触控板：还原系统的三指 / 四指滑动（手指还在就过一会儿再看）
@@ -2542,9 +2680,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: L("取消", "Cancel", "Cancelar", "إلغاء"))
         alert.icon = state.icons.images[id] ?? NSWorkspace.shared.icon(forFile: a.url.resolvingSymlinksInPath().path)
         let level = win.level
-        win.level = .normal
+        setLevel(.normal)
         let r = alert.runModal()
-        win.level = level
+        setLevel(level)
         guard r == .alertFirstButtonReturn else { return }
         NSWorkspace.shared.recycle([a.url]) { [weak self] _, err in
             DispatchQueue.main.async {
@@ -2563,9 +2701,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             let al = NSAlert()
             al.messageText = L("没能删除“\(a.name)”", "Couldn’t delete “\(a.name)”", "No se pudo eliminar “\(a.name)”", "تعذّر حذف «\(a.name)»")
             al.informativeText = L("可以在访达里手动把它拖到废纸篓。", "You can drag it to the Trash in Finder.", "Puedes arrastrarla a la Papelera en Finder.", "يمكنك سحبه إلى سلة المهملات في Finder.")
-            win.level = .normal
+            setLevel(.normal)
             al.runModal()
-            win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) - 1)
+            setLevel(Self.baseLevel)
         }
     }
 
@@ -2596,9 +2734,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: L("取消", "Cancel", "Cancelar", "إلغاء"))
         }
         let level = win.level
-        win.level = .normal
+        setLevel(.normal)
         let r = alert.runModal()
-        win.level = level
+        setLevel(level)
         hide(.dismiss)
         guard n != 0, r == .alertFirstButtonReturn else { return }
         SysCommands.run("/usr/bin/osascript", ["-e", "tell application \"Finder\" to empty trash"]) { [weak self] code, msg in
@@ -3711,11 +3849,13 @@ if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--guard", let 
     GuardDog.run(parent: parent)
 }
 
-// 启动台+ 自己不读系统的「自动隐藏菜单栏」（要在建 App 之前定好）：显示还是藏，由 MenuBarControl 告诉系统
+// 启动台+ 自己不读系统的「自动隐藏菜单栏」（要在建 App 之前定好）：显示还是藏，由 MenuBarControl 告诉系统。
+// 也不要系统的「自动填充」：不然每次光标进搜索框，系统都要看看是不是验证码框，还偷偷新建一个窗口，打开启动台时白费十几毫秒
 do {
     let d = UserDefaults.standard
     var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
     args["_HIHideMenuBar"] = false
+    args["NSAutoFillHeuristicsEnabled"] = false
     d.removeVolatileDomain(forName: UserDefaults.argumentDomain)
     d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
 }

@@ -171,7 +171,7 @@ enum SystemLook {
     }
 }
 
-// MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定深色玻璃上名字的阴影多浓
+// MARK: - 启动台背后有多亮：不用任何权限，按窗口摆在哪 + 壁纸估，定深色玻璃上名字多不透明
 
 enum Backdrop {
     /// 系统深色磨砂液态玻璃把背后的亮度变成多少（2026-11-30 在本机实测：7 档灰 × 液态玻璃滑块 5 档）。
@@ -257,14 +257,11 @@ enum Backdrop {
     }
 }
 
-/// 深色玻璃上直接放的字（图标名字、页码点、文件夹名）的样子：白字配深色阴影，背后越亮字越不透明、阴影越浓越宽
+/// 深色玻璃上直接放的字（图标名字、页码点、文件夹名）的样子：白字，背后越亮字越不透明。
+/// 不加阴影（2026-12-04 我定的）：每个名字两层阴影，翻页、开关启动台时显卡每帧都要重算，实测掉到 30 帧
 struct Ink: Equatable {
     var opacity = 1.0           // 字本身的不透明度
-    var glow = 0.45             // 阴影的浓淡
-    var blur: CGFloat = 1.5     // 阴影的宽度
-    var halo = 0.0              // 外面再罩一圈又宽又淡的暗晕（背后亮时才有，和访达桌面图标名字一样两层：一层贴着字勾边，一层散开垫底）
     var color: Color { .white }
-    var shadow: Color { Color.black.opacity(glow) }
 
     /// 人眼看到的亮度（WCAG 的相对亮度：先把 sRGB 换成线性光）
     static func relLum(_ c: (Double, Double, Double)) -> Double {
@@ -274,22 +271,14 @@ struct Ink: Equatable {
     /// 两个亮度之间的对比度（WCAG：1 看不见 ~ 21 黑白）
     static func contrast(_ a: Double, _ b: Double) -> Double { (max(a, b) + 0.05) / (min(a, b) + 0.05) }
 
-    /// bg：背后透过深色玻璃之后有多亮（相对亮度），所有名字共用，每次打开重新算
-    /// 1. 字的不透明度：对背景保持 7:1 对比度（无障碍最高一级）的前提下尽量透一点，最少 85%
-    /// 2. 贴着字的阴影：对比度 7 以上最淡（0.3，宽 1），2 以下最浓（0.8，宽 2），中间按对数平滑
-    /// 3. 外面的暗晕：背后暗时没有，背后越亮越明显（最多 0.4，宽 6）。浅色壁纸透过玻璃是中灰，白字对比度只有 2 出头，
-    ///    光靠一层细阴影字发虚（2026-12-02 我发的三张壁纸截图里浅灰那张），垫一圈暗晕字才立得住
+    /// bg：背后透过深色玻璃之后有多亮（相对亮度），所有名字共用，每次打开重新算。
+    /// 字的不透明度：对背景保持 7:1 对比度（无障碍最高一级）的前提下尽量透一点，最少 85%
     static func onDarkGlass(_ bg: Double) -> Ink {
         var ink = Ink()
         func seen(_ a: Double) -> Double { a + (1 - a) * bg }   // 白字透一点后的实际亮度
         var a = 0.85
         while a < 1, contrast(seen(a), bg) < 7 { a += 0.01 }
         ink.opacity = min(1, a)
-        let c = contrast(seen(ink.opacity), bg)
-        let need = min(1, max(0, (log(7) - log(max(c, 1.01))) / (log(7) - log(2))))
-        ink.glow = 0.3 + 0.5 * need
-        ink.blur = CGFloat(1 + need)
-        ink.halo = 0.4 * need
         return ink
     }
 }
@@ -353,6 +342,7 @@ struct Tile: Identifiable {
     let id: String
     let item: Item
     var center: CGPoint
+    var page = 0
     var hidden = false
     var merge = false
     var selected = false
@@ -662,7 +652,8 @@ final class LauncherState: ObservableObject {
     @Published var query = "" { didSet { if query != oldValue { updateResults(); host?.syncDim() } } }
     @Published private(set) var results: [AppInfo] = []
     @Published var selected: Int?
-    @Published var editing = false
+    @Published var editing = false { didSet { if editing && !oldValue { jigglePages = currentPage...currentPage } } }
+    @Published var jigglePages: ClosedRange<Int> = 0...0   // 编辑时只有看得见的这几页抖（当前页永远抖），翻页、拖动时连着经过的页
     @Published var openFolderID: String? { didSet { if openFolderID != oldValue { host?.syncDim() } } }
     @Published var folderPage = 0
     @Published var folderDrag: CGFloat = 0
@@ -1190,6 +1181,7 @@ final class LauncherState: ObservableObject {
                     var c = geo.center(slot - per); c.x += CGFloat(p + 1) * W
                     t = Tile(id: item.id, item: item, center: c, hidden: true)
                 }
+                t.page = p
                 if case .merge(let mp, let mi, _, _) = target, mp == p, mi == i { t.merge = true }
                 if draggingID == nil, openFolderID == nil, p == currentPage, selected == i { t.selected = true }
                 if draggingID == nil, openFolderID == nil, picked.contains(item.id) { t.picked = true }
@@ -1197,7 +1189,7 @@ final class LauncherState: ObservableObject {
             }
             if let g = gap, let d = draggingID, g < per {
                 var c = geo.center(g); c.x += CGFloat(p) * W
-                out.append(Tile(id: d, item: dragItem ?? .app(d), center: c, hidden: true))
+                out.append(Tile(id: d, item: dragItem ?? .app(d), center: c, page: p, hidden: true))
             }
         }
         return out
@@ -2158,10 +2150,10 @@ final class LauncherState: ObservableObject {
         return lay
     }
 
-    func openClips() {
+    func openClips(animated: Bool = true) {
         clipSelected = 0
         clipFold = 0
-        withAnimation(.smooth(duration: 0.16)) { clipOpen = true }
+        if animated { withAnimation(.smooth(duration: 0.16)) { clipOpen = true } } else { clipOpen = true }
     }
     func closeClips() {
         withAnimation(.smooth(duration: 0.14)) { clipOpen = false }
@@ -2472,8 +2464,8 @@ final class LauncherState: ObservableObject {
         let onDark = !opaque
         if !onDark { labelInk = nil }
         let systemDark = SystemLook.dark, tint = SystemLook.glassTint
-        let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let wall = nsScreen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }   // 要等系统回话，放后台
             let lum = Backdrop.brightness(screen: screen, below: window, dark: systemDark, wallpaper: wall)
             DispatchQueue.main.async {
                 guard let self else { return }

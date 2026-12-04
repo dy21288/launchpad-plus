@@ -621,8 +621,9 @@ enum DockControl {
     /// 程序坞重启过：拦截作废、重新挂（启动台还开着的话，守着的会等新的程序坞好了再让它浮出来）
     static func dockRestarted() {
         cachedDock = nil
-        releaseHold()
-        if let t = tap { CFMachPortInvalidate(t) }
+        holding = false
+        // 关掉、作废放在同一条后台队列上按顺序做：前面排着的开关先做完再作废（先作废了后台再去开关会崩溃）
+        if let t = tap { queue.async { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) } }
         if let src = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
         tap = nil
         tapSource = nil

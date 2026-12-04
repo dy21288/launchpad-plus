@@ -98,12 +98,12 @@ struct GridLayer: View {
 
     var body: some View {
         let g = s.geo
-        let editing = s.editing
+        let editing = s.editing, live = s.jigglePages, cur = s.currentPage
         ZStack(alignment: .topLeading) {
             ForEach(s.tiles) { t in
                 TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
                          pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
-                         editing: editing, deletable: s.isDeletable(t.item), exclude: s.lifted,
+                         editing: editing, still: t.page != cur && !live.contains(t.page), deletable: s.isDeletable(t.item), exclude: s.lifted,
                          icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, ink: s.labelInk)
                     .opacity(t.hidden ? 0 : 1)
                     .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
@@ -124,6 +124,7 @@ struct TileView: View {
     var badge: String? = nil
     var fresh = false
     var editing = false
+    var still = false   // 编辑时这页看不见：不抖
     var deletable = false
     var exclude: Set<String> = []
     @ObservedObject var icons: IconStore
@@ -205,11 +206,9 @@ struct TileView: View {
             }
             .frame(maxWidth: max(20, labelWidth))
             .frame(width: max(20, labelWidth), height: ceil(labelFont * 1.22))
-            .shadow(color: picked ? .clear : (ink?.shadow ?? .clear), radius: ink?.blur ?? 0, y: ink == nil ? 0 : 1)
-            .shadow(color: picked ? .clear : Color.black.opacity(ink?.halo ?? 0), radius: (ink?.halo ?? 0) > 0 ? 6 : 0)
             .opacity(labelOpacity)
         }
-        .modifier(Jiggle(on: editing && !merge, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
+        .modifier(Jiggle(on: editing && !merge && !still, seed: item.id))   // 等着合成的那个不抖，玻璃底板稳稳地张开
         .animation(SystemLook.reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.68), value: merge)
         .animation(.smooth(duration: 0.12), value: selected)
         .animation(.smooth(duration: 0.14), value: picked)
@@ -493,8 +492,6 @@ struct FolderLayer: View {
                             .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                             .lineLimit(1)
                             .frame(width: fg.title.width)
-                            .shadow(color: ink?.shadow ?? .clear, radius: (ink?.blur ?? 0) + 0.5, y: ink == nil ? 0 : 1)
-                            .shadow(color: Color.black.opacity(ink?.halo ?? 0), radius: (ink?.halo ?? 0) > 0 ? 8 : 0)
                     }
                 }
                 .position(x: fg.title.midX, y: fg.title.midY)
@@ -636,7 +633,6 @@ struct SpotlightLayer: View {
             if !lay.rows.isEmpty {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 系统液态玻璃
                 .frame(width: lay.panel.width, height: lay.panel.height)
-                .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
                 .position(x: lay.panel.midX, y: lay.panel.midY)
             }
 
