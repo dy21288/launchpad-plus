@@ -852,13 +852,22 @@ final class Controller: NSObject, NSApplicationDelegate {
         if let ev = NSAppleEventManager.shared().currentAppleEvent,
            let pid = ev.attributeDescriptor(forKeyword: AEKeyword(0x7370_6964 /* 'spid' */))?.int32Value, pid > 0 {
             let bid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            var buf = [CChar](repeating: 0, count: 64)
-            proc_name(pid, &buf, UInt32(buf.count))
-            let name = String(cString: buf)
-            if ["com.apple.systempreferences", "com.apple.Settings"].contains(bid) || name == "tccd" { quickRelaunch = true }
+            var buf = [CChar](repeating: 0, count: 4096)
+            let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+            let name = (path as NSString).lastPathComponent
+            let settingsFront = Self.settingsIDs.contains(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+            // 系统设置的每一页是单独的小程序：「隐私与安全性」那页叫 SecurityPrivacyExtension，「退出并重新打开」可能是它发的，不是系统设置本身
+            // （只认系统设置本身就认不出来：每次都把程序坞还回去、程序坞重启两次，要 2.7 秒才回来）
+            let settings = Self.settingsIDs.contains(bid) || bid.hasPrefix("com.apple.settings.") || name == "tccd"
+                || path.contains("/System Settings.app/")
+                || (path.hasPrefix("/System/Library/ExtensionKit/Extensions/") && ["Privacy", "Security", "Settings"].contains { path.contains($0) })
+            // 兜底：正在用系统设置时，系统自己的程序（不是注销关机的 loginwindow、访达、程序坞）让退出，也当成权限重开
+            quickRelaunch = settings || (settingsFront && path.hasPrefix("/System/") && !["loginwindow", "Finder", "Dock"].contains(name))
+            if settingsFront && !quickRelaunch && !poweringOff { Store.log("系统设置开着时 \(name) 让启动台+ 退出，没当成权限重开（\(path)）") }
         }
         return .terminateNow
     }
+    private static let settingsIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings"]
 
     func applicationWillTerminate(_ n: Notification) {
         quitting = true
