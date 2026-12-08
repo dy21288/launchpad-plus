@@ -687,6 +687,7 @@ final class LauncherState: ObservableObject {
     @Published var contentHits: [SpotKind: [ContentHit]] = [:]
     private var contentWork: DispatchWorkItem?
     @Published var spotSelected = 0
+    @Published var spotKeyed = false            // 打字后自己选过（↑↓，或预览开着时单击）：这时选着文件按空格 = 预览
     private var mdQuery: NSMetadataQuery?
     private var mdObservers: [NSObjectProtocol] = []
     private var mdWork: DispatchWorkItem?
@@ -1340,6 +1341,7 @@ final class LauncherState: ObservableObject {
     func updateResults() {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         spotSelected = 0
+        spotKeyed = false
         if !q.isEmpty && clipOpen { clipOpen = false }
         let f = searchFold(q)   // App 名字、用途词不分大小写和重音（文件、网页、词典还是用原样打的字）
         memo = q.isEmpty ? [:] : SearchMemory.shared.weights(f)
@@ -2188,10 +2190,11 @@ final class LauncherState: ObservableObject {
         let n = spotLayout.rows.count
         guard n > 0 else { return }
         spotSelected = max(0, min(n - 1, spotSelected + d))
+        spotKeyed = true
     }
 
     /// 打开选中的那条；reveal = 在访达中显示（⌘↩）
-    /// ⌘Y 预览：选中的是文件就是它
+    /// 预览（⌘Y，↑↓ 选过后也可以按空格）：选中的是文件就是它
     var selectedFileURL: URL? {
         let rows = spotLayout.rows
         guard rows.indices.contains(spotSelected), case .file(let f) = rows[spotSelected].0 else { return nil }

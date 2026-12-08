@@ -645,7 +645,7 @@ struct SpotlightLayer: View {
                     .position(x: h.1.midX, y: h.1.midY)
             }
             ForEach(Array(lay.rows.enumerated()), id: \.element.0.id) { i, r in
-                SpotRowView(row: r.0, selected: i == s.spotSelected, icons: s.icons)
+                SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed, icons: s.icons)
                     .frame(width: r.1.width, height: r.1.height)
                     .position(x: r.1.midX, y: r.1.midY)
             }
@@ -657,6 +657,7 @@ struct SpotlightLayer: View {
 struct SpotRowView: View {
     let row: SpotRow
     let selected: Bool
+    var keyed = false   // 用 ↑↓ 选到的：文件按空格就能预览
     @ObservedObject var icons: IconStore
     var body: some View {
         HStack(spacing: 12) {
@@ -768,7 +769,9 @@ struct SpotRowView: View {
         case .site: return L("↩ 打开   ⌘↩ 拷贝网址", "↩ Open   ⌘↩ Copy Address", "↩ Abrir   ⌘↩ Copiar dirección", "↩ فتح   \u{2066}⌘↩\u{2069} نسخ العنوان")
         case .command: return L("↩ 执行", "↩ Run", "↩ Ejecutar", "↩ تنفيذ")
         case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")
-        case .file: return L("↩ 打开   ⌘↩ 在访达中显示   ⌘Y 预览", "↩ Open   ⌘↩ Show in Finder   ⌘Y Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   ⌘Y Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   \u{2066}⌘Y\u{2069} معاينة")
+        case .file:
+            if keyed { return L("↩ 打开   ⌘↩ 在访达中显示   空格 预览", "↩ Open   ⌘↩ Show in Finder   Space Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   Espacio Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   مسافة معاينة") }
+            return L("↩ 打开   ⌘↩ 在访达中显示   ⌘Y 预览", "↩ Open   ⌘↩ Show in Finder   ⌘Y Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   ⌘Y Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   \u{2066}⌘Y\u{2069} معاينة")
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث") + (canMakeDefault ? "   " + Self.makeDefault : "")

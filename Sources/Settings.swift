@@ -1521,10 +1521,10 @@ struct WelcomeView: View {
     /// 第 1 页没讲到、又常用的
     private static var tips: [String] {
         [
-            L("方向键选中 App 按空格 = 预览（和访达一样）；搜索结果里的文件按 ⌘Y 预览；打网址回车直接打开",
-              "Select an app with the arrow keys and press Space to preview it, like in Finder; press ⌘Y to preview a file in search; type an address and press Return to open it",
-              "Selecciona una app con las flechas y pulsa Espacio para previsualizarla, como en Finder; pulsa ⌘Y para previsualizar un archivo en la búsqueda; escribe una dirección y pulsa Retorno para abrirla",
-              "حدّد تطبيقًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder؛ واضغط \u{2066}⌘Y\u{2069} لمعاينة ملف في البحث؛ واكتب عنوانًا واضغط رجوع لفتحه"),
+            L("方向键选中 App 按空格 = 预览（和访达一样）；搜索结果里的文件用 ↑↓ 选到按空格预览（和访达一样，⌘Y 也行）；打网址回车直接打开",
+              "Select an app with the arrow keys and press Space to preview it, like in Finder; in search, pick a file with the arrow keys and press Space to preview it, like in Finder (⌘Y works too); type an address and press Return to open it",
+              "Selecciona una app con las flechas y pulsa Espacio para previsualizarla, como en Finder; en la búsqueda, elige un archivo con las flechas y pulsa Espacio para previsualizarlo, como en Finder (⌘Y también sirve); escribe una dirección y pulsa Retorno para abrirla",
+              "حدّد تطبيقًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder؛ وفي البحث حدّد ملفًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder (و\u{2066}⌘Y\u{2069} أيضًا)؛ واكتب عنوانًا واضغط رجوع لفتحه"),
             L("App 拖进程序坞 = 固定到程序坞；拖着图标到屏幕左右边上停一下 = 翻页",
               "Drag an app into the Dock to keep it there; hold a dragged icon at the left or right edge to change pages",
               "Arrastra una app al Dock para fijarla; mantén un icono arrastrado en el borde izquierdo o derecho para cambiar de página",

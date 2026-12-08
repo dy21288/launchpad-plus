@@ -14,7 +14,7 @@
 把熟悉的「启动台」带回 Mac，另带 ⌘Tab 切换 App、⌘空格 全能搜索和最近拷贝。
 
 - **启动台**：拇指和三指合拢打开；拖动排序、建文件夹，可一键按使用情况自动排列
-- **⌘空格 搜索**：找 App、文件、系统设置，还能算式、换算、查词典、搜网页，打「锁屏」「关机」这类词直接执行
+- **⌘空格 搜索**：找 App、文件、系统设置，还能算式、换算、查词典、搜网页，打「锁屏」「关机」这类词直接执行；↑↓ 选到文件按空格预览，和访达一样
 - **最近拷贝**：按 ⌥V 打开，回车拷贝那一条
 - **截图问 AI**（默认关）：按 ⇧⌘2 框选屏幕提问；AI 服务自己填
 - **⌘Tab**：只列有窗口的 App
@@ -28,7 +28,7 @@
 Launchpad is back on your Mac, with ⌘Tab switching and ⌘Space search.
 
 - **Launchpad**: pinch to open; drag to arrange and make folders
-- **⌘Space**: apps, files, settings, maths, the web
+- **⌘Space**: apps, files, settings, maths, the web; press Space to preview a file, like Finder
 - **Recent Copies**: ⌥V
 - **Ask AI** (off by default): ⇧⌘2 on any part of the screen; bring your own AI service
 - **⌘Tab**: only apps with windows

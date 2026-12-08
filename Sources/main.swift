@@ -1513,6 +1513,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func typeIntoSearch(_ e: NSEvent) -> NSEvent? {
         focusSearchField()
+        if e.window is QLPreviewPanel { win.sendEvent(e); return nil }   // 点进预览后打的字：送回搜索框
         return e
     }
 
@@ -2049,7 +2050,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             scroll(e)
             return nil
         case .leftMouseDown:
+            if e.window is QLPreviewPanel { previewTouched = true }   // 点进了预览里：让它留着键盘，好选字、拷贝
             guard mine else { return e }
+            previewTouched = false
             press = nil
             let r = mouseDown(e)
             // 触控屏上的手指（系统把手指点按当成鼠标送来，带着「触摸」的标记）。触控板按下去的点按也带这个标记：
@@ -2069,10 +2072,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             rightClick(point(e), e)
             return nil
         case .mouseMoved:
-            // 搜索列表：鼠标移到哪条就选哪条
-            if e.window === win, state.searching, let i = state.spotHit(point(e)), i != state.spotSelected {
+            // 搜索列表：鼠标移到哪条就选哪条。预览开着时不跟（和访达一样只认 ↑↓；不然鼠标在预览上动，底下的列表跟着换）
+            if e.window === win, state.searching, !previewOpen, let i = state.spotHit(point(e)), i != state.spotSelected {
                 state.spotSelected = i
-                previewFollow()
             } else if e.window === win, state.clipOpen, !state.searching, let i = state.clipHit(point(e)), i != state.clipSelected {
                 state.clipSelected = i
             }
@@ -2124,8 +2126,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         if s.searching {
             // 搜索列表打开时：点某一条就打开它，点列表外面就清掉搜索
             if s.spotLayout.panel.contains(p) {
-                if let i = s.spotHit(p) { s.spotSelected = i; press = Press(point: p, hit: .spotRow(i)) }
+                if let i = s.spotHit(p) {
+                    s.spotSelected = i
+                    if previewOpen && e.clickCount < 2 { s.spotKeyed = true; previewFollow() }   // 预览开着：单击只换预览（和访达一样），双击才打开
+                    else { press = Press(point: p, hit: .spotRow(i)) }
+                }
             } else {
+                closePreview()
                 s.query = ""
             }
             return nil
@@ -2513,7 +2520,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 36 where f.contains(.option), 76 where f.contains(.option):
                     closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
                 case 36, 76: s.spotActivate(); return nil
-                case 53 where previewOpen, 49 where previewOpen: closePreview(); return nil   // 预览开着：Esc、空格先关预览
+                case 53 where previewOpen: closePreview(); return nil   // 预览开着：Esc 先关预览
+                case 49 where previewOpen || (s.spotKeyed && s.selectedFileURL != nil):
+                    togglePreview(); return nil   // 空格：预览开着就关；用 ↑↓ 选到了文件就预览（和访达一样）。没用 ↑↓ 选过就照常打空格
                 case 53: escape(); return nil
                 default: closePreview(); return typeIntoSearch(e)   // 打字、← → 移动光标
                 }
@@ -2792,7 +2801,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    // MARK: 预览（系统的「快速查看」）：搜索结果里的文件按 ⌘Y，图标里方向键选中的 App 按空格
+    // MARK: 预览（系统的「快速查看」）：搜索结果里的文件按 ⌘Y（↑↓ 选过后也可以按空格），图标里方向键选中的 App 按空格
 
     private var previewOpen: Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
 
@@ -2802,6 +2811,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func togglePreview() {
         if previewOpen { closePreview(); return }
         guard let u = previewTarget, let p = QLPreviewPanel.shared() else { return }
+        previewTouched = false
         win.previewURL = u
         p.orderFront(nil)   // 不抢键盘：↑↓ 换文件、接着打字都还在搜索框
         p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)   // 启动台在很高的一层，预览要在它和菜单栏上面
@@ -2809,13 +2819,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 预览窗口内容出来后会自己抢走键盘，抢走了它不认回车就「滴」一声：每次它抢到都马上还给启动台
         if previewKeyWatch == nil {
             previewKeyWatch = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
-                guard let self, n.object is QLPreviewPanel, self.visible else { return }
+                guard let self, n.object is QLPreviewPanel, self.visible, !self.previewTouched else { return }
                 self.win.makeKey()
             }
         }
         if !win.isKeyWindow { win.makeKey() }
     }
     private var previewKeyWatch: NSObjectProtocol?
+    /// 点进了预览里（选字、滚动、拷贝）：这时它拿着键盘不抢回来；↑↓ 换文件、空格 / Esc 关、打字回搜索框照样管用
+    private var previewTouched = false
 
     /// 选中的换了：是文件 / App 就跟着换，不是就关掉预览
     private func previewFollow() {
@@ -2832,6 +2844,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard previewOpen else { return }
         QLPreviewPanel.shared().orderOut(nil)
         win.previewURL = nil
+        previewTouched = false
         if refocus && visible { win.makeKey() }
     }
 
@@ -3420,6 +3433,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "搜索", lines: [
             "打开直接打字，App、文件、设置、网页都能找",
             "算数、换算单位也行；打「锁屏」「关机」回车就执行",
+            "↑↓ 选到文件按空格预览，和访达一样：↑↓ 换文件，能点进去选字、拷贝",
             "想搜备忘录、邮件、信息，先去 设置 → 搜索 里允许",
         ]),
         GuideSection(title: "Siri AI", lines: [
@@ -3459,6 +3473,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Search", lines: [
             "Just start typing: apps, files, settings and the web",
             "It does math and unit conversions; type “Lock Screen” or “Shut Down” and press Return",
+            "Pick a file with ↑↓ and press Space to preview it, just like Finder: ↑↓ switches files, and you can click in to select and copy text",
             "For Notes, Mail and Messages, allow it in Settings → Search first",
         ]),
         GuideSection(title: "Siri AI", lines: [
@@ -3498,6 +3513,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Buscar", lines: [
             "Solo escribe: apps, archivos, ajustes y la web",
             "Calcula y convierte unidades; escribe “Bloquear pantalla” o “Apagar” y pulsa Retorno",
+            "Elige un archivo con ↑↓ y pulsa Espacio para previsualizarlo, como en Finder: ↑↓ cambia de archivo y puedes hacer clic dentro para seleccionar y copiar texto",
             "Para Notas, Mail y Mensajes, permítelo antes en Ajustes → Búsqueda",
         ]),
         GuideSection(title: "Siri AI", lines: [
@@ -3537,6 +3553,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "البحث", lines: [
             "اكتب مباشرة: التطبيقات والملفات والإعدادات والويب",
             "يحسب ويحوّل الوحدات؛ واكتب «قفل الشاشة» أو «إيقاف التشغيل» ثم اضغط زر الرجوع",
+            "حدّد ملفًا بـ \u{2066}↑↓\u{2069} واضغط مسافة لمعاينته كما في Finder: ‏\u{2066}↑↓\u{2069} للتنقل بين الملفات، ويمكنك النقر داخله لتحديد النص ونسخه",
             "للبحث في الملاحظات والبريد والرسائل، اسمح بذلك أولًا من الإعدادات ← البحث",
         ]),
         GuideSection(title: "Siri AI", lines: [
