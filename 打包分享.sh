@@ -1,8 +1,10 @@
 #!/bin/bash
 # 打包「启动台+」给别人用：生成 Downloads/启动台+.dmg（macOS 标准安装包：打开后把 App 拖进「应用程序」）
 # 只支持 Apple 芯片的 Mac。这个版本的排列和设置存在系统标准位置（~/Library/Application Support/QiDongTai），不碰 PY
+# 用 .signing 里的固定证书签名：每一版系统都认得是同一个 App，别人更新后不用重新给权限；App 里的自动更新也只认这张证书签的
 # 用法：bash 打包分享.sh            只打包
 #       bash 打包分享.sh public     打包 + 推送到公开仓库并发布到 Releases，旧版本都保留（private = 私有仓库；要先 gh auth login）
+#                                   发布页上放两个文件：安装包 .dmg（第一次装用）、压缩包 .tar.xz（装着的启动台+ 自动更新时下的）
 set -e
 cd "$(dirname "$0")"
 HERE="$(pwd)"
@@ -33,9 +35,36 @@ printf '%s\n' 'CFBundleDisplayName = "启动台+";' 'CFBundleName = "启动台+"
 printf '%s\n' 'CFBundleDisplayName = "Launchpad+";' 'CFBundleName = "Launchpad+";' > "$OUT/Contents/Resources/en.lproj/InfoPlist.strings"
 printf '%s\n' 'CFBundleDisplayName = "Launchpad+";' 'CFBundleName = "Launchpad+";' 'NSAppleEventsUsageDescription = "Al eliminar una app, se pide a Finder que la traslade a la Papelera; al elegir Vaciar Papelera en la búsqueda, se pide a Finder que la vacíe.";' 'NSContactsUsageDescription = "Buscar tus contactos y mostrar nombres en los resultados de Mensajes. Solo se lee en este Mac.";' 'NSCalendarsFullAccessUsageDescription = "Buscar eventos del calendario. Solo se lee en este Mac.";' 'NSCalendarsUsageDescription = "Buscar eventos del calendario. Solo se lee en este Mac.";' 'NSRemindersFullAccessUsageDescription = "Buscar recordatorios. Solo se lee en este Mac.";' 'NSRemindersUsageDescription = "Buscar recordatorios. Solo se lee en este Mac.";' > "$OUT/Contents/Resources/es.lproj/InfoPlist.strings"
 printf '%s\n' 'CFBundleDisplayName = "Launchpad+";' 'CFBundleName = "Launchpad+";' 'NSAppleEventsUsageDescription = "عند حذف تطبيق، يُطلب من Finder نقله إلى سلة المهملات، وعند اختيار إفراغ سلة المهملات في البحث يُطلب منه إفراغها.";' 'NSContactsUsageDescription = "البحث في جهات الاتصال وإظهار الأسماء في نتائج الرسائل. يُقرأ على هذا الـ Mac فقط.";' 'NSCalendarsFullAccessUsageDescription = "البحث في أحداث التقويم. يُقرأ على هذا الـ Mac فقط.";' 'NSCalendarsUsageDescription = "البحث في أحداث التقويم. يُقرأ على هذا الـ Mac فقط.";' 'NSRemindersFullAccessUsageDescription = "البحث في التذكيرات. يُقرأ على هذا الـ Mac فقط.";' 'NSRemindersUsageDescription = "البحث في التذكيرات. يُقرأ على هذا الـ Mac فقط.";' > "$OUT/Contents/Resources/ar.lproj/InfoPlist.strings"
-codesign --force --sign - -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认"
+# 签名：用 .signing 里的固定证书（没有付费的开发者证书）；找不到这张证书（别人拿源代码自己打包）就用临时签名
+KC="$HERE/.signing/qidongtai.keychain-db"
+SIGN="-"
+if [ -f "$KC" ] && security unlock-keychain -p qidongtai "$KC" 2>/dev/null; then
+    OLDKC=$(security list-keychains -d user | tr -d '"' | xargs)
+    security list-keychains -d user -s $OLDKC "$KC"
+    trap 'security list-keychains -d user -s $OLDKC' EXIT   # 中途出错也把钥匙串列表改回去
+    SIGN="QiDongTai Local Signing"
+fi
+codesign --force --sign "$SIGN" -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认"
 for n in "Restore Defaults" "Restablecer" "استعادة الضبط"; do ln -f "$OUT/Contents/MacOS/恢复默认" "$OUT/Contents/MacOS/$n"; done   # 守护进程跟着系统语言起名：同一个文件（硬链接），签好名再链
-codesign --force --sign - "$OUT"   # 没有付费的开发者证书，用临时签名
+codesign --force --sign "$SIGN" "$OUT"
+if [ "$SIGN" != "-" ]; then security list-keychains -d user -s $OLDKC; trap - EXIT; fi
+# 自查：用 App 里自动更新同一套办法核对刚签好的这一份。过不了 = 别人装着的启动台+ 不会自动更新到它、手动装上还要重新给权限，所以不发布
+OFFICIAL=1
+if ! "$OUT/Contents/MacOS/QiDongTai" --verify-update "$OUT" >/dev/null; then
+    OFFICIAL=0
+    echo "⚠️  这一份不是用发布证书签的（.signing 里的证书找不到或用不了）：自己用没问题，但别人的启动台+ 不会自动更新到它"
+    if [ -n "$VIS" ]; then echo "❌ 没有发布证书，不发布"; exit 1; fi
+fi
+# 自动更新用的压缩包：只有 App 本身，比安装包小得多；做好后解开再核对一遍，和别人电脑上自动更新时做的一样
+PKG="$WORK/LaunchpadPlus-$VER.tar.xz"
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags --uid 0 --gid 0 --uname root --gname wheel \
+    --options xz:compression-level=9 -cJf "$PKG" -C "$STAGE" "$APP"
+mkdir -p "$WORK/check"
+tar -xpf "$PKG" -C "$WORK/check"
+if [ "$OFFICIAL" = 1 ] && ! "$OUT/Contents/MacOS/QiDongTai" --verify-update "$WORK/check/$APP"; then
+    echo "❌ 自动更新用的压缩包解开后核对不过，不发布"
+    exit 1
+fi
 ln -s /Applications "$STAGE/Applications"
 
 # ---------- 安装窗口的背景图（660×400，带 2 倍清晰度） ----------
@@ -163,19 +192,20 @@ fi
 TAG="v$VER"
 ASSET="$WORK/LaunchpadPlus-$VER.dmg"
 cp "$HERE/Downloads/$NAME.dmg" "$ASSET"
+PKGNOTE="自动更新用，不用手动下载 / For in-app updates"
 if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --clobber
+    gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --clobber
 else
-    gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
+    gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
 把「启动台」带回 Mac，另带 ⌘Tab 切换、⌘空格 搜索、最近拷贝（⌥V）和截图问 AI。
 
-**安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。退出就全部还给系统，不收集数据。
+**安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。以后有新版本，点一下「更新」就自动装好。退出就全部还给系统，不收集数据。
 
 ---
 
 Launchpad is back on your Mac, with ⌘Tab, ⌘Space search, Recent Copies (⌥V) and Ask AI.
 
-**Install:** drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. Quit to undo everything. No data collection.
+**Install:** download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. Later versions install with one click. Quit to undo everything. No data collection.
 
 [README](https://github.com/$LOGIN/$REPO#readme) · vrv@live.com
 NOTES

@@ -951,85 +951,6 @@ enum Support {
     }
 }
 
-// MARK: - 检查更新：直接问 GitHub 最新发布的是哪一版（不用自己的服务器、不带任何个人信息）；有新的就提醒，点了打开下载页
-
-enum Updater {
-    static let api = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus/releases/latest")!
-    static let page = URL(string: "https://github.com/dy21288/launchpad-plus/releases/latest")!
-    private static let lastKey = "update.lastCheck", toldKey = "update.toldVersion"
-    static var lastCheck: Date? { UserDefaults.standard.object(forKey: lastKey) as? Date }
-
-    /// 版本号比大小：1.10 > 1.9，1.7 > 1.6.1
-    static func newer(_ a: String, than b: String) -> Bool {
-        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<max(x.count, y.count) {
-            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
-            if p != q { return p > q }
-        }
-        return false
-    }
-
-    /// GitHub 上最新发布的版本号；没联网、查不到就是 nil
-    static func latest(_ done: @escaping (String?) -> Void) {
-        var r = URLRequest(url: api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: r) { data, resp, _ in
-            var v: String?
-            if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
-               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = obj["tag_name"] as? String {
-                v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-            }
-            DispatchQueue.main.async { done(v) }
-        }.resume()
-    }
-
-    /// 自动检查：一天最多查一次；同一个新版本只提醒一次；查不到什么都不说
-    static func autoCheck(found: @escaping (String) -> Void) {
-        let d = UserDefaults.standard
-        if let last = d.object(forKey: lastKey) as? Date, Date().timeIntervalSince(last) < 20 * 3600 { return }
-        latest { v in
-            guard let v else { return }
-            d.set(Date(), forKey: lastKey)
-            guard newer(v, than: Controller.version), d.string(forKey: toldKey) != v else { return }
-            d.set(v, forKey: toldKey)
-            found(v)
-        }
-    }
-
-    /// 设置「关于」里的「检查更新…」：不管有没有新版都告诉结果
-    static func manualCheck() {
-        latest { v in
-            guard let v else {
-                tell(L("暂时连不上 GitHub", "Couldn’t reach GitHub", "No se pudo conectar con GitHub", "تعذّر الوصول إلى GitHub"), L("请检查网络后再试。", "Check your connection and try again.", "Comprueba la conexión e inténtalo de nuevo.", "تحقق من اتصالك وحاول مرة أخرى."))
-                return
-            }
-            UserDefaults.standard.set(Date(), forKey: lastKey)
-            SettingsStatus.shared.refresh()
-            if newer(v, than: Controller.version) { offer(v) }
-            else { tell(L("已经是最新版本", "You’re up to date", "Ya tienes la última versión", "لديك أحدث إصدار"), L("启动台+ \(Controller.version) 是现在最新的版本。", "Launchpad+ \(Controller.version) is the latest version.", "Launchpad+ \(Controller.version) es la última versión.", "\u{2066}Launchpad+\u{2069} \(Controller.version) هو أحدث إصدار.")) }
-        }
-    }
-
-    static func offer(_ v: String) {
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = L("启动台+ 有新版本 \(v)", "Launchpad+ \(v) is available", "Launchpad+ \(v) está disponible", "يتوفر \u{2066}Launchpad+\u{2069} \(v)")
-        a.informativeText = L("现在用的是 \(Controller.version)。下载后打开安装包，把启动台+ 拖进「应用程序」替换，排列和设置都会保留。",
-                              "You have \(Controller.version). Download it, open the installer and drag Launchpad+ to Applications to replace it. Your layout and settings are kept.", "Tienes la \(Controller.version). Descárgala, abre el instalador y arrastra Launchpad+ a Aplicaciones para reemplazarla. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(Controller.version). نزّل الإصدار الجديد وافتح المثبّت واسحب \u{2066}Launchpad+\u{2069} إلى التطبيقات لاستبداله. سيُحتفظ بترتيبك وإعداداتك.")
-        a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
-        a.addButton(withTitle: L("以后再说", "Later", "Más tarde", "لاحقًا"))
-        if a.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(page) }
-    }
-
-    private static func tell(_ title: String, _ info: String) {
-        let a = NSAlert()
-        a.messageText = title
-        a.informativeText = info
-        a.runModal()
-    }
-}
-
 /// 设置里「捐赠」那一栏
 struct DonateSections: View {
     @State private var copied = ""
@@ -1098,8 +1019,8 @@ struct AboutSections: View {
                 Spacer(minLength: 0)
             }
         } footer: {
-            Text(L("每天自动检查一次更新，有新版本会提醒你。只问 GitHub 最新的版本号，不发送任何个人信息。",
-                   "Checks for updates once a day and lets you know when a new version is out. It only asks GitHub for the latest version number and sends no personal information.", "Busca actualizaciones una vez al día y te avisa cuando hay una versión nueva. Solo pregunta a GitHub el número de la última versión y no envía ningún dato personal.", "يتحقق من التحديثات مرة يوميًا وينبهك عند صدور إصدار جديد. يسأل GitHub عن رقم أحدث إصدار فقط ولا يرسل أي معلومات شخصية."))
+            Text(L("每天自动检查一次更新，有新版本会提醒你，点「更新」就自动装好。只向 GitHub 问最新版本、下载新版本，不发送任何个人信息。",
+                   "Checks for updates once a day and lets you know when a new version is out; one click installs it. It only asks GitHub for the latest version and downloads it, and sends no personal information.", "Busca actualizaciones una vez al día y te avisa cuando hay una versión nueva; se instala con un clic. Solo pregunta a GitHub por la última versión y la descarga, y no envía ningún dato personal.", "يتحقق من التحديثات مرة يوميًا وينبهك عند صدور إصدار جديد، ويُثبَّت بنقرة واحدة. يسأل GitHub عن أحدث إصدار وينزّله فقط، ولا يرسل أي معلومات شخصية."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Section {

@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 struct AskConfig: Codable, Equatable {
     var baseURL = ""             // 接口地址（自己填，没有默认的）
     var apiKey = ""
+    var login = false            // Claude 用 ant 登录代替密钥（登录一次，之后自己续期）
     var model = ""               // 模型名（自己填）
     var web = false              // 联网搜索（Claude 的接口直接支持；其他服务要选自带联网的模型）
     var question = ""            // 不打字直接回车时问的那句，不填用默认的
@@ -21,6 +22,7 @@ struct AskConfig: Codable, Equatable {
         let def = AskConfig()
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? def.baseURL
         apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? def.apiKey
+        login = try c.decodeIfPresent(Bool.self, forKey: .login) ?? def.login
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? def.model
         web = try c.decodeIfPresent(Bool.self, forKey: .web) ?? def.web
         question = try c.decodeIfPresent(String.self, forKey: .question) ?? def.question
@@ -28,12 +30,104 @@ struct AskConfig: Codable, Equatable {
 
     static var defaultQuestion: String { L("认真分析回答", "Analyze this carefully and answer", "Analiza esto con cuidado y responde", "حلّل هذا بعناية وأجب") }
 
-    /// 地址是 Anthropic 的就按 Claude 的写法发，其他都按 OpenAI 兼容的写法发（ChatGPT、Gemini、DeepSeek 等都支持）
-    var isClaude: Bool { baseURL.lowercased().contains("anthropic") }
+    /// 地址是 Anthropic 的（或用 Claude 登录）就按 Claude 的写法发，其他都按 OpenAI 兼容的写法发（ChatGPT、Gemini、DeepSeek 等都支持）
+    /// 选了 Claude 登录、这台电脑也装了 ant 才算用登录；没装 ant 就照常用地址和密钥
+    var useLogin: Bool { login && ClaudeLogin.antPath != nil }
+    var isClaude: Bool { useLogin || baseURL.lowercased().contains("anthropic") }
     var useModel: String { model.trimmingCharacters(in: .whitespaces) }
     var useQuestion: String { let q = question.trimmingCharacters(in: .whitespaces); return q.isEmpty ? Self.defaultQuestion : q }
-    /// 地址、密钥、模型三样都填了才能问
-    var ready: Bool { !baseURL.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !useModel.isEmpty }
+    /// 地址、密钥、模型三样都填了才能问；用 Claude 登录的只要填模型（登没登录问的时候再说）
+    var ready: Bool {
+        if useLogin { return !useModel.isEmpty }
+        return !baseURL.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !useModel.isEmpty
+    }
+}
+
+// MARK: - Claude 登录（不用密钥）
+
+/// 借 Anthropic 的命令行工具 ant 登录：浏览器里选好组织、工作区点一次授权，之后令牌由 ant 自己续期。
+/// 用单独的一份登录（launchpad-plus），不动 ant 平时默认用的那份
+enum ClaudeLogin {
+    static let profile = "launchpad-plus"
+    struct Info { let token: String; let expires: Date; let org: String; let workspace: String }
+
+    private static let queue = DispatchQueue(label: "claude-login")   // 一次只跑一个 ant，免得两边同时续期把令牌换乱
+    private static var cached: Info?
+
+    /// ant 装在哪（从访达打开的 App 拿不到终端的 PATH，挨个找常见位置）
+    static var antPath: String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return ["/opt/homebrew/bin/ant", "/usr/local/bin/ant", home + "/.local/bin/ant", home + "/go/bin/ant"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static var noAnt: String { L("这台电脑没装 ant：在终端运行 brew install anthropics/tap/ant", "The ant tool isn’t installed. In Terminal, run: brew install anthropics/tap/ant", "La herramienta ant no está instalada. En Terminal, ejecuta: brew install anthropics/tap/ant", "أداة ant غير مثبتة. في الطرفية شغّل: brew install anthropics/tap/ant") }
+    static var notIn: String { L("还没登录 Claude", "Not signed in to Claude", "No has iniciado sesión en Claude", "لم تسجّل الدخول إلى Claude") }
+    static var expired: String { L("Claude 登录过期了：到 设置 → 搜索 →「问 AI」点「重新登录」", "Your Claude sign-in has expired. In Settings → Search → Ask AI, click Sign In Again", "Tu sesión de Claude ha caducado. En Ajustes → Búsqueda → Preguntar a la IA, haz clic en Volver a iniciar sesión", "انتهت صلاحية تسجيل الدخول إلى Claude. في الإعدادات ← البحث ← اسأل الذكاء الاصطناعي انقر إعادة تسجيل الدخول") }
+
+    /// 拿能用的令牌：手上的还有 1 分钟以上就直接用，快到期了让 ant 续一下。回调在后台线程
+    static func token(done: @escaping (Result<Info, AskAPI.Failure>) -> Void) {
+        queue.async {
+            if let c = cached, c.expires.timeIntervalSinceNow > 60 { return done(.success(c)) }
+            let r = fetch()
+            cached = try? r.get()
+            done(r)
+        }
+    }
+
+    /// 接口说令牌不认了（被收回、登录失效）：扔掉手上的，下次重新找 ant 要
+    static func forget() { queue.async { cached = nil } }
+
+    /// 登录：打开浏览器等授权（最多 5 分钟）。回调在主线程，带上登录后的状态
+    static func signIn(done: @escaping (Result<Info, AskAPI.Failure>) -> Void) {
+        queue.async {
+            cached = nil
+            var r: Result<Info, AskAPI.Failure>
+            if let ant = antPath {
+                // ant 登录成功会把这份设成电脑默认的登录：记下原来默认的，登完换回去
+                let active = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/anthropic/active_config")
+                let before = ((try? String(contentsOf: active, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                _ = run(ant, ["--profile", profile, "auth", "login"])
+                if !before.isEmpty, before != profile { _ = run(ant, ["profile", "activate", before]) }
+                r = fetch()
+            } else {
+                r = .failure(.init(text: noAnt))
+            }
+            cached = try? r.get()
+            DispatchQueue.main.async { done(r) }
+        }
+    }
+
+    /// 让 ant 给出这份登录的令牌（快到期会先续期；续不上它照样给旧的，所以自己再看一眼到期时间）
+    private static func fetch() -> Result<Info, AskAPI.Failure> {
+        guard let ant = antPath else { return .failure(.init(text: noAnt)) }
+        let out = run(ant, ["--profile", profile, "auth", "print-credentials"])
+        guard let obj = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
+              let tok = obj["access_token"] as? String, !tok.isEmpty else { return .failure(.init(text: notIn)) }
+        let exp = Date(timeIntervalSince1970: (obj["expires_at"] as? NSNumber)?.doubleValue ?? 0)
+        guard exp.timeIntervalSinceNow > 30 else { return .failure(.init(text: expired)) }
+        return .success(Info(token: tok, expires: exp, org: obj["organization_name"] as? String ?? "",
+                             workspace: obj["workspace_name"] as? String ?? ""))
+    }
+
+    /// 跑一下 ant，拿回它的输出
+    private static func run(_ path: String, _ args: [String]) -> Data {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"] { env[k] = nil }   // 这些会盖过登录，不让它们掺和
+        p.environment = env
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return Data() }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return data
+    }
 }
 
 final class AskStore: ObservableObject {
@@ -134,8 +228,20 @@ enum AskAPI {
 
     /// turns：一问一答轮流排，问的那句可以带几张图。回调在主线程
     static func ask(_ cfg: AskConfig, turns: [Turn], done: @escaping (Result<String, Failure>) -> Void) {
+        guard cfg.useLogin else { return send(cfg, turns: turns, token: nil, done: done) }
+        // 用 Claude 登录的：先找 ant 要一个能用的令牌
+        ClaudeLogin.token { r in
+            switch r {
+            case .success(let info): send(cfg, turns: turns, token: info.token, done: done)
+            case .failure(let f): DispatchQueue.main.async { done(.failure(f)) }
+            }
+        }
+    }
+
+    /// token：Claude 登录拿到的令牌；nil = 用自己填的密钥
+    private static func send(_ cfg: AskConfig, turns: [Turn], token: String?, done: @escaping (Result<String, Failure>) -> Void) {
         let key = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = token != nil ? "https://api.anthropic.com" : cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         var req: URLRequest
         var body: [String: Any]
@@ -144,7 +250,8 @@ enum AskAPI {
             guard let u = URL(string: base + "/v1/messages") else { return done(.failure(Failure(text: badURL))) }
             req = URLRequest(url: u)
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            req.setValue(key, forHTTPHeaderField: "x-api-key")
+            if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+            else { req.setValue(key, forHTTPHeaderField: "x-api-key") }
             let msgs: [[String: Any]] = turns.map { t in
                 guard t.mine, !t.images.isEmpty else { return ["role": t.mine ? "user" : "assistant", "content": t.text] }
                 var parts: [[String: Any]] = t.images.map {
@@ -174,10 +281,10 @@ enum AskAPI {
         req.httpMethod = "POST"
         req.timeoutInterval = 300
         req.setValue("application/json", forHTTPHeaderField: "content-type")
-        run(req, body, claude: cfg.isClaude, left: 3, done: done)
+        run(req, body, claude: cfg.isClaude, login: token != nil, left: 3, done: done)
     }
     /// 发出去等结果。联网搜索时间长了接口会先停一下（pause_turn）：把已有的内容原样带上接着要，最多接 3 次
-    private static func run(_ req: URLRequest, _ body: [String: Any], claude: Bool, left: Int, done: @escaping (Result<String, Failure>) -> Void) {
+    private static func run(_ req: URLRequest, _ body: [String: Any], claude: Bool, login: Bool, left: Int, done: @escaping (Result<String, Failure>) -> Void) {
         var r = req
         r.httpBody = try? JSONSerialization.data(withJSONObject: body)
         URLSession.shared.dataTask(with: r) { data, resp, err in
@@ -188,16 +295,17 @@ enum AskAPI {
                 msgs.append(["role": "assistant", "content": content])
                 var next = body
                 next["messages"] = msgs
-                return run(req, next, claude: claude, left: left - 1, done: done)
+                return run(req, next, claude: claude, login: login, left: left - 1, done: done)
             }
-            let result = parse(claude: claude, data: data, status: status, err: err)
+            if login, status == 401 { ClaudeLogin.forget() }
+            let result = parse(claude: claude, login: login, data: data, status: status, err: err)
             DispatchQueue.main.async { done(result) }
         }.resume()
     }
 
     private static var badURL: String { L("接口地址不对，到设置里检查一下", "The API address is not valid. Check it in Settings.", "La dirección de la API no es válida. Revísala en Ajustes.", "عنوان الواجهة غير صالح. تحقق منه في الإعدادات.") }
 
-    private static func parse(claude: Bool, data: Data?, status: Int, err: Error?) -> Result<String, Failure> {
+    private static func parse(claude: Bool, login: Bool, data: Data?, status: Int, err: Error?) -> Result<String, Failure> {
         if let err { return .failure(Failure(text: L("连不上接口：", "Can’t reach the API: ", "No se puede conectar con la API: ", "تعذّر الاتصال بالواجهة: ") + err.localizedDescription)) }
         let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         if status < 200 || status >= 300 {
@@ -207,6 +315,8 @@ enum AskAPI {
             if why.isEmpty, let data { why = String(String(decoding: data, as: UTF8.self).prefix(300)) }
             let head: String
             switch status {
+            case 401 where login: head = ClaudeLogin.expired
+            case 403 where login: head = L("这份 Claude 登录没有权限", "This Claude sign-in lacks permission", "Este inicio de sesión de Claude no tiene permiso", "تسجيل الدخول هذا إلى Claude بلا صلاحية")
             case 401, 403: head = L("密钥不对或没有权限", "The API key is wrong or lacks permission", "La clave de API es incorrecta o no tiene permiso", "مفتاح الواجهة غير صحيح أو بلا صلاحية")
             case 404: head = L("地址或模型名不对", "Wrong address or model name", "Dirección o nombre de modelo incorrectos", "العنوان أو اسم النموذج غير صحيح")
             case 429: head = L("问得太频繁或额度不够", "Too many requests, or out of quota", "Demasiadas solicitudes o sin cuota", "طلبات كثيرة جدًا أو لا يوجد رصيد")
@@ -750,8 +860,18 @@ struct AskSettings: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: $store.config.baseURL, prompt: Text(""))
-                SecureField(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"), text: $store.config.apiKey, prompt: Text(""))
+                if ClaudeLogin.antPath != nil {   // 没装 ant 的电脑不出现「用什么连」，只有地址和密钥
+                    Picker(L("用什么连", "Connect with", "Conectar con", "الاتصال عبر"), selection: $store.config.login) {
+                        Text(L("接口地址和密钥", "API address and key", "Dirección y clave de API", "عنوان الواجهة والمفتاح")).tag(false)
+                        Text(L("Claude 登录（不用密钥）", "Claude sign-in (no key)", "Inicio de sesión de Claude (sin clave)", "تسجيل الدخول إلى Claude (بلا مفتاح)")).tag(true)
+                    }
+                }
+                if store.config.useLogin {
+                    ClaudeLoginRow()
+                } else {
+                    TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: $store.config.baseURL, prompt: Text(""))
+                    SecureField(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"), text: $store.config.apiKey, prompt: Text(""))
+                }
                 TextField(L("模型", "Model", "Modelo", "النموذج"), text: $store.config.model, prompt: Text(""))
                 TextField(L("默认提问", "Default question", "Pregunta predeterminada", "السؤال الافتراضي"), text: $store.config.question, prompt: Text(AskConfig.defaultQuestion))
                 Toggle(L("联网搜索", "Web search", "Búsqueda web", "البحث في الويب"), isOn: $store.config.web)
@@ -759,12 +879,78 @@ struct AskSettings: View {
         } header: {
             Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
         } footer: {
-            if settings.data.askOn {
+            if settings.data.askOn && store.config.useLogin {
+                Text(L("Claude 登录：用 Anthropic 的命令行工具 ant 登录，浏览器里选好组织和工作区点授权，之后自己续期，不用密钥。模型填 Claude 的模型名，联网搜索直接能用",
+                       "Claude sign-in uses Anthropic’s ant command-line tool: pick your organization and workspace in the browser and authorize. It renews itself, no key needed. Enter a Claude model name; web search works directly",
+                       "El inicio de sesión de Claude usa la herramienta de línea de comandos ant de Anthropic: elige tu organización y espacio de trabajo en el navegador y autoriza. Se renueva solo, sin clave. Introduce un nombre de modelo de Claude; la búsqueda web funciona directamente",
+                       "يستخدم تسجيل الدخول إلى Claude أداة سطر الأوامر ant من Anthropic: اختر مؤسستك ومساحة العمل في المتصفح ثم امنح الإذن. يتجدد تلقائيًا بلا مفتاح. أدخل اسم نموذج Claude؛ والبحث في الويب يعمل مباشرة"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if settings.data.askOn {
                 Text(L("填你自己的 AI 服务，模型要能看图。ChatGPT、Gemini、DeepSeek 这类填到 /v1 这一层的地址；Claude 填 https://api.anthropic.com。联网搜索：Claude 直接支持，其他服务请选自带联网的模型",
                        "Enter your own AI service; the model must accept images. For ChatGPT, Gemini, DeepSeek and similar, use the address up to /v1; for Claude use https://api.anthropic.com. Web search works directly with Claude; with other services, pick a model that searches the web itself",
                        "Introduce tu propio servicio de IA; el modelo debe aceptar imágenes. Para ChatGPT, Gemini, DeepSeek y similares, la dirección hasta /v1; para Claude, https://api.anthropic.com. La búsqueda web funciona directamente con Claude; con otros servicios, elige un modelo que busque en la web",
                        "أدخل خدمة الذكاء الاصطناعي الخاصة بك؛ يجب أن يقبل النموذج الصور. لـ ChatGPT و Gemini و DeepSeek وما شابه اكتب العنوان حتى ‎/v1؛ ولـ Claude اكتب https://api.anthropic.com. البحث في الويب يعمل مباشرة مع Claude؛ ومع الخدمات الأخرى اختر نموذجًا يبحث في الويب بنفسه"))
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// 设置里「Claude 登录」那一行：登没登录、登的哪个组织和工作区，右边一个登录按钮
+struct ClaudeLoginRow: View {
+    @State private var status = ""
+    @State private var ok = false
+    @State private var everIn = false     // 登录过（过期了按钮写「重新登录」）
+    @State private var busy = false
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                if busy { ProgressView().controlSize(.small) }
+                Button(everIn ? L("重新登录…", "Sign In Again…", "Volver a iniciar sesión…", "إعادة تسجيل الدخول…") : L("登录…", "Sign In…", "Iniciar sesión…", "تسجيل الدخول…"), action: signIn)
+                    .disabled(busy || ClaudeLogin.antPath == nil)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Claude 登录", "Claude sign-in", "Inicio de sesión de Claude", "تسجيل الدخول إلى Claude"))
+                if !status.isEmpty {
+                    Text(status).font(.footnote).foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).textSelection(.enabled)
+                }
+            }
+        }
+        .onAppear(perform: check)
+    }
+
+    private func check() {
+        guard ClaudeLogin.antPath != nil else { return show(.failure(.init(text: ClaudeLogin.noAnt))) }
+        ClaudeLogin.token { r in DispatchQueue.main.async { show(r) } }
+    }
+
+    private func signIn() {
+        busy = true
+        ok = true
+        status = L("在浏览器里选好组织和工作区，点授权…", "In the browser, pick the organization and workspace, then authorize…", "En el navegador, elige la organización y el espacio de trabajo y autoriza…", "في المتصفح اختر المؤسسة ومساحة العمل ثم امنح الإذن…")
+        ClaudeLogin.signIn { r in
+            busy = false
+            show(r)
+        }
+    }
+
+    private func show(_ r: Result<ClaudeLogin.Info, AskAPI.Failure>) {
+        switch r {
+        case .success(let i):
+            ok = true
+            everIn = true
+            let ws = i.workspace.isEmpty ? L("没选工作区", "no workspace", "sin espacio de trabajo", "بلا مساحة عمل") : L("工作区 ", "workspace ", "espacio de trabajo ", "مساحة العمل ") + i.workspace
+            status = L("已登录：", "Signed in: ", "Sesión iniciada: ", "تم تسجيل الدخول: ") + i.org + " · " + ws
+        case .failure(let f):
+            ok = false
+            if f.text == ClaudeLogin.expired {
+                everIn = true
+                status = L("登录过期了，点右边「重新登录」", "Sign-in expired. Click Sign In Again", "La sesión caducó. Haz clic en Volver a iniciar sesión", "انتهت صلاحية تسجيل الدخول. انقر إعادة تسجيل الدخول")
+            } else {
+                everIn = false
+                status = f.text
             }
         }
     }

@@ -652,6 +652,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var dockDragApps: [AppInfo] = []   // 正在拖进程序坞的 App（一起拖的可以有好几个）
     private let launchedAt = Date()
     private var quickRelaunch = false       // 系统设置开了权限后让我们「退出并重新打开」：退出时不把程序坞、手势还回去，马上回来
+    private var updateRelaunch = false      // 刚自动更新完：同样马上回来（回来的是新版本）
     private var guideWindow: NSWindow?
     private var welcomeWindow: NSWindow?
 
@@ -786,6 +787,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             self?.refreshMenuIcon()
             self?.showGuideIfNeeded()
         }
+        // 刚自动更新过：删掉换下来的旧版本，告诉用户结果
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Updater.finishPending() }
+        #if UPDATE_TEST
+        UpdateTest.start()
+        #endif
         // 检查更新：开机后 1 分钟查一次，之后每 6 小时看一眼（一天最多真的去问一次 GitHub）
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.checkUpdates() }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
@@ -830,9 +836,30 @@ final class Controller: NSObject, NSApplicationDelegate {
         Controller.quit()
     }
 
-    /// 退出：设置里的页面、选 App 的窗口开着时系统会拦着不让退（装新版时旧的就一直不走），先关掉、等关好了再退
+    /// 自动更新已经把新版本换到原位：退出，马上打开新的。
+    /// 守护进程在就交给它（和开权限后的重新打开一样：程序坞图标、手势先不还，免得屏幕闪）；
+    /// 不在就照常退出、全部还给系统，退完由一行小命令打开新的
+    func relaunchForUpdate(app: String) {
+        if guardProcess?.isRunning == true {
+            updateRelaunch = true
+        } else {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"", app]
+            try? p.run()
+        }
+        Controller.quit()
+    }
+
+    /// 退出：提示窗口（「有新版本」这类）、设置里的页面、选 App 的窗口开着时系统会拦着不让退（装新版时旧的就一直不走），先关掉、等关好了再退
+    private static var modalTries = 0
     static func quit() {
-        if NSApp.modalWindow != nil { NSApp.abortModal() }
+        if NSApp.modalWindow != nil, modalTries < 40 {
+            modalTries += 1
+            NSApp.abortModal()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { quit() }
+            return
+        }
         let sheets = NSApp.windows.compactMap { w in w.attachedSheet.map { (w, $0) } }
         guard !sheets.isEmpty else { NSApp.terminate(nil); return }
         for (w, sheet) in sheets { w.endSheet(sheet) }
@@ -865,6 +892,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             quickRelaunch = settings || (settingsFront && path.hasPrefix("/System/") && !["loginwindow", "Finder", "Dock"].contains(name))
             if settingsFront && !quickRelaunch && !poweringOff { Store.log("系统设置开着时 \(name) 让启动台+ 退出，没当成权限重开（\(path)）") }
         }
+        if updateRelaunch { quickRelaunch = true }
         return .terminateNow
     }
     private static let settingsIDs: Set<String> = ["com.apple.systempreferences", "com.apple.Settings"]
@@ -3213,15 +3241,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func checkUpdates() {
-        Updater.autoCheck { [weak self] v in self?.offerUpdateWhenIdle(v) }
+        Updater.autoCheck { [weak self] r in self?.offerUpdateWhenIdle(r) }
     }
     /// 启动台开着时先不弹，关了再提醒
-    private func offerUpdateWhenIdle(_ v: String) {
+    private func offerUpdateWhenIdle(_ r: Updater.Release) {
         if visible {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.offerUpdateWhenIdle(v) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.offerUpdateWhenIdle(r) }
             return
         }
-        Updater.offer(v)
+        Updater.offer(r)
     }
 
     private func ask(_ title: String, _ info: String, _ ok: String) -> Bool {
@@ -3689,9 +3717,11 @@ enum GuardDog {
     private static var quitting = false          // 主程序说「正在退出」
     private static var clean = false             // 主程序说「都还好了」
     private static var gaveBack = false          // 卡住时已经先还给系统了
+    private static var appPath = ""              // 启动台+ 装在哪（一开始就记下：自动更新对调后，这个位置上是新版本）
 
     static func run(parent p: pid_t) -> Never {
         parent = p
+        appPath = Bundle.main.bundlePath
         listen()
         let src = DispatchSource.makeProcessSource(identifier: p, eventMask: .exit, queue: .main)
         src.setEventHandler { parentGone() }
@@ -3774,11 +3804,10 @@ enum GuardDog {
             giveBackGestures()
             // 系统要等守护进程也走了才算「已退出」、才会重新打开，守护进程又在等新的起来，两边互相等，结果谁也不开：
             // 所以这里自己马上开一个新的（-n：系统还当旧的没退完，不加就只是去激活那个已经没了的）
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-n", Bundle.main.bundlePath, "--args", "--relaunched"]
-            try? p.run()
-            waitForRelaunch(tries: 30)
+            reopen()
+            // 刚自动更新完：新版本第一次打开，多等一会儿（30 秒）；还没起来就换回旧版本
+            let updated = Updater.justSwapped
+            waitForRelaunch(tries: updated ? 60 : 30, canRollBack: updated)
             return
         }
         // 改键、程序坞图标、捏合手势：正常退出时主程序已经还过，这里再核对一遍（已经还好的不会再动，程序坞不会多重启）；
@@ -3822,23 +3851,46 @@ enum GuardDog {
         TrackpadHID.queue.sync { for (k, v) in vals where TrackpadHID.get(k) != v { TrackpadHID.set(k, v) } }
     }
 
-    private static func newOneRunning() -> Bool {
+    /// 别的启动台+（不算自己和原来的主程序；进程真的还在才算）
+    private static func otherOnes() -> [NSRunningApplication] {
         let me = Bundle.main.bundleIdentifier ?? "com.py.qidongtai"
-        return NSRunningApplication.runningApplications(withBundleIdentifier: me)
-            .contains { $0.processIdentifier != getpid() && $0.processIdentifier != parent && !$0.isTerminated }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: me).filter {
+            let pid = $0.processIdentifier
+            return pid != getpid() && pid != parent && !$0.isTerminated && kill(pid, 0) == 0
+        }
+    }
+    private static func newOneRunning() -> Bool { !otherOnes().isEmpty }
+
+    /// 打开一个新的启动台+（-n：系统还当旧的没退完，不加就只是去激活那个已经没了的）
+    private static func reopen() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = ["-n", appPath, "--args", "--relaunched"]
+        try? p.run()
     }
 
-    /// 为了权限重新打开：守护进程已经开了新的，最多等 15 秒，起来了就交给它；没起来就全部还给系统
-    private static func waitForRelaunch(tries: Int) {
-        if newOneRunning() { exit(0) }
+    /// 为了权限、自动更新重新打开：守护进程已经开了新的，最多等 15 秒，起来了就交给它；没起来就全部还给系统。
+    /// 刚自动更新完：新版本打开 2 秒后会删掉「刚换好」的记录，删了才算起来了（打不开的新版本也会在列表里闪一下，光看在不在会被骗）；
+    /// 30 秒还没删：把卡在半路的新版本结束掉，旧版本换回原位再开一次
+    private static func waitForRelaunch(tries: Int, canRollBack: Bool = false) {
+        if canRollBack ? Updater.pending == nil : newOneRunning() { exit(0) }
         guard tries > 0 else {
+            if canRollBack {
+                for a in otherOnes() { a.forceTerminate() }
+            }
+            if canRollBack, Updater.rollback() != nil {
+                Store.log("自动更新换上的新版本没能打开，守护进程已换回旧版本并重新打开")
+                reopen()
+                waitForRelaunch(tries: 30)
+                return
+            }
             KeyRemap.restoreIfOn()
             restoreDock()
-            Store.log("启动台+ 为了权限退出后没有重新打开，守护进程已把 ⌘Tab、⌘空格、改键、手势、程序坞还给系统")
+            Store.log("启动台+ 退出后没有重新打开，守护进程已把 ⌘Tab、⌘空格、改键、手势、程序坞还给系统")
             checkDock(tries: 3) { exit(0) }
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { waitForRelaunch(tries: tries - 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { waitForRelaunch(tries: tries - 1, canRollBack: canRollBack) }
     }
 
     /// 崩溃时系统几秒内会写一份崩溃报告，强制退出没有：最多等 8 秒看有没有（系统的这时已经还回去了）
@@ -3896,6 +3948,15 @@ enum GuardDog {
         if dock { PinchGesture.setDockGesture(true) }
         if tile || dock { DockTile.restartDock() }
     }
+}
+
+// 打包时自查：`QiDongTai --verify-update 某个.app`，用自动更新同一套办法核对签名（通过退出码是 0）
+if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--verify-update" {
+    if let why = Updater.problem(URL(fileURLWithPath: CommandLine.arguments[2])) {
+        print(why)
+        exit(1)
+    }
+    exit(0)
 }
 
 if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--guard", let parent = pid_t(CommandLine.arguments[2]) {

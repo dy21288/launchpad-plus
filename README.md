@@ -21,7 +21,7 @@
 - **键盘映射**：任意键换成别的键
 - **随时还原**：退出启动台+ 就全部还给系统；只联网检查更新，不收集数据
 
-**安装**：下载 `.dmg`，把「启动台+」拖进「应用程序」。提示「无法验证开发者」时，到「系统设置 → 隐私与安全性」点「仍要打开」。
+**安装**：下载 `.dmg`，把「启动台+」拖进「应用程序」。提示「无法验证开发者」时，到「系统设置 → 隐私与安全性」点「仍要打开」。以后有新版本会提醒，点一下「更新」就自动装好。
 
 ---
 
@@ -35,7 +35,7 @@ Launchpad is back on your Mac, with ⌘Tab switching and ⌘Space search.
 - **Key mapping**: turn any key into another
 - Quit to undo everything. No data collection.
 
-**Install:** drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway.
+**Install:** download the `.dmg` and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. New versions install with one click.
 
 ---
 
