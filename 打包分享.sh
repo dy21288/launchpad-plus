@@ -207,7 +207,7 @@ Launchpad is back on your Mac, with ⌘Tab, ⌘Space search, Recent Copies (⌥V
 
 **Install:** download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. Later versions install with one click. Quit to undo everything. No data collection.
 
-[README](https://github.com/$LOGIN/$REPO#readme) · vrv@live.com
+[README](https://github.com/$LOGIN/$REPO#readme) · vrv@live.com · [小红书 RedNote](https://xhslink.com/o/tfHVjSbABg)
 NOTES
 )"
 fi

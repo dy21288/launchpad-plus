@@ -918,6 +918,9 @@ enum Permissions {
 
 enum Support {
     static let email = "vrv@live.com"
+    static let github = URL(string: "https://github.com/dy21288/launchpad-plus")!
+    /// 小红书主页：填上才显示这一行
+    static let rednote: (name: String, url: URL)? = ("DY", URL(string: "https://xhslink.com/o/tfHVjSbABg")!)
     /// 捐赠收 USDT：每个网络一个地址（选错网络转不过来）
     static let wallets: [(network: String, address: String)] = [
         ("TRON (TRC20)", "TTWJoriohELeJHr8bcDPHYn15HrZa3faCk"),
@@ -988,7 +991,7 @@ struct DonateSections: View {
     }
 }
 
-/// 设置里「关于」那一栏：版本和检查更新、功能说明、反馈
+/// 设置里「关于」那一栏：版本和检查更新、联系方式、功能说明
 struct AboutSections: View {
     let controller: Controller
     @ObservedObject private var status = SettingsStatus.shared
@@ -1024,6 +1027,34 @@ struct AboutSections: View {
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Section {
+            LabeledContent {
+                Button(L("打开", "Open", "Abrir", "فتح")) { NSWorkspace.shared.open(Support.github) }
+            } label: {
+                contactLabel("GitHub", "dy21288/launchpad-plus")
+            }
+            if let r = Support.rednote {
+                LabeledContent {
+                    Button(L("打开", "Open", "Abrir", "فتح")) { NSWorkspace.shared.open(r.url) }
+                } label: {
+                    contactLabel(L("小红书", "RedNote", "RedNote", "RedNote"), r.name)
+                }
+            }
+            LabeledContent {
+                Button(emailCopied ? L("已拷贝 ✓", "Copied ✓", "Copiado ✓", "تم النسخ ✓") : L("拷贝邮箱", "Copy Email", "Copiar correo", "نسخ البريد الإلكتروني")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(Support.email, forType: .string)
+                    emailCopied = true
+                }
+            } label: {
+                contactLabel(L("邮箱", "Email", "Correo", "البريد الإلكتروني"), Support.email)
+            }
+        } header: {
+            Text(L("联系方式", "Contact", "Contacto", "التواصل"))
+        } footer: {
+            Text(L("遇到问题或想要新功能，欢迎来找我。", "Found a problem or want a new feature? Get in touch.", "¿Algún problema o quieres una función nueva? Escríbeme.", "هل واجهت مشكلة أو تريد ميزة جديدة؟ تواصل معي."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Section {
             ForEach(Controller.guide, id: \.self) { sec in
                 VStack(alignment: .leading, spacing: 3) {
                     Text(sec.title).font(.headline)
@@ -1036,20 +1067,12 @@ struct AboutSections: View {
         } header: {
             Text(L("功能说明", "Guide", "Guía", "الدليل"))
         }
-        Section {
-            HStack(spacing: 12) {
-                Text(L("遇到问题或想要新功能，欢迎发邮件到 ", "Found a problem or want a new feature? Email ", "¿Algún problema o quieres una función nueva? Escribe a ", "هل واجهت مشكلة أو تريد ميزة جديدة؟ راسلنا على ") + Support.email)
-                    .foregroundStyle(.secondary).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button(emailCopied ? L("已拷贝 ✓", "Copied ✓", "Copiado ✓", "تم النسخ ✓") : L("拷贝邮箱", "Copy Email", "Copiar correo", "نسخ البريد الإلكتروني")) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(Support.email, forType: .string)
-                    emailCopied = true
-                }
-            }
-        } header: {
-            Text(L("反馈", "Feedback", "Comentarios", "الملاحظات"))
+    }
+
+    private func contactLabel(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(detail).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
         }
     }
 

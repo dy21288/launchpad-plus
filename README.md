@@ -41,7 +41,7 @@ Launchpad is back on your Mac, with ⌘Tab switching and ⌘Space search.
 
 ## 反馈 · Feedback
 
-vrv@live.com
+vrv@live.com · 小红书 RedNote：[DY](https://xhslink.com/o/tfHVjSbABg)
 
 ## 捐赠 · Donate
 
