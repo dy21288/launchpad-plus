@@ -811,6 +811,16 @@ final class Controller: NSObject, NSApplicationDelegate {
             DockControl.dockRestarted()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self?.refreshMenuIcon() }
         }
+        // 从设置里点「在系统设置中管理…」过去之后，每次离开系统设置都把菜单栏图标重放一次，系统设置退出为止：
+        // 在别处打开过带图标的一份的电脑上，在「菜单栏」里拨启动台+ 的开关不会马上生效，重放时系统才按开关来（重放会闪一下，所以平时不做）
+        for name in [NSWorkspace.didDeactivateApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] n in
+                guard let self, self.menuIconRecheck,
+                      (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.apple.systempreferences" else { return }
+                if name == NSWorkspace.didTerminateApplicationNotification { self.menuIconRecheck = false }
+                self.refreshMenuIcon()
+            }
+        }
         lastOtherApp = NSWorkspace.shared.frontmostApplication
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
             guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
@@ -3491,6 +3501,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     // MARK: 菜单栏右上角的小图标：不用打开启动台也能进设置（显示不显示由系统设置的「菜单栏」管）
 
     private var statusItem: NSStatusItem?
+    /// 设置里点过「在系统设置中管理…」：离开系统设置时菜单栏图标要重放
+    var menuIconRecheck = false
 
     static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
@@ -3530,6 +3542,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func makeStatusItem() {
+        // 没装进「应用程序」的不放图标：在别处（安装盘、下载、临时文件夹）放过一次，
+        // 系统设置「菜单栏」里的开关就只认那一份，装好的这份拨了没反应
+        guard inApplications else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Self.statusIcon()
         item.button?.toolTip = Lang.app

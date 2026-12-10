@@ -714,6 +714,7 @@ struct SettingsPaneView: View {
                                                                          set: { status.setLogin($0) }))
                 LabeledContent(L("菜单栏图标", "Menu bar icon", "Icono de la barra de menús", "أيقونة شريط القوائم")) {
                     Button(L("在系统设置中管理…", "Manage in System Settings…", "Gestionar en Ajustes del Sistema…", "الإدارة في إعدادات النظام…")) {
+                        controller.menuIconRecheck = true
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.ControlCenter-Settings.extension")!)
                     }
                 }
