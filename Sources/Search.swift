@@ -35,12 +35,12 @@ enum SpotKind: String, CaseIterable, Identifiable {
     var note: String {
         switch self {
         case .settings: return L("设置页和里面的选项，比如「蓝牙」「触控板」「不活跃时关闭显示器」", "Settings pages and the options inside them, like “Bluetooth” or “Turn display off when inactive”", "Páginas de ajustes y sus opciones, como “Bluetooth” o “Apagar la pantalla en inactividad”", "صفحات الإعدادات والخيارات داخلها، مثل «Bluetooth» أو «إيقاف الشاشة عند عدم النشاط»")
-        case .commands: return L("打「锁屏」「睡眠」「重启」「关机」「退出登录」「清空废纸篓」「深色模式」「屏保」「静音」「推出磁盘」「强制退出」回车就执行；打「退出 微信」这样退出正开着的 App；重启、关机、退出登录、清空废纸篓会先问一下", "Type “Lock Screen”, “Sleep”, “Restart”, “Shut Down”, “Log Out”, “Empty Trash”, “Dark Mode”, “Screen Saver”, “Mute”, “Eject” or “Force Quit” and press Return; type “Quit Safari” to quit a running app. Restart, Shut Down, Log Out and Empty Trash ask first", "Escribe “Bloquear pantalla”, “Reposo”, “Reiniciar”, “Apagar”, “Cerrar sesión”, “Vaciar Papelera”, “Modo oscuro”, “Salvapantallas”, “Silenciar”, “Expulsar” o “Forzar salida” y pulsa Retorno; escribe “Cerrar Safari” para salir de una app abierta. Reiniciar, Apagar, Cerrar sesión y Vaciar Papelera preguntan antes", "اكتب «قفل الشاشة» أو «إسكات» أو «إعادة التشغيل» أو «إيقاف التشغيل» أو «تسجيل الخروج» أو «إفراغ سلة المهملات» أو «الوضع الداكن» أو «شاشة التوقف» أو «كتم الصوت» أو «إخراج» أو «فرض الإنهاء» ثم اضغط زر الرجوع؛ واكتب «إنهاء Safari» لإنهاء تطبيق مفتوح. إعادة التشغيل وإيقاف التشغيل وتسجيل الخروج وإفراغ سلة المهملات تسأل أولًا")
-        case .calc: return L("输入算式直接出结果，比如 12*3+5、(1+2)^3、15%；也能换算单位，比如 5km、100斤、30°C、1.5GB、5公里是多少英里", "Type a sum to see the answer, like 12*3+5, (1+2)^3 or 15%. Also converts units, like 5km, 30°C, 1.5GB or 5 km to mi", "Escribe una operación para ver el resultado, como 12*3+5, (1+2)^3 o 15%. También convierte unidades, como 5km, 30°C, 1.5GB o 5 km a mi", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو (1+2)^3 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C أو 1.5GB")
+        case .commands: return L("打「锁屏」「关机」「清空废纸篓」「深色模式」这类回车就执行，打「退出 微信」退出 App；关机这类会先问", "Type “Lock Screen”, “Shut Down”, “Empty Trash”, “Dark Mode” and the like, then Return; type “Quit Safari” to quit an app. Shut Down and the like ask first", "Escribe “Bloquear pantalla”, “Apagar”, “Vaciar Papelera”, “Modo oscuro” y similares, y pulsa Retorno; escribe “Cerrar Safari” para salir de una app. Apagar y similares preguntan antes", "اكتب «قفل الشاشة» أو «إيقاف التشغيل» أو «إفراغ سلة المهملات» أو «الوضع الداكن» وما شابه ثم اضغط زر الرجوع؛ واكتب «إنهاء Safari» لإنهاء تطبيق. إيقاف التشغيل وما شابه تسأل أولًا")
+        case .calc: return L("算式直接出结果（12*3+5、15%），也能换算单位（5km、100斤、30°C）", "Type a sum to see the answer, like 12*3+5 or 15%. Also converts units, like 5km or 30°C", "Escribe una operación para ver el resultado, como 12*3+5 o 15%. También convierte unidades, como 5km o 30°C", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C")
         case .dict: return L("输入一个词，显示词典里的解释", "Type a word to see its definition", "Escribe una palabra para ver su definición", "اكتب كلمة لترى معناها")
         case .local: return L("电脑里的文件和文件夹（系统资料库、隐藏文件、缓存这些不算）", "Files and folders on this Mac (not system library, hidden or cache files)", "Archivos y carpetas de este Mac (sin bibliotecas del sistema, archivos ocultos ni cachés)", "الملفات والمجلدات على هذا الـ Mac (دون مكتبات النظام أو الملفات المخفية أو ملفات التخزين المؤقت)")
         case .cloud: return L("iCloud 云盘里的文件和文件夹", "Files and folders in iCloud Drive", "Archivos y carpetas de iCloud Drive", "الملفات والمجلدات في iCloud Drive")
-        case .web: return L("「在网上搜索」那一行（在文件上面），用默认浏览器自己设的搜索引擎；打的是网址（比如 github.com）就直接打开", "The “Search the web” row (above files), using your default browser’s search engine. Typing an address like github.com opens it directly", "La fila “Buscar en la web” (encima de los archivos), con el buscador de tu navegador predeterminado. Si escribes una dirección como github.com, se abre directamente", "سطر «البحث في الويب» (فوق الملفات) بمحرك البحث في متصفحك الافتراضي. وإذا كتبت عنوانًا مثل github.com يُفتح مباشرة")
+        case .web: return L("用默认浏览器的搜索引擎搜；打网址（比如 github.com）直接打开", "Uses your default browser’s search engine; typing an address like github.com opens it directly", "Usa el buscador de tu navegador predeterminado; si escribes una dirección como github.com, se abre directamente", "يستخدم محرك البحث في متصفحك الافتراضي؛ وإذا كتبت عنوانًا مثل github.com يُفتح مباشرة")
         case .shortcuts: return L("按名字找快捷指令，回车运行", "Find shortcuts by name; Return runs them", "Busca atajos por nombre; Retorno los ejecuta", "ابحث عن الاختصارات بالاسم، وزر الرجوع يشغّلها")
         case .contacts: return L("名字、拼音首字母、电话、邮箱、公司", "Names, phone numbers, emails and companies", "Nombres, teléfonos, correos y empresas", "الأسماء وأرقام الهواتف والبريد والشركات")
         case .notes: return L("标题和正文（上了锁的只搜标题）", "Titles and text (locked notes: titles only)", "Títulos y texto (notas bloqueadas: solo títulos)", "العناوين والنص (الملاحظات المقفلة: العناوين فقط)")
@@ -1214,10 +1214,10 @@ struct SearchSettingsSections: View {
         } header: {
             Text(L("App 里的内容", "Inside Apps", "Dentro de las apps", "داخل التطبيقات"))
         } footer: {
-            Text(L("备忘录、信息、邮件、Safari 要「完全磁盘访问权限」：点「去允许」，在打开的页面里打开「启动台+」的开关（列表里没有就点 ＋，在「应用程序」里选它）。都只在本机读取，不上传。",
-                   "Notes, Messages, Mail and Safari need Full Disk Access: click “Allow” and turn on Launchpad+ in the page that opens (if it isn’t listed, click + and choose it in Applications). Everything is read on this Mac only.",
-                   "Notas, Mensajes, Mail y Safari necesitan Acceso total al disco: haz clic en “Permitir” y activa Launchpad+ en la página que se abre (si no aparece, haz clic en + y elígelo en Aplicaciones). Todo se lee solo en este Mac.",
-                   "تحتاج الملاحظات والرسائل والبريد وSafari إلى الوصول الكامل إلى القرص: انقر «السماح» وفعّل \u{2066}Launchpad+\u{2069} في الصفحة التي تُفتح (إن لم يكن في القائمة فانقر + واختره من التطبيقات). كل شيء يُقرأ على هذا الـ Mac فقط."))
+            Text(L("备忘录、信息、邮件、Safari 要「完全磁盘访问权限」：点「去允许」，打开「启动台+」的开关（没有就点 ＋ 加进去）。只在本机读取。",
+                   "Notes, Messages, Mail and Safari need Full Disk Access: click “Allow” and turn on Launchpad+ (if it isn’t listed, add it with +). Read on this Mac only.",
+                   "Notas, Mensajes, Mail y Safari necesitan Acceso total al disco: haz clic en “Permitir” y activa Launchpad+ (si no aparece, añádelo con +). Solo se lee en este Mac.",
+                   "تحتاج الملاحظات والرسائل والبريد وSafari إلى الوصول الكامل إلى القرص: انقر «السماح» وفعّل \u{2066}Launchpad+\u{2069} (إن لم يكن في القائمة فأضفه بـ +). يُقرأ على هذا الـ Mac فقط."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Section {
@@ -1231,7 +1231,7 @@ struct SearchSettingsSections: View {
         Section {
             VStack(spacing: 0) {
                 if keys.isEmpty {
-                    Text(L("没有。点 ＋ 添加（可以一次选好几个），或在启动台的图标上点右键选「搜索时不显示」", "None. Click + to add (you can pick several at once), or right-click an app icon in Launchpad and choose “Hide from Search”", "Ninguna. Haz clic en + para añadir (puedes elegir varias a la vez) o haz clic derecho en el icono de una app en Launchpad y elige “Ocultar en la búsqueda”", "لا شيء. انقر + للإضافة (يمكنك اختيار عدة تطبيقات معًا)، أو انقر بزر الماوس الأيمن على أيقونة تطبيق في Launchpad واختر «إخفاء من البحث»"))
+                    Text(L("没有。点 ＋ 添加，或在启动台的图标上右键选「搜索时不显示」", "None. Click + to add, or right-click an app icon in Launchpad and choose “Hide from Search”", "Ninguna. Haz clic en + para añadir o haz clic derecho en el icono de una app en Launchpad y elige “Ocultar en la búsqueda”", "لا شيء. انقر + للإضافة، أو انقر بزر الماوس الأيمن على أيقونة تطبيق في Launchpad واختر «إخفاء من البحث»"))
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 } else {
@@ -1284,8 +1284,8 @@ struct SearchSettingsSections: View {
         } header: {
             Text(L("搜索时不显示这些 App", "Never Show These Apps in Search", "No mostrar nunca estas apps en la búsqueda", "عدم إظهار هذه التطبيقات في البحث أبدًا"))
         } footer: {
-            Text(L("⌘A 全选，按住 ⌘ 点选多个、按住 ⇧ 连选一段，再点 －（或按删除键）一起移除。搜索时不出现，⌘Tab 照常显示；启动台里也照常显示，点「默认布局」「自适应布局」时会收进「其他工具」「其他」文件夹。",
-                   "Press ⌘A to select all, hold ⌘ to select several or ⇧ to select a range, then click − (or press Delete). They disappear from search but still show in ⌘Tab and Launchpad; Default Layout and Arrange by Use put them in the “Other Tools” / “Other” folder.", "Pulsa ⌘A para seleccionar todo, mantén ⌘ para elegir varias o ⇧ para un rango, y haz clic en − (o pulsa Suprimir). Desaparecen de la búsqueda pero siguen en ⌘Tab y en Launchpad; Disposición predeterminada y Ordenar por uso las meten en la carpeta “Otras herramientas” / “Otros”.", "اضغط \u{2066}⌘A\u{2069} لتحديد الكل، أو استمر بالضغط على ⌘ لتحديد عدة عناصر أو ⇧ لتحديد نطاق، ثم انقر − (أو اضغط حذف). تختفي من البحث لكنها تبقى في \u{2066}⌘Tab\u{2069} وفي Launchpad، ويضعها «الترتيب الافتراضي» و«الترتيب حسب الاستخدام» في مجلد «أدوات أخرى» / «أخرى»."))
+            Text(L("可以多选（⌘A 全选），点 － 一起移除。只是搜索时不出现，启动台和 ⌘Tab 照常显示。",
+                   "Select several (⌘A for all) and click − to remove them. They only disappear from search; Launchpad and ⌘Tab still show them.", "Puedes seleccionar varias (⌘A para todas) y quitarlas con −. Solo desaparecen de la búsqueda; Launchpad y ⌘Tab las siguen mostrando.", "يمكنك تحديد عدة عناصر (\u{2066}⌘A\u{2069} للكل) وإزالتها بـ −. تختفي من البحث فقط، وتبقى في Launchpad و\u{2066}⌘Tab\u{2069}."))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         extSection
@@ -1297,7 +1297,7 @@ struct SearchSettingsSections: View {
         return Section {
             VStack(spacing: 0) {
                 if exts.isEmpty {
-                    Text(L("没有。在下面输入后缀（比如 py）加进来，或在搜索结果里的文件上点右键选「搜索时不显示 .py 文件」", "None. Type an extension below (like py), or right-click a file in search results and choose “Hide .py Files from Search”", "Ninguna. Escribe una extensión abajo (como py) o haz clic derecho en un archivo de los resultados y elige “Ocultar archivos .py en la búsqueda”", "لا شيء. اكتب امتدادًا في الأسفل (مثل py)، أو انقر بزر الماوس الأيمن على ملف في النتائج واختر «إخفاء ملفات ‎.py من البحث»"))
+                    Text(L("没有。在下面输入后缀（比如 py），或在搜索结果的文件上右键选「搜索时不显示 .py 文件」", "None. Type an extension below (like py), or right-click a file in search results and choose “Hide .py Files from Search”", "Ninguna. Escribe una extensión abajo (como py) o haz clic derecho en un archivo de los resultados y elige “Ocultar archivos .py en la búsqueda”", "لا شيء. اكتب امتدادًا في الأسفل (مثل py)، أو انقر بزر الماوس الأيمن على ملف في النتائج واختر «إخفاء ملفات ‎.py من البحث»"))
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 } else {

@@ -49,6 +49,14 @@ enum PinchGesture {
     /// 最近 1.5 秒内有三根以上手指放在触控板上（刚才切桌面是不是用手势滑的）
     private static var lastMultiAt: CFTimeInterval = 0
     static var recentMultiFinger: Bool { lock.lock(); defer { lock.unlock() }; return CACurrentMediaTime() - lastMultiAt < 1.5 }
+    /// 捏合 / 张开那一下结束后，手指还一直留在触控板上（一次都没全抬起来过）。
+    /// 抬起来的那一刻就记下：收到一帧没有触点，或者隔了 0.1 秒以上才又有触点
+    private static var lastLiftAt: CFTimeInterval = 0
+    private static var pinchEndAt: CFTimeInterval = 0
+    static var heldSincePinch: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return lastLiftAt < pinchEndAt && CACurrentMediaTime() - lastTouchAt < 0.1
+    }
 
     private static let callback: Callback = { _, data, count, time, _ in
         PinchGesture.frame(data, Int(count), time)
@@ -139,14 +147,19 @@ enum PinchGesture {
             ys.append(base.load(fromByteOffset: 36, as: Float.self))
         }
         let n = xs.count
+        let now = CACurrentMediaTime()
+        lock.lock()
         if n > 0 {
-            lock.lock()
-            lastTouchAt = CACurrentMediaTime()
-            if n >= 3 { lastMultiAt = lastTouchAt }
-            lock.unlock()
+            if now - lastTouchAt > 0.1 { lastLiftAt = now }   // 隔了一会儿才又有触点：中间抬起过
+            lastTouchAt = now
+            if n >= 3 { lastMultiAt = now }
+        } else if lastLiftAt < lastTouchAt {
+            lastLiftAt = now   // 手指全抬起来了
         }
+        lock.unlock()
         if n < 3 {
             if tracking && reported {
+                lock.lock(); pinchEndAt = now; lock.unlock()
                 let v = lastValue, vel = velocity, t = DispatchTime.now().uptimeNanoseconds
                 DispatchQueue.main.async { stale(t) ? onEnd?(0, 0) : onEnd?(v, vel) }   // 过时的当作没捏够：打开一半的收回去
             }

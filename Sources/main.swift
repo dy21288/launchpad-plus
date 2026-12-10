@@ -598,6 +598,64 @@ enum SiriAI {
     }
 }
 
+/// 双指下拉叫出 Siri AI / Siri 以后，这一下剩下的滑动（手指还没抬时接着滑、松手后的惯性）全吞掉，
+/// 不让启动台让开后露出来的窗口跟着滚（一次下拉就是一次功能，要滚内容得先抬手）。
+/// 手指抬起来重新放上去（新的一下）、或者转普通鼠标滚轮，就照常滚；万一一直没等到，停 2 秒没动静也放开。
+/// 手指刚往下动时先备好（prepare），拉够那一下只是打开开关，不拖慢叫出 Siri AI
+enum ScrollEater {
+    private static var tap: CFMachPort?
+    private static let lock = NSLock()
+    private static var on = false
+    private static var last: CFTimeInterval = 0
+
+    static func prepare() {
+        lock.lock(); defer { lock.unlock() }
+        guard tap == nil, AXIsProcessTrusted() else { return }
+        guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                        eventsOfInterest: CGEventMask(1 << CGEventType.scrollWheel.rawValue),
+                                        callback: { _, type, e, _ in ScrollEater.handle(type, e) }, userInfo: nil) else { return }
+        CGEvent.tapEnable(tap: t, enable: false)   // 平时关着，不经手任何滑动
+        let src = CFMachPortCreateRunLoopSource(nil, t, 0)
+        let th = Thread {   // 单独一个线程：启动台淡出动画那会儿主线程忙，滑动别被卡住
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
+            CFRunLoopRun()
+        }
+        th.name = "启动台+ 吞滑动"
+        th.qualityOfService = .userInteractive
+        th.start()
+        tap = t
+    }
+
+    static func start() {
+        prepare()
+        lock.lock(); defer { lock.unlock() }
+        guard let tap else { return }
+        on = true
+        last = CACurrentMediaTime()
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    private static func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
+        let pass = Unmanaged.passUnretained(e)
+        lock.lock(); defer { lock.unlock() }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if on, let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return pass
+        }
+        guard type == .scrollWheel, on else { return pass }
+        let phase = e.getIntegerValueField(.scrollWheelEventScrollPhase)        // 1 开始、128 手指刚放上
+        let momentum = e.getIntegerValueField(.scrollWheelEventMomentumPhase)   // 松手后的惯性
+        let now = CACurrentMediaTime()
+        if phase == 1 || phase == 128 || (phase == 0 && momentum == 0) || now - last > 2 {
+            on = false
+            if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+            return pass
+        }
+        last = now
+        return nil
+    }
+}
+
 final class Controller: NSObject, NSApplicationDelegate {
     let settings = AppSettings.shared
     lazy var state = LauncherState(settings: settings)
@@ -625,13 +683,16 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var longPressTimer: Timer?
     private var scrollAccum: CGFloat = 0
     private var swipeVel = VelocityTracker()
-    /// 这一下双指滑动是什么：还没看出来 / 翻页 / 上下滑（往下拉够了就打开 Siri AI）/ 最近拷贝开着时上下滑（往下拉收起）/ 滑完了（剩下的不管）
-    private enum SwipeKind { case undecided, page, pull, fold, done }
+    /// 这一下双指滑动是什么：还没看出来 / 翻页 / 上下滑（往下拉够了就打开 Siri AI）/ 最近拷贝开着时上下滑（往下拉收起）/
+    /// 滑完了（剩下的不管）/ 启动台正在打开那会儿开始的（先不管，接着滑出一段才算数）
+    private enum SwipeKind { case undecided, page, pull, fold, done, held }
     private var swipeKind = SwipeKind.undecided
-    /// 启动台正在打开 / 关闭：手势还没走完、捏合的手指还没全抬起来，或者刚打开不到 0.35 秒。
-    /// 这时开始的双指滑（下拉开 Siri AI，左右翻页）整段不管，免得手指抬起时顺带滑一下就误触发
+    private var swipeBeganAt: TimeInterval = 0
+    /// 启动台正在打开 / 关闭：手势还没走完、捏合的手指还留在触控板上没抬起来过，或者刚打开不到 0.35 秒。
+    /// 这时开始的双指滑（下拉开 Siri AI，左右翻页）先不管，免得手指抬起时顺带滑一下就误触发；
+    /// 接着滑了 0.1 秒以上、24 点以上，是故意滑的，从那里开始照常算
     private var settling: Bool {
-        interactive != nil || SwipeGuard.isOn(.pinch) || Date().timeIntervalSince(shownAt) < 0.35
+        interactive != nil || PinchGesture.heldSincePinch || Date().timeIntervalSince(shownAt) < 0.35
     }
     private var swipeSum = CGPoint.zero   // 这一下手指走了多远（手指方向，往右、往下为正）
     /// 最近拷贝没滑够就松手：列表弹回去，冲过头再弹一两下才停；开了「减弱动态效果」就不弹
@@ -1264,6 +1325,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 下拉算数：交给 Siri AI
     private func pullDone() {
+        ScrollEater.start()   // 叫出来这一下就结束了：手指没抬时接着滑、松手后的惯性都不让别的窗口滚
         askSiri(state.searching ? state.query : nil)   // 搜索框里有字：直接拿去问 Siri AI
     }
 
@@ -1274,6 +1336,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 往下甩得快（每秒 300 点以上）时拉过 8 点就叫，不用等到门槛
     private func pullFollow(_ y: CGFloat, _ v: CGFloat, trigger: CGFloat = 14) -> Bool {
         guard y > 0 else { return false }
+        ScrollEater.prepare()
         warmSiri()
         guard y > trigger || (y > 8 && v > 300) else { return false }
         pullDone()
@@ -1566,6 +1629,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         SwipeGuard.engage()   // 开着时系统的四指上下滑先关掉，张开手势关的时候不会误开调度中心（左右滑不关，三指不碰）
         shownAt = Date()
         swipeKind = .done   // 打开前就开始的双指滑（在别的 App 里滑到一半）不算启动台的，等下一次重新放手指
+        startScrollWatch()
         desktopShownAt = nil
         // 从程序坞点开时系统已经先把启动台+ 切到前台了，所以用「最近一个别的 App」。
         // 键盘在 Siri AI 上（正在跟它对话）时打开的：记一笔，退出启动台时它的对话页面还浮着就还给它，不然回到它之前那个 App
@@ -1780,6 +1844,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         closePreview(refocus: false)
         visible = false
         interactive = nil
+        stopScrollWatch()
         pullArmed = false
         coolSiri()
         hiddenAt = Date()
@@ -2412,6 +2477,66 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: 发给了程序坞、菜单栏的双指滑
+    // 程序坞有一个铺满全屏的窗口盖在启动台上面（鼠标停在程序坞上时滑动发给它），从调度中心点开启动台后调度中心的全屏挡板也可能盖在上面，菜单栏也在上面，
+    // 启动台收不到：启动台开着时顺带看一眼发给别的程序的滑动，是发给这两处的照常算启动台的。
+    // 发给了别的窗口、左右滑了一大段没翻成页的，记一条日志
+
+    private var scrollWatch: Any?
+    private var foreignMine = false   // 这一下发给了程序坞 / 菜单栏：算启动台的
+    private var foreignSum: CGFloat = 0
+    private var foreignWho = ""
+    private var foreignLoggedAt = Date.distantPast
+
+    private func startScrollWatch() {
+        guard scrollWatch == nil else { return }
+        scrollWatch = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel) { [weak self] e in self?.foreignScroll(e) }
+    }
+    private func stopScrollWatch() {
+        if let w = scrollWatch { NSEvent.removeMonitor(w) }
+        scrollWatch = nil
+        foreignMine = false
+    }
+
+    private func foreignScroll(_ e: NSEvent) {
+        guard visible, e.hasPreciseScrollingDeltas, e.momentumPhase.isEmpty, !e.phase.isEmpty else { return }
+        if e.phase.contains(.mayBegin) || e.phase.contains(.began) {
+            (foreignMine, foreignWho) = sentToBars(e)
+            foreignSum = 0
+        }
+        if foreignMine { scroll(e); return }
+        foreignSum += e.scrollingDeltaX
+        if e.phase.contains(.ended), abs(foreignSum) > 60, Date().timeIntervalSince(foreignLoggedAt) > 30 {
+            foreignLoggedAt = Date()
+            Store.log("启动台开着时双指左右滑没翻页：这一下发给了别的窗口（\(foreignWho)）")
+        }
+    }
+
+    /// 这一下滑动是不是发给了程序坞那个铺满全屏的窗口，或者鼠标在菜单栏上；顺带返回收到它的是谁（写日志用）
+    private func sentToBars(_ e: NSEvent) -> (Bool, String) {
+        guard let screen = win.screen else { return (false, "") }
+        let m = NSEvent.mouseLocation
+        guard NSMouseInRect(m, screen.frame, false) else { return (false, "") }
+        var who = "不知道是谁"
+        if e.windowNumber > 0,
+           let w = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(e.windowNumber)) as? [[String: Any]])?.first,
+           let pid = w[kCGWindowOwnerPID as String] as? pid_t {
+            let b = w[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+            let bw = b["Width"] ?? 0, bh = b["Height"] ?? 0
+            let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+            // 只认铺满全屏的那个：程序坞里弹出来的文件夹列表这些小窗口，滑动是给它们自己用的
+            if ["com.apple.dock", "com.apple.WindowManager"].contains(id), bw >= screen.frame.width * 0.9, bh >= screen.frame.height * 0.9 {
+                // 调度中心留下的全屏透明挡板和启动台在同一层、盖在了上面（从调度中心点开启动台后会这样）：把启动台放回它上面
+                if id == "com.apple.WindowManager" { win.orderFrontRegardless(); orderGlass() }
+                return (true, "")
+            }
+            who = "\(w[kCGWindowOwnerName as String] as? String ?? id) 第 \(w[kCGWindowLayer as String] as? Int ?? 0) 层 \(Int(bw))×\(Int(bh))"
+        }
+        let bar = max(24, screen.safeAreaInsets.top, screen.frame.maxY - screen.visibleFrame.maxY)
+        if m.y > screen.frame.maxY - bar { return (true, "") }
+        return (false, "\(who)，鼠标在 \(Int(m.x - screen.frame.minX)),\(Int(screen.frame.maxY - m.y))")
+    }
+
     private func scroll(_ e: NSEvent) {
         let s = state
         s.finishLanding()
@@ -2427,13 +2552,18 @@ final class Controller: NSObject, NSApplicationDelegate {
             if e.phase.isEmpty { if !s.searching { wheel(d, inFolder) }; return }
             if e.phase.contains(.began) {
                 scrollAccum = 0
-                swipeKind = settling ? .done : .undecided
+                swipeKind = settling ? .held : .undecided
+                swipeBeganAt = e.timestamp
                 swipeSum = .zero
                 swipeVel.reset()
             }
             if e.phase.contains(.began) || e.phase.contains(.changed) {
                 swipeSum.x += e.scrollingDeltaX * flip
                 swipeSum.y += e.scrollingDeltaY * flip
+                if swipeKind == .held, interactive == nil, e.timestamp - swipeBeganAt > 0.1, abs(swipeSum.x) + abs(swipeSum.y) > 24 {
+                    swipeKind = .undecided
+                    swipeSum = .zero
+                }
                 // 先看清楚往哪边滑：明显是上下（不在文件夹里、没在排列图标）= 往下拉打开 Siri AI（最近拷贝开着时 = 收起它），往上滑什么都不做；左右照旧翻页
                 if swipeKind == .undecided, abs(swipeSum.x) + abs(swipeSum.y) > 6 {
                     let vertical = abs(swipeSum.y) > abs(swipeSum.x) * 1.3 && !inFolder && !s.editing
@@ -2449,7 +2579,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                     }
                 }
                 switch swipeKind {
-                case .undecided, .done:
+                case .undecided, .done, .held:
                     break
                 case .pull:
                     // 下拉 = 切到 Siri AI：一拉够马上切（不等松手），这一下剩下的滑动不管；没拉够启动台不动。往上滑什么都不做
@@ -2522,7 +2652,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let f = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if f.contains(.command) {
             switch e.keyCode {
-            case 36 where s.searching, 76 where s.searching: s.spotActivate(reveal: true); return nil   // ⌘↩ 在访达中显示
+            case 36 where s.searching, 76 where s.searching: s.spotActivate(reveal: true); return nil   // ⌘↩ 在访达中显示；选着「在网上搜索」「问 AI」时是设为默认
             case 16 where s.searching: togglePreview(); return nil   // ⌘Y 预览选中的文件
             case 36 where s.clipOpen, 76 where s.clipOpen: s.clipActivate(); return nil    // 最近拷贝里 ⌘↩ 也是拷贝
             case 123 where s.searching, 124 where s.searching: return e
@@ -2546,7 +2676,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 125: s.spotMove(1); previewFollow(); return nil
                 case 126: s.spotMove(-1); previewFollow(); return nil
                 case 36 where f.contains(.option), 76 where f.contains(.option):
-                    closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
+                    closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩（⌘↩ 也是）：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
                 case 36, 76: s.spotActivate(); return nil
                 case 53 where previewOpen: closePreview(); return nil   // 预览开着：Esc 先关预览
                 case 49 where previewOpen || (s.spotKeyed && s.selectedFileURL != nil):
@@ -2554,6 +2684,13 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 53: escape(); return nil
                 default: closePreview(); return typeIntoSearch(e)   // 打字、← → 移动光标
                 }
+            }
+            // 最近拷贝开着：按 1～9 直接拷第几条（小键盘也算；没有那一条就不管，也不当成搜索）
+            if s.clipOpen, f.isDisjoint(with: [.control, .option]), let c = e.characters, c.count == 1,
+               let n = c.first?.wholeNumberValue, (1...9).contains(n) {
+                win.dropInput()
+                s.clipActivate(n - 1)
+                return nil
             }
             // 还没打字：↑↓ 是最近拷贝
             switch e.keyCode {
@@ -3474,7 +3611,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "问 AI", lines: [
             "在 设置 → 搜索 →「问 AI」打开，填上自己的 AI 接口",
             "按 ⇧⌘2 框一块屏幕，打一句想问的，答案出在小窗口里",
-            "不用截图的：在搜索框里打字，选「问 AI」那一行；按 ⌥↩ 以后它排前面",
+            "不用截图的：在搜索框里打字，选「问 AI」那一行；按 ⌘↩ 以后它排前面",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "只列开着窗口的 App；按住 ⌘ 再按 Q，关掉选中的那个",
@@ -3514,7 +3651,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Ask AI", lines: [
             "Turn it on in Settings → Search → Ask AI and enter your own AI service",
             "Press ⇧⌘2, drag a box on the screen and ask; the answer appears in a small window",
-            "No screenshot needed: type in the search field and pick the Ask AI row; ⌥↩ puts it first from then on",
+            "No screenshot needed: type in the search field and pick the Ask AI row; ⌘↩ puts it first from then on",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Shows only apps with open windows; hold ⌘ and press Q to quit the selected one",
@@ -3554,7 +3691,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Preguntar a la IA", lines: [
             "Actívalo en Ajustes → Búsqueda → Preguntar a la IA e introduce tu propio servicio de IA",
             "Pulsa ⇧⌘2, arrastra un recuadro en la pantalla y pregunta; la respuesta aparece en una ventana pequeña",
-            "Sin captura: escribe en el campo de búsqueda y elige la fila Preguntar a la IA; ⌥↩ la pone primero desde entonces",
+            "Sin captura: escribe en el campo de búsqueda y elige la fila Preguntar a la IA; ⌘↩ la pone primero desde entonces",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "Solo muestra apps con ventanas abiertas; mantén ⌘ y pulsa Q para cerrar la seleccionada",
@@ -3594,7 +3731,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "اسأل الذكاء الاصطناعي", lines: [
             "شغّله من الإعدادات ← البحث ← اسأل الذكاء الاصطناعي وأدخل خدمة الذكاء الاصطناعي الخاصة بك",
             "اضغط \u{2066}⇧⌘2\u{2069} واسحب مربعًا على الشاشة واسأل؛ تظهر الإجابة في نافذة صغيرة",
-            "دون لقطة: اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي؛ و\u{2066}⌥↩\u{2069} يجعله أولًا بعد ذلك",
+            "دون لقطة: اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي؛ و\u{2066}⌘↩\u{2069} يجعله أولًا بعد ذلك",
         ]),
         GuideSection(title: "⌘Tab", lines: [
             "يعرض فقط التطبيقات التي لها نوافذ مفتوحة؛ اضغط ⌘ مع الاستمرار ثم Q لإنهاء التطبيق المحدد",

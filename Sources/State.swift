@@ -2177,6 +2177,7 @@ final class LauncherState: ObservableObject {
         let idx = i ?? clipSelected
         guard idx < clipLayout.rows.count, idx < clips.items.count else { return }
         let item = clips.items[idx]
+        clipSelected = idx   // 按数字拷的：关掉的那一下看得到拷的是哪条
         clips.copy(item)
         host?.hide(.dismiss)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.clips.moveToFront(item) }
@@ -2201,7 +2202,7 @@ final class LauncherState: ObservableObject {
         return URL(fileURLWithPath: f.id)
     }
 
-    /// makeDefault（⌥↩、⌥点）：选着「在网上搜索」「问 AI」时，用它并设为默认，以后排在另一行上面（像老 Mac 开机选启动磁盘）；别的行和 ↩ 一样
+    /// makeDefault（⌘↩、⌘点，⌥↩、⌥点也行）：选着「在网上搜索」「问 AI」时，用它并设为默认，以后排在另一行上面（像老 Mac 开机选启动磁盘）；别的行和 ↩ 一样
     func spotActivate(_ i: Int? = nil, reveal: Bool = false, makeDefault: Bool = false) {
         let rows = spotLayout.rows
         let idx = i ?? spotSelected
@@ -2252,11 +2253,11 @@ final class LauncherState: ObservableObject {
             }
             host?.hide(.launch, deactivate: false)
         case .web(let q):
-            if makeDefault { settings.data.askFirst = false }
+            if makeDefault || reveal { settings.data.askFirst = false }
             WebSearch.open(q)   // 默认浏览器自己设的搜索引擎
             host?.hide(.launch, deactivate: false)
         case .ask(let q):
-            if makeDefault { settings.data.askFirst = true }
+            if makeDefault || reveal { settings.data.askFirst = true }
             askAI(q)
         case .content(let h):
             contentActivate(h, alt: reveal)

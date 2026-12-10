@@ -665,14 +665,14 @@ struct SettingsPaneView: View {
                 Toggle(isOn: $settings.data.replaceSystem) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("启动台", "Launchpad"))
-                        Text(L("触控板上拇指和三指合拢 / 张开，点程序坞图标", "Thumb-and-three-finger pinch / spread on the trackpad, and the Dock icon", "Pellizcar / separar con el pulgar y tres dedos en el trackpad, y el icono del Dock", "ضم / فرد الإبهام وثلاثة أصابع على لوحة التعقب، وأيقونة شريط Dock"))
+                        Text(L("拇指和三指合拢，或点程序坞图标", "Thumb-and-three-finger pinch, or the Dock icon", "Pellizco con el pulgar y tres dedos, o el icono del Dock", "ضم الإبهام وثلاثة أصابع، أو أيقونة شريط Dock"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
                 Toggle(isOn: $settings.data.clipHotOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"))
-                        Text(L("按快捷键直接打开最近拷贝，选一条回车拷回去，再按一次关掉", "Opens Recent Copies directly; pick one and press Return to copy it, press again to close", "Abre Copias recientes directamente; elige una y pulsa Retorno para copiarla, pulsa otra vez para cerrar", "يفتح النسخ الأخيرة مباشرة؛ اختر عنصرًا واضغط رجوع لنسخه، واضغط مرة أخرى للإغلاق"))
+                        Text(L("按快捷键打开，选一条回车就拷好", "Press the shortcut, pick one and press Return to copy it", "Pulsa el atajo, elige una y pulsa Retorno para copiarla", "اضغط الاختصار، واختر عنصرًا واضغط رجوع لنسخه"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -697,7 +697,7 @@ struct SettingsPaneView: View {
                 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
-                        Text(L("比如把大写锁定换成回车，方便一手键盘、一手触控板", "Like Caps Lock to Return: handy with one hand on the keyboard, one on the trackpad", "Como Bloq Mayús a Retorno: cómodo con una mano en el teclado y otra en el trackpad", "مثل \u{2066}Caps Lock\u{2069} إلى الإدخال: مريح بيد على لوحة المفاتيح وأخرى على لوحة التعقب"))
+                        Text(L("比如把大写锁定换成回车", "Like Caps Lock to Return", "Como Bloq Mayús a Retorno", "مثل \u{2066}Caps Lock\u{2069} إلى الإدخال"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -726,10 +726,10 @@ struct SettingsPaneView: View {
                     }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 }
             } footer: {
-                Text(L("菜单栏图标关掉后，在「应用程序」里再打开一次启动台+ 就能进设置。\n「更多」每页多放一列，图标稍小；换了不会打乱排列，放不下的挪到下一页。",
-                       "With the menu bar icon off, open Launchpad+ again from Applications to get to Settings.\nMore adds a column per page with slightly smaller icons. Your layout is kept; whatever no longer fits moves to the next page.",
-                       "Con el icono de la barra de menús desactivado, abre Launchpad+ otra vez desde Aplicaciones para llegar a Ajustes.\nMás añade una columna por página con iconos algo más pequeños. Se conserva tu disposición; lo que no cabe pasa a la página siguiente.",
-                       "عند إيقاف أيقونة شريط القوائم، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من التطبيقات للوصول إلى الإعدادات.\nيضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا. يبقى ترتيبك، وما لا يتسع ينتقل إلى الصفحة التالية."))
+                Text(L("菜单栏图标关掉后，在「应用程序」里再打开启动台+ 进设置。\n「更多」每页多一列，图标稍小，排列不乱。",
+                       "With the menu bar icon off, open Launchpad+ again from Applications to get to Settings.\nMore adds a column per page with slightly smaller icons; your layout is kept.",
+                       "Con el icono de la barra de menús desactivado, abre Launchpad+ otra vez desde Aplicaciones para llegar a Ajustes.\nMás añade una columna por página con iconos algo más pequeños; se conserva tu disposición.",
+                       "عند إيقاف أيقونة شريط القوائم، افتح \u{2066}Launchpad+\u{2069} مرة أخرى من التطبيقات للوصول إلى الإعدادات.\nيضيف «أكثر» عمودًا في كل صفحة بأيقونات أصغر قليلًا، ويبقى ترتيبك."))
 
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -748,10 +748,10 @@ struct SettingsPaneView: View {
             } header: {
                 Text(L("排列与备份", "Layout & Backup", "Disposición y copia", "الترتيب والنسخ الاحتياطي"))
             } footer: {
-                Text(L("默认布局：系统 App 在前、按名称排，适合新电脑。自适应布局：按最近 30 天用得多少排，不常用的收进「其他」。\n备份里有排列和全部设置，包括问 AI 的接口和密钥，别随便发给别人。",
-                       "Default Layout: Apple apps first, sorted by name; good for a new Mac. Arrange by Use: sorted by use over the past 30 days, with rarely used apps in “Other”.\nA backup holds your layout and all settings, including the Ask AI service and key, so don’t share it.",
-                       "Predeterminada: primero las apps de Apple, por nombre; ideal para un Mac nuevo. Ordenar por uso: según el uso de los últimos 30 días, con las poco usadas en “Otros”.\nUna copia guarda la disposición y todos los ajustes, incluidos el servicio y la clave de Preguntar a la IA, así que no la compartas.",
-                       "الترتيب الافتراضي: تطبيقات Apple أولًا حسب الاسم، مناسب لجهاز Mac جديد. الترتيب حسب الاستخدام: حسب الاستخدام في آخر 30 يومًا، وقليلة الاستخدام في «أخرى».\nتحفظ النسخة الاحتياطية الترتيب وكل الإعدادات، بما فيها خدمة اسأل الذكاء الاصطناعي ومفتاحها، فلا تشاركها."))
+                Text(L("默认布局：系统 App 在前，按名称排。自适应布局：按最近 30 天用得多少排。\n备份里有问 AI 的密钥，别发给别人。",
+                       "Default Layout: Apple apps first, sorted by name. Arrange by Use: sorted by use over the past 30 days.\nA backup includes your Ask AI key, so don’t share it.",
+                       "Predeterminada: primero las apps de Apple, por nombre. Ordenar por uso: según el uso de los últimos 30 días.\nUna copia incluye la clave de Preguntar a la IA, así que no la compartas.",
+                       "الترتيب الافتراضي: تطبيقات Apple أولًا حسب الاسم. الترتيب حسب الاستخدام: حسب الاستخدام في آخر 30 يومًا.\nتتضمن النسخة الاحتياطية مفتاح اسأل الذكاء الاصطناعي، فلا تشاركها."))
 
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -761,10 +761,10 @@ struct SettingsPaneView: View {
                 Toggle(isOn: $settings.data.spotlightOn) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث"))
-                        Text(L("按快捷键打开启动台+ 搜索；用 ⌘空格 时代替系统的聚焦搜索", "Opens Launchpad+ search; with ⌘Space it replaces Spotlight", "Abre la búsqueda de Launchpad+; con ⌘Espacio sustituye a Spotlight", "يفتح بحث \u{2066}Launchpad+\u{2069}؛ ومع ⌘مسافة يحل محل Spotlight"))
+                        Text(L("用 ⌘空格 时代替系统的聚焦", "With ⌘Space it replaces Spotlight", "Con ⌘Espacio sustituye a Spotlight", "مع ⌘مسافة يحل محل Spotlight"))
                             .font(.footnote).foregroundStyle(.secondary)
                         if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
-                            Text(L("Siri AI：启动台里按空格或双指往下拉；打了字再往下拉，交给 Siri AI 回答", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, swipe down to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, desliza hacia abajo para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اسحب للأسفل لسؤال Siri AI"))
+                            Text(L("Siri AI：启动台里按空格或双指下拉；打了字再下拉就问它", "Siri AI: in Launchpad, press Space or swipe down with two fingers; after typing, swipe down to ask Siri AI", "Siri AI: en Launchpad, pulsa Espacio o desliza dos dedos hacia abajo; tras escribir, desliza hacia abajo para preguntar a Siri AI", "Siri AI: داخل Launchpad اضغط مسافة أو اسحب بإصبعين للأسفل؛ وبعد الكتابة اسحب للأسفل لسؤال Siri AI"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -1280,10 +1280,10 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}"))
                         .font(.title2.bold())
-                    Text(L("找回 Mac 上的启动台，另带全能搜索、最近拷贝、⌘Tab 切换和键盘映射。每项都能单独开关、改快捷键，以后在设置里也能改。",
-                           "Brings Launchpad back to your Mac, plus all-in-one search, Recent Copies, ⌘Tab switching and key mapping. Turn each on or off and set its shortcut here, or change it later in Settings.",
-                           "Recupera Launchpad en tu Mac, con búsqueda total, Copias recientes, cambio de apps con ⌘Tab y asignación de teclas. Activa cada función y elige su atajo aquí, o cámbialo luego en Ajustes.",
-                           "يعيد Launchpad إلى جهاز Mac، مع بحث شامل والنسخ الأخيرة والتبديل بـ \u{2066}⌘Tab\u{2069} وتعيين المفاتيح. شغّل كل ميزة أو أوقفها واختر اختصارها هنا، أو غيّرها لاحقًا من الإعدادات."))
+                    Text(L("找回 Mac 上的启动台，另带全能搜索、最近拷贝、⌘Tab 切换和键盘映射。每项都能单独开关，以后在设置里也能改。",
+                           "Brings Launchpad back to your Mac, plus all-in-one search, Recent Copies, ⌘Tab switching and key mapping. Turn each on or off here, or later in Settings.",
+                           "Recupera Launchpad en tu Mac, con búsqueda total, Copias recientes, cambio de apps con ⌘Tab y asignación de teclas. Activa o desactiva cada una aquí, o luego en Ajustes.",
+                           "يعيد Launchpad إلى جهاز Mac، مع بحث شامل والنسخ الأخيرة والتبديل بـ \u{2066}⌘Tab\u{2069} وتعيين المفاتيح. شغّل كل ميزة أو أوقفها هنا، أو لاحقًا من الإعدادات."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -1312,10 +1312,10 @@ struct WelcomeView: View {
     private var featureRows: some View {
         VStack(spacing: 0) {
             WelcomeRow("square.grid.3x3.fill", .blue, L("启动台", "Launchpad"),
-                       L("拇指和三指合拢打开、张开关闭，也能点程序坞图标。拖动排位置，拖到另一个图标上建文件夹；空白处拉框多选、一起拖；按住 Option 点 ✕ 删除。",
-                         "Pinch with thumb and three fingers to open, spread to close, or click the Dock icon. Drag to rearrange, drop onto another icon to make a folder, drag a box on empty space to select several, and hold Option and click ✕ to delete.",
-                         "Pellizca con el pulgar y tres dedos para abrir y separa para cerrar, o haz clic en el icono del Dock. Arrastra para ordenar, suelta sobre otro icono para crear una carpeta, arrastra un recuadro en un espacio vacío para seleccionar varias y mantén Opción y haz clic en ✕ para eliminar.",
-                         "اضمم الإبهام وثلاثة أصابع للفتح وافردها للإغلاق، أو انقر أيقونة شريط Dock. اسحب لإعادة الترتيب، وأفلت فوق أيقونة أخرى لإنشاء مجلد، واسحب مربعًا في مساحة فارغة لتحديد عدة تطبيقات، واضغط Option مع النقر على ✕ للحذف.")) {
+                       L("拇指和三指合拢打开、张开关闭，也能点程序坞图标。拖动排位置、建文件夹，空白处拉框多选，按住 Option 点 ✕ 删除。",
+                         "Pinch with thumb and three fingers to open, spread to close, or click the Dock icon. Drag to rearrange or make folders, drag a box to select several, and Option-click ✕ to delete.",
+                         "Pellizca con el pulgar y tres dedos para abrir y separa para cerrar, o haz clic en el icono del Dock. Arrastra para ordenar o crear carpetas, arrastra un recuadro para seleccionar varias y haz Opción-clic en ✕ para eliminar.",
+                         "اضمم الإبهام وثلاثة أصابع للفتح وافردها للإغلاق، أو انقر أيقونة شريط Dock. اسحب لإعادة الترتيب أو لإنشاء مجلدات، واسحب مربعًا لتحديد عدة تطبيقات، واضغط Option مع النقر على ✕ للحذف.")) {
                 toggle($settings.data.replaceSystem)
             }
             Divider().padding(.leading, 40)
@@ -1332,10 +1332,10 @@ struct WelcomeView: View {
             }
             Divider().padding(.leading, 40)
             WelcomeRow("doc.on.clipboard", .orange, L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"),
-                       L("拷贝过的文字、图片、文件都记着（只在本机）。按快捷键或在空搜索框里按 ↑↓ 打开，选一条回车拷回去，再 ⌘V 粘贴；再按一次快捷键关掉。",
-                         "Remembers the text, images and files you copy (on this Mac only). Press the shortcut, or ↑↓ in the empty search field, pick one and press Return to copy it again, then paste with ⌘V. Press the shortcut again to close.",
-                         "Recuerda el texto, las imágenes y los archivos que copias (solo en este Mac). Pulsa el atajo, o ↑↓ con la búsqueda vacía, elige uno y pulsa Retorno para copiarlo de nuevo; luego pega con ⌘V. Vuelve a pulsar el atajo para cerrar.",
-                         "يتذكر النصوص والصور والملفات التي تنسخها (على هذا الـ Mac فقط). اضغط الاختصار، أو ↑↓ في حقل البحث الفارغ، واختر عنصرًا واضغط رجوع لنسخه مجددًا، ثم الصق بـ \u{2066}⌘V\u{2069}. اضغط الاختصار مرة أخرى للإغلاق.")) {
+                       L("拷贝过的文字、图片、文件都记着（只在本机）。按快捷键或在空搜索框里按 ↑↓ 打开，选一条回车就拷好，⌘V 粘贴。",
+                         "Remembers the text, images and files you copy (on this Mac only). Press the shortcut, or ↑↓ in the empty search field, pick one and press Return to copy it, then paste with ⌘V.",
+                         "Recuerda el texto, las imágenes y los archivos que copias (solo en este Mac). Pulsa el atajo, o ↑↓ con la búsqueda vacía, elige uno y pulsa Retorno para copiarlo; luego pega con ⌘V.",
+                         "يتذكر النصوص والصور والملفات التي تنسخها (على هذا الـ Mac فقط). اضغط الاختصار، أو ↑↓ في حقل البحث الفارغ، واختر عنصرًا واضغط رجوع لنسخه، ثم الصق بـ \u{2066}⌘V\u{2069}.")) {
                 toggle($settings.data.clipHotOn)
             } below: {
                 if settings.data.clipHotOn {
@@ -1346,10 +1346,10 @@ struct WelcomeView: View {
             }
             Divider().padding(.leading, 40)
             WelcomeRow("sparkles", .purple, L("截图问 AI", "Ask AI about a screenshot", "Preguntar a la IA con una captura", "اسأل الذكاء الاصطناعي عن لقطة"),
-                       L("按快捷键，框一块屏幕，打一句想问的（不写直接回车也行），答案就出在小窗口里，还能接着问。用你自己的 AI 接口（ChatGPT、Gemini、DeepSeek、Claude 都行），打开后到 设置 → 搜索 →「问 AI」填地址、密钥和模型。",
-                         "Press the shortcut, drag a box on the screen and type your question (or just press Return). The answer appears in a small window and you can keep asking. It uses your own AI service (ChatGPT, Gemini, DeepSeek, Claude…): after turning it on, enter the address, key and model in Settings → Search → Ask AI.",
-                         "Pulsa el atajo, arrastra un recuadro en la pantalla y escribe tu pregunta (o pulsa Retorno sin más). La respuesta aparece en una ventana pequeña y puedes seguir preguntando. Usa tu propio servicio de IA (ChatGPT, Gemini, DeepSeek, Claude…): tras activarlo, introduce la dirección, la clave y el modelo en Ajustes → Búsqueda → Preguntar a la IA.",
-                         "اضغط الاختصار واسحب مربعًا على الشاشة واكتب سؤالك (أو اضغط رجوع مباشرة). تظهر الإجابة في نافذة صغيرة ويمكنك متابعة الأسئلة. يستخدم خدمة الذكاء الاصطناعي الخاصة بك (\u{2066}ChatGPT\u{2069}، \u{2066}Gemini\u{2069}، \u{2066}DeepSeek\u{2069}، \u{2066}Claude\u{2069}…): بعد تشغيله أدخل العنوان والمفتاح والنموذج في الإعدادات ← البحث ← اسأل الذكاء الاصطناعي.")) {
+                       L("按快捷键框一块屏幕，打一句想问的（不写直接回车也行），答案出在小窗口里，还能接着问。用你自己的 AI 接口，打开后到 设置 → 搜索 →「问 AI」里填。",
+                         "Press the shortcut, drag a box on the screen and type your question (or just press Return). The answer appears in a small window and you can keep asking. It uses your own AI service: after turning it on, set it up in Settings → Search → Ask AI.",
+                         "Pulsa el atajo, arrastra un recuadro en la pantalla y escribe tu pregunta (o pulsa Retorno sin más). La respuesta aparece en una ventana pequeña y puedes seguir preguntando. Usa tu propio servicio de IA: tras activarlo, configúralo en Ajustes → Búsqueda → Preguntar a la IA.",
+                         "اضغط الاختصار واسحب مربعًا على الشاشة واكتب سؤالك (أو اضغط رجوع مباشرة). تظهر الإجابة في نافذة صغيرة ويمكنك متابعة الأسئلة. يستخدم خدمة الذكاء الاصطناعي الخاصة بك: بعد تشغيله اضبطها في الإعدادات ← البحث ← اسأل الذكاء الاصطناعي.")) {
                 toggle($settings.data.askOn)
             } below: {
                 if settings.data.askOn {
@@ -1360,7 +1360,7 @@ struct WelcomeView: View {
             }
             Divider().padding(.leading, 40)
             WelcomeRow("command", .purple, L("⌘Tab 切换 App", "⌘Tab app switcher", "Selector de apps ⌘Tab", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069}"),
-                       L("只列有窗口的 App；窗口全缩进程序坞的，切过去自动放出来；切换时按 Q 退出那个 App。",
+                       L("只列有窗口的 App，缩进程序坞的切过去自动放出来；切换时按 Q 退出它。",
                          "Lists only apps with windows; if all of an app’s windows are minimized, switching to it brings one back. Press Q while switching to quit that app.",
                          "Solo muestra apps con ventanas; si todas sus ventanas están minimizadas, al cambiar a ella se restaura una. Pulsa Q al cambiar para cerrar esa app.",
                          "يعرض التطبيقات ذات النوافذ فقط؛ وإذا كانت كل نوافذ التطبيق مصغّرة فإن التبديل إليه يعيد إحداها. اضغط Q أثناء التبديل لإنهاء ذلك التطبيق.")) {
@@ -1368,10 +1368,10 @@ struct WelcomeView: View {
             }
             Divider().padding(.leading, 40)
             WelcomeRow("keyboard", .green, L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"),
-                       L("把键换成别的键（最多 5 个），所有键盘、输密码时都有效，比如大写锁定换成回车，一手键盘、一手触控板更顺手。打开后点左边的键改「哪个键」，点右边改「换成什么」，「添加…」再加一条。",
-                         "Turn keys into other keys (up to 5), on every keyboard and even in password fields — like Caps Lock into Return, handy with one hand on the keyboard and one on the trackpad. Once on, click the left key to choose which key, the right one for what it becomes, and Add… for another.",
-                         "Convierte unas teclas en otras (hasta 5), en todos los teclados e incluso en contraseñas; por ejemplo Bloq Mayús en Retorno, cómodo con una mano en el teclado y otra en el trackpad. Al activarlo, haz clic en la tecla de la izquierda para elegir cuál, en la de la derecha para elegir en qué se convierte, y en Añadir… para otra.",
-                         "حوّل المفاتيح إلى مفاتيح أخرى (حتى 5)، على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور — مثل \u{2066}Caps Lock\u{2069} إلى الإدخال، وهو مريح بيد على لوحة المفاتيح وأخرى على لوحة التعقب. بعد التشغيل، انقر المفتاح الأول لاختيار المفتاح، والثاني لاختيار ما يصبح عليه، و«إضافة…» لإضافة آخر.")) {
+                       L("把键换成别的键（最多 5 个），所有键盘、输密码时都有效，比如大写锁定换成回车。打开后点左边选要改的键，点右边选换成什么。",
+                         "Turn keys into other keys (up to 5), on every keyboard and even in password fields — like Caps Lock into Return. Once on, click the left key to choose which key and the right one for what it becomes.",
+                         "Convierte unas teclas en otras (hasta 5), en todos los teclados e incluso en contraseñas; por ejemplo Bloq Mayús en Retorno. Al activarlo, haz clic en la tecla de la izquierda para elegir cuál y en la de la derecha para elegir en qué se convierte.",
+                         "حوّل المفاتيح إلى مفاتيح أخرى (حتى 5)، على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور — مثل \u{2066}Caps Lock\u{2069} إلى الإدخال. بعد التشغيل، انقر المفتاح الأول لاختيار المفتاح، والثاني لاختيار ما يصبح عليه.")) {
                 // 打开时列表是空的（以前全删了）：补回默认那条「大写锁定 → 回车」
                 toggle(Binding(get: { settings.data.keyMapOn }, set: { on in
                     var d = settings.data
@@ -1399,10 +1399,10 @@ struct WelcomeView: View {
             rows.append(([hk], L("Siri AI 浮着时：收起它；再按一次打开启动台", "While Siri AI is up: put it away; press again to open Launchpad", "Con Siri AI abierta: ciérrala; pulsa otra vez para abrir Launchpad", "أثناء ظهور \u{2066}Siri AI\u{2069}: أخفِه؛ واضغط مجددًا لفتح Launchpad")))
         }
         rows.append(([Welcome.pinch],
-                     L("Siri AI 浮着时打开启动台：只有搜索框就收起它；正在对话就让对话页面浮着，键盘交给启动台",
-                       "Opening Launchpad while Siri AI is up: its search bar closes; a conversation stays afloat and the keyboard moves to Launchpad",
-                       "Abrir Launchpad con Siri AI abierta: su barra de búsqueda se cierra; una conversación sigue flotando y el teclado pasa a Launchpad",
-                       "فتح Launchpad أثناء ظهور \u{2066}Siri AI\u{2069}: يُغلق شريط البحث؛ وتبقى المحادثة عائمة وتنتقل لوحة المفاتيح إلى Launchpad")))
+                     L("Siri AI 浮着时打开启动台：搜索框收起，对话页面留着",
+                       "Opening Launchpad while Siri AI is up: its search bar closes, a conversation stays",
+                       "Abrir Launchpad con Siri AI abierta: su barra de búsqueda se cierra y una conversación se queda",
+                       "فتح Launchpad أثناء ظهور \u{2066}Siri AI\u{2069}: يُغلق شريط البحث وتبقى المحادثة")))
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Image(nsImage: SiriAI.icon).resizable().frame(width: 28, height: 28)
@@ -1427,7 +1427,7 @@ struct WelcomeView: View {
         var rows: [(keys: [String], text: String)] = []
         if d.replaceSystem { rows.append(([Welcome.pinch, L("程序坞图标", "Dock icon", "Icono del Dock", "أيقونة Dock")], L("打开启动台；手指张开关闭", "Open Launchpad; spread to close", "Abrir Launchpad; separa para cerrar", "فتح Launchpad؛ افرد للإغلاق"))) }
         if d.spotlightOn { rows.append(([hk], L("搜索（再按一次关）", "Search (press again to close)", "Buscar (pulsa otra vez para cerrar)", "البحث (اضغط مجددًا للإغلاق)"))) }
-        if d.clipHotOn { rows.append(([clipHK, "↑↓"], L("最近拷贝：回车拷回去，再 ⌘V 粘贴", "Recent Copies: Return copies, then ⌘V pastes", "Copias recientes: Retorno copia y ⌘V pega", "النسخ الأخيرة: رجوع للنسخ ثم \u{2066}⌘V\u{2069} للصق"))) }
+        if d.clipHotOn { rows.append(([clipHK, "↑↓"], L("最近拷贝：回车拷贝，⌘V 粘贴", "Recent Copies: Return copies, then ⌘V pastes", "Copias recientes: Retorno copia y ⌘V pega", "النسخ الأخيرة: رجوع للنسخ ثم \u{2066}⌘V\u{2069} للصق"))) }
         if d.askOn { rows.append(([HotKeyText.text(code: d.askHotCode, mods: d.askHotMods)], L("截图问 AI：框一块屏幕就能问", "Ask AI: drag a box on the screen and ask", "Preguntar a la IA: arrastra un recuadro y pregunta", "اسأل الذكاء الاصطناعي: اسحب مربعًا على الشاشة واسأل"))) }
         if d.switcherOn { rows.append((["⌘Tab"], L("切换 App；按住 ⌘ 再按 Q 退出它", "Switch apps; keep ⌘ held and press Q to quit one", "Cambiar de app; con ⌘ pulsado, Q cierra", "التبديل بين التطبيقات؛ مع إبقاء ⌘ اضغط Q للإنهاء"))) }
         if SiriAI.available { rows.append(([Welcome.space, Welcome.swipe], L("在启动台里切到 Siri AI", "Switch to Siri AI from Launchpad", "Pasar a Siri AI desde Launchpad", "الانتقال إلى \u{2066}Siri AI\u{2069} من Launchpad"))) }
@@ -1465,10 +1465,10 @@ struct WelcomeView: View {
     /// 第 1 页没讲到、又常用的
     private static var tips: [String] {
         [
-            L("方向键选中 App 按空格 = 预览（和访达一样）；搜索结果里的文件用 ↑↓ 选到按空格预览（和访达一样，⌘Y 也行）；打网址回车直接打开",
-              "Select an app with the arrow keys and press Space to preview it, like in Finder; in search, pick a file with the arrow keys and press Space to preview it, like in Finder (⌘Y works too); type an address and press Return to open it",
-              "Selecciona una app con las flechas y pulsa Espacio para previsualizarla, como en Finder; en la búsqueda, elige un archivo con las flechas y pulsa Espacio para previsualizarlo, como en Finder (⌘Y también sirve); escribe una dirección y pulsa Retorno para abrirla",
-              "حدّد تطبيقًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder؛ وفي البحث حدّد ملفًا بمفاتيح الأسهم واضغط مسافة لمعاينته كما في Finder (و\u{2066}⌘Y\u{2069} أيضًا)؛ واكتب عنوانًا واضغط رجوع لفتحه"),
+            L("选中 App 或搜索结果里的文件，按空格预览（和访达一样）；打网址回车直接打开",
+              "Select an app or a file in search results and press Space to preview it, like in Finder; type an address and press Return to open it",
+              "Selecciona una app o un archivo de los resultados y pulsa Espacio para previsualizarlo, como en Finder; escribe una dirección y pulsa Retorno para abrirla",
+              "حدّد تطبيقًا أو ملفًا في نتائج البحث واضغط مسافة لمعاينته كما في Finder؛ واكتب عنوانًا واضغط رجوع لفتحه"),
             L("App 拖进程序坞 = 固定到程序坞；拖着图标到屏幕左右边上停一下 = 翻页",
               "Drag an app into the Dock to keep it there; hold a dragged icon at the left or right edge to change pages",
               "Arrastra una app al Dock para fijarla; mantén un icono arrastrado en el borde izquierdo o derecho para cambiar de página",

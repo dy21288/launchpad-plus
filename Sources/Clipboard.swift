@@ -1,4 +1,4 @@
-// 最近拷贝：记住最近拷贝过的内容（文字、图片、文件），在搜索框里按 ↑↓ 拿出来再用；只放内存，不存盘
+// 最近拷贝：记住最近拷贝过的内容（文字、图片、文件），在搜索框里按 ↑↓ 拿出来再用，按 1～9 直接拷第几条；只放内存，不存盘
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -201,7 +201,7 @@ struct ClipboardLayer: View {
                     .position(x: lay.empty.midX + 4, y: lay.empty.midY)
             }
             ForEach(Array(zip(clips.items.prefix(lay.rows.count), lay.rows).enumerated()), id: \.element.0.id) { i, pair in
-                ClipRowView(item: pair.0, selected: i == s.clipSelected)
+                ClipRowView(item: pair.0, number: i + 1, selected: i == s.clipSelected)
                     .frame(width: pair.1.width, height: pair.1.height)
                     .position(x: pair.1.midX, y: pair.1.midY)
             }
@@ -212,6 +212,7 @@ struct ClipboardLayer: View {
 
 struct ClipRowView: View {
     let item: ClipItem
+    let number: Int      // 第几条：按这个数字键直接拷
     let selected: Bool
     var body: some View {
         HStack(spacing: 12) {
@@ -231,9 +232,16 @@ struct ClipRowView: View {
                 Text(sub).font(.system(size: 12.5)).foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if selected {
-                Text(L("↩ 拷贝", "↩ Copy", "↩ Copiar", "↩ نسخ"))
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.8)).fixedSize()
+            HStack(spacing: 8) {
+                if selected {
+                    Text(L("↩ 拷贝", "↩ Copy", "↩ Copiar", "↩ نسخ"))
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.8)).fixedSize()
+                }
+                // 第几条：小一号的灰色数字，按这个数字键直接拷
+                Text(verbatim: "\(number)")
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(selected ? Color.white.opacity(0.8) : Color.secondary.opacity(0.75))
+                    .frame(width: 14)
             }
         }
         .padding(.horizontal, 12)

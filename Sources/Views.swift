@@ -702,8 +702,8 @@ struct SpotRowView: View {
         .animation(.smooth(duration: 0.1), value: selected)
     }
     static let calcIcon = NSWorkspace.shared.icon(forFile: "/System/Applications/Calculator.app")
-    static var makeDefault: String { L("⌥↩ 设为默认", "⌥↩ Make Default", "⌥↩ Predeterminar", "\u{2066}⌥↩\u{2069} تعيين كافتراضي") }
-    /// 「在网上搜索」「问 AI」两行都有、选中的这行又不在上面时，提示 ⌥↩ 能把它设为默认
+    static var makeDefault: String { L("⌘↩ 设为默认", "⌘↩ Make Default", "⌘↩ Predeterminar", "\u{2066}⌘↩\u{2069} تعيين كافتراضي") }
+    /// 「在网上搜索」「问 AI」两行都有、选中的这行又不在上面时，提示 ⌘↩ 能把它设为默认
     private var canMakeDefault: Bool {
         let d = AppSettings.shared.data
         guard d.askOn, SpotKind.web.isOn else { return false }

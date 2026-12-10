@@ -836,10 +836,10 @@ struct AskSettings: View {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("截图快速问 AI", "Quick Ask AI with a screenshot", "Preguntar rápido a la IA con una captura", "اسأل الذكاء الاصطناعي بسرعة بلقطة شاشة"))
-                    Text(L("按快捷键框选屏幕上的一块，补一句提问，答案显示在小窗口里；不用截图的，在搜索框里打字选「问 AI」那一行。AI 服务自己填",
-                           "Press the shortcut, drag over part of the screen, add a question, and read the answer in a small window. Without a screenshot, type in the search field and pick the Ask AI row. You bring your own AI service.",
-                           "Pulsa el atajo, selecciona una zona de la pantalla, añade una pregunta y lee la respuesta en una ventana pequeña. Sin captura, escribe en el campo de búsqueda y elige la fila Preguntar a la IA. El servicio de IA lo pones tú.",
-                           "اضغط الاختصار، حدّد جزءًا من الشاشة، أضف سؤالًا، واقرأ الإجابة في نافذة صغيرة. ودون لقطة، اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي. خدمة الذكاء الاصطناعي تُدخلها أنت."))
+                    Text(L("按快捷键框一块屏幕提问，答案出在小窗口里。AI 服务自己填",
+                           "Press the shortcut, drag over part of the screen and ask; the answer shows in a small window. You bring your own AI service.",
+                           "Pulsa el atajo, selecciona una zona de la pantalla y pregunta; la respuesta sale en una ventana pequeña. El servicio de IA lo pones tú.",
+                           "اضغط الاختصار وحدّد جزءًا من الشاشة واسأل؛ تظهر الإجابة في نافذة صغيرة. خدمة الذكاء الاصطناعي تُدخلها أنت."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -853,10 +853,10 @@ struct AskSettings: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("搜索框里排在前面", "Listed first in search", "Primero en la búsqueda", "يظهر أولًا في البحث"))
-                        Text(L("别的都没对上时，回车就是排在前面的那行。在搜索结果里选中另一行按 ⌥↩，用它并直接设为默认",
-                               "When nothing else matches, Return picks the first one. In the results, select the other row and press ⌥↩ to use it and make it the default",
-                               "Si nada más coincide, Retorno elige la primera. En los resultados, selecciona la otra fila y pulsa ⌥↩ para usarla y dejarla como predeterminada",
-                               "إذا لم يطابق شيء آخر فزر الرجوع يختار الأول. في النتائج حدّد السطر الآخر واضغط \u{2066}⌥↩\u{2069} لاستخدامه وجعله الافتراضي"))
+                        Text(L("别的都没对上时回车用它；在结果里对另一行按 ⌘↩ 就换成那个",
+                               "When nothing else matches, Return uses this one; press ⌘↩ on the other row in the results to switch",
+                               "Si nada más coincide, Retorno usa esta; pulsa ⌘↩ en la otra fila de los resultados para cambiar",
+                               "إذا لم يطابق شيء آخر فزر الرجوع يستخدم هذا؛ واضغط \u{2066}⌘↩\u{2069} على السطر الآخر في النتائج للتبديل"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -880,16 +880,16 @@ struct AskSettings: View {
             Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
         } footer: {
             if settings.data.askOn && store.config.useLogin {
-                Text(L("Claude 登录：用 Anthropic 的命令行工具 ant 登录，浏览器里选好组织和工作区点授权，之后自己续期，不用密钥。模型填 Claude 的模型名，联网搜索直接能用",
-                       "Claude sign-in uses Anthropic’s ant command-line tool: pick your organization and workspace in the browser and authorize. It renews itself, no key needed. Enter a Claude model name; web search works directly",
-                       "El inicio de sesión de Claude usa la herramienta de línea de comandos ant de Anthropic: elige tu organización y espacio de trabajo en el navegador y autoriza. Se renueva solo, sin clave. Introduce un nombre de modelo de Claude; la búsqueda web funciona directamente",
-                       "يستخدم تسجيل الدخول إلى Claude أداة سطر الأوامر ant من Anthropic: اختر مؤسستك ومساحة العمل في المتصفح ثم امنح الإذن. يتجدد تلقائيًا بلا مفتاح. أدخل اسم نموذج Claude؛ والبحث في الويب يعمل مباشرة"))
+                Text(L("Claude 登录：用 ant 在浏览器里授权一次，之后自己续期，不用密钥。模型填 Claude 的模型名",
+                       "Claude sign-in: authorize once in the browser with ant; it renews itself, no key needed. Enter a Claude model name",
+                       "Inicio de sesión de Claude: autoriza una vez en el navegador con ant; se renueva solo, sin clave. Introduce un nombre de modelo de Claude",
+                       "تسجيل الدخول إلى Claude: امنح الإذن مرة واحدة في المتصفح عبر ant؛ يتجدد تلقائيًا بلا مفتاح. أدخل اسم نموذج Claude"))
                     .font(.footnote).foregroundStyle(.secondary)
             } else if settings.data.askOn {
-                Text(L("填你自己的 AI 服务，模型要能看图。ChatGPT、Gemini、DeepSeek 这类填到 /v1 这一层的地址；Claude 填 https://api.anthropic.com。联网搜索：Claude 直接支持，其他服务请选自带联网的模型",
-                       "Enter your own AI service; the model must accept images. For ChatGPT, Gemini, DeepSeek and similar, use the address up to /v1; for Claude use https://api.anthropic.com. Web search works directly with Claude; with other services, pick a model that searches the web itself",
-                       "Introduce tu propio servicio de IA; el modelo debe aceptar imágenes. Para ChatGPT, Gemini, DeepSeek y similares, la dirección hasta /v1; para Claude, https://api.anthropic.com. La búsqueda web funciona directamente con Claude; con otros servicios, elige un modelo que busque en la web",
-                       "أدخل خدمة الذكاء الاصطناعي الخاصة بك؛ يجب أن يقبل النموذج الصور. لـ ChatGPT و Gemini و DeepSeek وما شابه اكتب العنوان حتى ‎/v1؛ ولـ Claude اكتب https://api.anthropic.com. البحث في الويب يعمل مباشرة مع Claude؛ ومع الخدمات الأخرى اختر نموذجًا يبحث في الويب بنفسه"))
+                Text(L("模型要能看图。ChatGPT、Gemini、DeepSeek 这类地址填到 /v1，Claude 填 https://api.anthropic.com。联网搜索 Claude 直接能用，其他要选自带联网的模型",
+                       "The model must accept images. For ChatGPT, Gemini, DeepSeek and similar, use the address up to /v1; for Claude use https://api.anthropic.com. Web search works directly with Claude; with other services, pick a model that searches the web itself",
+                       "El modelo debe aceptar imágenes. Para ChatGPT, Gemini, DeepSeek y similares, la dirección hasta /v1; para Claude, https://api.anthropic.com. La búsqueda web funciona directamente con Claude; con otros servicios, elige un modelo que busque en la web",
+                       "يجب أن يقبل النموذج الصور. لـ ChatGPT و Gemini و DeepSeek وما شابه اكتب العنوان حتى ‎/v1؛ ولـ Claude اكتب https://api.anthropic.com. البحث في الويب يعمل مباشرة مع Claude؛ ومع الخدمات الأخرى اختر نموذجًا يبحث في الويب بنفسه"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
