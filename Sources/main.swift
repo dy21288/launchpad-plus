@@ -5,6 +5,11 @@ import Carbon
 import ServiceManagement
 import Quartz
 
+/// 启动台背景玻璃单独的窗口：按「当前窗口」的样子画玻璃（和系统「应用程序」窗口一样清亮；不这样系统按没激活的窗口画，发灰发雾）
+final class GlassWindow: NSWindow {
+    @objc func hasKeyAppearance() -> Bool { true }
+}
+
 /// 用「不激活的面板」这种窗口：别的 App 全屏时，普通 App 的普通窗口上不了它那块全屏画面（实测只有这种能上），启动台就出不来
 final class LauncherWindow: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -664,7 +669,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var content: NSView!   // 图标、搜索框这一层（背景在它下面）：打开时比背景晚一点出来，关闭时早一点消失
     private var pager: PagerView?  // 图标网格（content 里最下面那层）
     private var gridBox: NSView!   // 包着图标网格的一层：交给 Siri AI 时单独淡掉它（PagerView 自己的透明度留给变糊变暗用）
-    private var backdrop: NSView!  // 整屏背景玻璃
+    private var backdrop: NSView!  // 整屏背景玻璃（LauncherGlass）
+    private var appearanceWatch: NSKeyValueObservation?
     private var glassWin: NSWindow!   // 背景玻璃单独一个窗口，垫在图标窗口正下方
     private var handoffBar = false // 这次关启动台是交给 Siri AI 的输入条（搜索框留在原地等它盖上来）
     private var handoffGen = 0
@@ -728,6 +734,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var interactive: Interactive?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // 系统换了深 / 浅色：背景玻璃浅色模式压深（照系统「着色」），深色模式用默认的
+        appearanceWatch = NSApp.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.systemAppearanceChanged() }
+        }
         // 只留一个在运行。上一个正在退出（还在把手势、程序坞还给系统）时等它退完，别自己先走了
         let me = NSRunningApplication.current
         func others() -> [NSRunningApplication] {
@@ -835,6 +845,34 @@ final class Controller: NSObject, NSApplicationDelegate {
             askLoginIfNeeded()
             askPermissionsIfNeeded()
         }
+#if PERSONAL
+        // 自己电脑上测试用（发布的版本里没有）：从终端发个通知，让启动台打开 / 关掉 / 打开第一个文件夹 / 把 ⌘Tab 面板摆出来两秒，不用手按
+        DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.py.qidongtai.test"), object: nil, queue: .main) { [weak self] n in
+            guard let self else { return }
+            switch n.object as? String {
+            case "show": self.show()
+            case "hide": self.hide()
+            case "search": self.show(search: true)
+            case "folder":
+                self.show()
+                if let f = self.state.pages.joined().compactMap({ $0.folder }).first { self.state.openFolder(f.id) }
+            case "switcher": Switcher.shared.peek()
+            case "ask": AskAI.shared.openText()   // 开一个打字问的问 AI 小窗口（每发一次多开一个）
+            case "askclose": AskAI.shared.closeAll()
+            case "askpaste": AskAI.shared.pasteTest()   // 和在最近那个问 AI 小窗口里按 ⌘V 一样
+            case "asktestclose": AskAI.shared.closeTests()
+            case let t? where t.hasPrefix("askfiles:"):   // askfiles:要问的话|文件1|文件2…
+                let parts = t.dropFirst(9).components(separatedBy: "|")
+                AskAI.shared.openTest(files: parts.dropFirst().map { URL(fileURLWithPath: $0) }, question: parts.first ?? "")
+            case "select": AskAI.shared.start()   // 和按 ⇧⌘2 一样出框选的十字线
+            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)   // 只让启动台+ 自己当成深色 / 浅色，不动系统设置
+            case "light": NSApp.appearance = NSAppearance(named: .aqua)
+            case "auto": NSApp.appearance = nil
+            case "settings": self.openSettings()
+            default: break
+            }
+        }
+#endif
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.spaceChanged()
         }
@@ -903,7 +941,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 退出时把接管的都还给系统：程序坞图标、捏合 / 张开手势、⌘Tab、⌘空格
     /// 谁让我们退出：系统设置开了权限后点的「退出并重新打开」，守护进程马上把它重新打开
     @objc func quitAction() {
-        if visible, NSApp.currentEvent?.type == .keyDown { return }   // 启动台开着时按 ⌘Q 不退；从菜单里点「退出启动台+」照常退
+        // 启动台开着、问 AI 小窗口开着时按 ⌘Q 不退（免得一按把整个启动台+ 关掉）；从菜单里点「退出启动台+」照常退
+        if visible || AskAI.shared.hasWindows, NSApp.currentEvent?.type == .keyDown { return }
         Controller.quit()
     }
 
@@ -1050,7 +1089,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.isReleasedWhenClosed = false
         win.animationBehavior = .none
         win.acceptsMouseMovedEvents = true
-        win.appearance = NSAppearance(named: .darkAqua)   // 启动台固定用系统深色玻璃（像 Siri AI），不跟系统浅色 / 深色变；搜索框、文件夹、搜索列表、最近拷贝都在这个窗口里。⌘Tab、设置、菜单栏菜单跟着系统
+        // 启动台固定深色（2026-12-11 我定的：只用深色这一种，系统是浅色模式也一样）：深色玻璃、白字，搜索框、文件夹、搜索列表、最近拷贝也一样
+        win.appearance = NSAppearance(named: .darkAqua)
         // 背景（系统液态玻璃）单独放一个窗口，垫在图标窗口正下方，两个窗口一起出来、一起淡：
         // 放在同一个窗口里时，图标一动（翻页、抖动、搜索）系统就把整屏玻璃重算一遍，集成显卡吃不消；
         // 分开后玻璃是同一块官方液态玻璃，样子不变，M1 上翻页少用约 1/6 显卡、抖动少用约 1/3
@@ -1058,10 +1098,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         glassBase.autoresizingMask = [.width, .height]
         glassBase.wantsLayer = true
         glassBase.layer?.opacity = 0
-        backdrop = Self.host(glassBase.bounds, LauncherBackground(s: state))
+        let lg = LauncherGlass(frame: glassBase.bounds)
+        lg.autoresizingMask = [.width, .height]
+        lg.update(tinted: !SystemLook.dark)   // 系统浅色模式：系统「着色」玻璃，和深色模式一样深
+        backdrop = lg
         backdrop.wantsLayer = true
         glassBase.addSubview(backdrop)
-        let gw = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let gw = GlassWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
         gw.isOpaque = false
         gw.backgroundColor = .clear
         gw.hasShadow = false
@@ -1630,6 +1673,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 准备好、摆到最前面，但还是透明的（进度 0）。手势会接着一点点把它拉出来。
     /// 开在哪块屏幕：⌘空格 给的是焦点显示器；点程序坞、手势打开的用鼠标所在的那块
     private func beginShow(on target: NSScreen? = nil) {
+        systemAppearanceChanged()   // 刚启动时系统还没告诉深浅色，每次打开前再对一下（手势打开也走这里）
         visible = true
         endHandoff()
         stopSiriDragWatch()
@@ -1665,7 +1709,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         if win.joinCurrentSpaces() + glassWin.joinCurrentSpaces() > 0 { Store.log("启动台窗口不在当前桌面上（打开后只有模糊背景、没有图标），已补上") }
         win.orderFrontRegardless()
         orderGlass()
-        state.refreshLabelInk(screen: win.frame, below: CGWindowID(win.windowNumber), on: win.screen)   // 看一眼背后亮不亮：定名字多不透明
         // 一开始就到前台：液态玻璃在 App 不在前台时是另一种暗边的样子，手势打开要是等松手才到前台，搜索框、文件夹的玻璃会在那一刻亮一下
         NSApp.activate(ignoringOtherApps: true)
         focusForMode()   // 到前台的同时把光标放对地方：没进搜索就不在搜索框里
@@ -3330,6 +3373,10 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 改了设置：只重做和改动有关的（以前不管改哪项，快捷键、系统设置、备份全部重做一遍，开关会顿一下）
     private var appliedData: SettingsData?
+    private func systemAppearanceChanged() {
+        (backdrop as? LauncherGlass)?.update(tinted: !SystemLook.dark)
+    }
+
     private func settingsChanged() {
         let d = settings.data, old = appliedData
         appliedData = d
@@ -3346,10 +3393,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? NSScreen.main ?? NSScreen.screens[0])   // 列数行数变了：启动台开着的话马上跟着变
         }
-    }
-
-    func refreshInkIfVisible() {
-        if visible, let w = win { state.refreshLabelInk(screen: w.frame, below: CGWindowID(w.windowNumber), on: w.screen) }
     }
 
     // MARK: 设置窗口
@@ -3626,6 +3669,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "问 AI", lines: [
             "在 设置 → 搜索 →「问 AI」打开，填上自己的 AI 接口",
             "按 ⇧⌘2 框一块屏幕，打一句想问的，答案出在小窗口里",
+            "按了 ⇧⌘2 不框，直接按回车或空格：不截图，打开小窗口打字问",
+            "最多同时开 2 个小窗口，开在右上角：第一个贴着屏幕右边，第二个在它左边；⌘W 关一个，⌥⌘W 全关；小窗口开着时 ⌘Q 不会退出启动台+",
+            "小窗口里 ⌘V 或拖进来能加图片和文件（一次几个都行）：文字、代码、PDF、Word 都行，加了密码的不行",
+            "AI 写的文件出在小卡片里：点「存到下载」就存好，也能直接拖到桌面",
             "不用截图的：在搜索框里打字，选「问 AI」那一行；按 ⌘↩ 以后它排前面",
         ]),
         GuideSection(title: "⌘Tab", lines: [
@@ -3666,6 +3713,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Ask AI", lines: [
             "Turn it on in Settings → Search → Ask AI and enter your own AI service",
             "Press ⇧⌘2, drag a box on the screen and ask; the answer appears in a small window",
+            "Press ⇧⌘2, then Return or Space without dragging, to just open the window and type",
+            "Up to 2 windows at once, at the top right: the first against the right edge, the second to its left. ⌘W closes one, ⌥⌘W closes them all; while one is open, ⌘Q won’t quit Launchpad+",
+            "In the window, ⌘V or drag in images and files, several at once: text, code, PDF and Word (not password-protected ones)",
+            "Files the AI writes appear as cards: click Save to Downloads, or drag one to the desktop",
             "No screenshot needed: type in the search field and pick the Ask AI row; ⌘↩ puts it first from then on",
         ]),
         GuideSection(title: "⌘Tab", lines: [
@@ -3706,6 +3757,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "Preguntar a la IA", lines: [
             "Actívalo en Ajustes → Búsqueda → Preguntar a la IA e introduce tu propio servicio de IA",
             "Pulsa ⇧⌘2, arrastra un recuadro en la pantalla y pregunta; la respuesta aparece en una ventana pequeña",
+            "Pulsa ⇧⌘2 y luego Retorno o Espacio sin arrastrar para abrir solo la ventana y escribir",
+            "Hasta 2 ventanas a la vez, arriba a la derecha: la primera junto al borde derecho y la segunda a su izquierda. ⌘W cierra una y ⌥⌘W todas; con una abierta, ⌘Q no cierra Launchpad+",
+            "En la ventana, ⌘V o arrastra imágenes y archivos, varios a la vez: texto, código, PDF y Word (no los protegidos con contraseña)",
+            "Los archivos que escribe la IA aparecen como tarjetas: pulsa Guardar en Descargas o arrástralos al escritorio",
             "Sin captura: escribe en el campo de búsqueda y elige la fila Preguntar a la IA; ⌘↩ la pone primero desde entonces",
         ]),
         GuideSection(title: "⌘Tab", lines: [
@@ -3746,6 +3801,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         GuideSection(title: "اسأل الذكاء الاصطناعي", lines: [
             "شغّله من الإعدادات ← البحث ← اسأل الذكاء الاصطناعي وأدخل خدمة الذكاء الاصطناعي الخاصة بك",
             "اضغط \u{2066}⇧⌘2\u{2069} واسحب مربعًا على الشاشة واسأل؛ تظهر الإجابة في نافذة صغيرة",
+            "اضغط \u{2066}⇧⌘2\u{2069} ثم رجوع أو مسافة دون سحب لفتح النافذة والكتابة فقط",
+            "حتى نافذتين في وقت واحد أعلى اليمين: الأولى عند الحافة اليمنى والثانية إلى يسارها؛ \u{2066}⌘W\u{2069} تغلق واحدة و\u{2066}⌥⌘W\u{2069} تغلقها كلها؛ وأثناء فتح إحداها لا ينهي \u{2066}⌘Q\u{2069} تطبيق \u{2066}Launchpad+\u{2069}",
+            "في النافذة استخدم \u{2066}⌘V\u{2069} أو اسحب الصور والملفات، عدة ملفات معًا: نصوص وأكواد و PDF و Word (عدا المحمية بكلمة سر)",
+            "الملفات التي يكتبها الذكاء الاصطناعي تظهر كبطاقات: انقر حفظ في التنزيلات أو اسحبها إلى سطح المكتب",
             "دون لقطة: اكتب في حقل البحث واختر سطر اسأل الذكاء الاصطناعي؛ و\u{2066}⌘↩\u{2069} يجعله أولًا بعد ذلك",
         ]),
         GuideSection(title: "⌘Tab", lines: [

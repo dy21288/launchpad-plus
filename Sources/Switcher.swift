@@ -20,36 +20,40 @@ final class SwitcherModel: ObservableObject {
     @Published var iconSize: CGFloat = 96
 }
 
-/// 尺寸照系统 ⌘Tab 量出来的（13 寸 MacBook Air 上图标 128）：格子 1.035s，选中框 1.055s，留白按比例
+/// 尺寸照系统 ⌘Tab 量出来的（2026-12-11 在 13 寸 MacBook Air 上逐个像素对过，图标 128）：
+/// 格子 1.047s；选中框 0.9375s、圆角 0.258s，罩在图标正中；图标在面板里上下居中；面板圆角 0.445s；名字 13 号粗体
 struct SwitcherMetrics {
     let s: CGFloat
-    var pitch: CGFloat { s * 1.035 }
-    var highlight: CGFloat { s * 1.055 }
-    var side: CGFloat { s * 0.16 }
-    var top: CGFloat { s * 0.19 }
-    var gap: CGFloat { 3 }
+    var pitch: CGFloat { s * 1.047 }
+    var highlight: CGFloat { s * 0.9375 }
+    var highlightCorner: CGFloat { s * 0.258 }
+    var side: CGFloat { s * 0.158 }
+    var top: CGFloat { s * 0.1855 }
+    var gap: CGFloat { -1.2 }   // 名字紧贴图标下面（图标四周本来就有一圈透明边）
     var label: CGFloat { 16 }
-    var bottom: CGFloat { s * 0.05 }
-    var corner: CGFloat { s * 0.26 }   // 液态玻璃面板：大圆角
+    var bottom: CGFloat { max(2, s * 0.1855 - 14.8) }
+    var corner: CGFloat { s * 0.445 }   // 液态玻璃面板：大圆角
     /// 玻璃四周留的透明边：系统玻璃自带的阴影画在这里，窗口太贴边会把它切成方角
     static let margin: CGFloat = 40
     func size(_ n: Int) -> CGSize {
-        CGSize(width: CGFloat(max(1, n)) * pitch + side * 2, height: top + highlight + gap + label + bottom)
+        CGSize(width: CGFloat(max(1, n)) * pitch + side * 2, height: top + s + gap + label + bottom)
     }
 }
 
 struct SwitcherView: View {
     @ObservedObject var m: SwitcherModel
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         let M = SwitcherMetrics(s: m.iconSize)
-        let s = M.s
+        let s = M.s, dark = scheme == .dark
         HStack(spacing: 0) {
             ForEach(Array(m.items.enumerated()), id: \.element.id) { i, it in
                 VStack(spacing: M.gap) {
                     ZStack {
-                        if i == m.selected {   // 选中：和系统一样，图标后面一块偏深的半透明圆角块
-                            RoundedRectangle(cornerRadius: s * 0.24, style: .continuous)
-                                .fill(Color.black.opacity(0.26))
+                        if i == m.selected {   // 选中：照系统，图标后面一块圆角块，浅色模式往深压、深色模式往亮提（本机实测：压 57 级、提 65 级灰）
+                            RoundedRectangle(cornerRadius: M.highlightCorner, style: .continuous)
+                                .fill(Color(white: dark ? 65 / 255 : 1 - 57 / 255))
+                                .blendMode(dark ? .plusLighter : .plusDarker)
                                 .frame(width: M.highlight, height: M.highlight)
                         }
                         Image(nsImage: it.icon)
@@ -62,10 +66,10 @@ struct SwitcherView: View {
                                 }
                             }
                     }
-                    .frame(width: M.pitch, height: M.highlight)
+                    .frame(width: M.pitch, height: s)
                     Text(i == m.selected ? it.name : " ")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.primary.opacity(0.85))
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(dark ? Color.white : Color.black.opacity(0.85))   // 照系统：深色模式纯白，浅色模式 85% 黑
                         .lineLimit(1)
                         .fixedSize()
                         .frame(width: M.pitch, height: M.label)
@@ -75,10 +79,24 @@ struct SwitcherView: View {
         .padding(.horizontal, M.side)
         .padding(.top, M.top)
         .padding(.bottom, M.bottom)
-        // 和系统 ⌘Tab 同一种玻璃：系统官方的清透液态玻璃，透明度跟着「外观 → 液态玻璃」滑块、深浅色、「降低透明度」走，不另外加暗、加边
-        .glassEffect(.clear, in: RoundedRectangle(cornerRadius: M.corner, style: .continuous))
+        // 玻璃垫在这层下面（SwitcherGlass，单独一层：选中框的明暗混合才能算到玻璃上，和系统一样）
         .padding(SwitcherMetrics.margin)
     }
+}
+
+/// 系统 ⌘Tab 那块玻璃：系统液态玻璃里程序坞、⌘Tab 用的那一种（系统内部编号 3，没有公开的名字），不加任何蒙层；
+/// 深浅色、「外观 → 液态玻璃」滑块、「降低透明度」都由系统画。2026-12-11 本机实测：白、黑、红、蓝、绿、灰六种背景上和系统 ⌘Tab 逐个像素一样。
+/// 哪天系统没有这个编号了，就是普通的系统玻璃
+final class SwitcherGlass: NSGlassEffectView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let sel = NSSelectorFromString("set_variant:")
+        if let m = class_getInstanceMethod(NSGlassEffectView.self, sel) {
+            typealias SetVariant = @convention(c) (AnyObject, Selector, Int) -> Void
+            unsafeBitCast(method_getImplementation(m), to: SetVariant.self)(self, sel, 3)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 final class SwitcherPanel: NSPanel {
@@ -101,6 +119,7 @@ final class Switcher {
     private var panel: SwitcherPanel!
     private lazy var fader = WindowFader(panel)   // 面板淡入淡出（按显示器最高刷新率逐帧推）
     private var host: NSHostingView<AnyView>!
+    private var glass: SwitcherGlass!
     private var mru: [pid_t] = []
     private var observers: [NSObjectProtocol] = []
     private(set) var running = false
@@ -256,7 +275,16 @@ final class Switcher {
         host = NSHostingView(rootView: AnyView(SwitcherView(m: model).environment(\.layoutDirection, .leftToRight)))   // 任何语言都从左往右排
         host.userInterfaceLayoutDirection = .leftToRight
         host.sizingOptions = []
-        panel.contentView = host
+        // 玻璃在下、图标在上，分开两层；玻璃四周留出透明边（画阴影）
+        let base = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 140))
+        let m = SwitcherMetrics.margin
+        glass = SwitcherGlass(frame: base.bounds.insetBy(dx: m, dy: m))
+        glass.autoresizingMask = [.width, .height]
+        host.frame = base.bounds
+        host.autoresizingMask = [.width, .height]
+        base.addSubview(glass)
+        base.addSubview(host)
+        panel.contentView = base
         panel.alphaValue = 0
         panel.ignoresMouseEvents = true
     }
@@ -530,11 +558,13 @@ final class Switcher {
         // App 多了放不下就整体缩小（和系统一样一排放完），最宽占屏幕 90%
         var s = iconSize
         let maxW = f.width * 0.9
-        if SwitcherMetrics(s: s).size(n).width > maxW { s = max(32, maxW / (CGFloat(max(1, n)) * 1.035 + 0.32)) }
+        if SwitcherMetrics(s: s).size(n).width > maxW { s = max(32, maxW / (CGFloat(max(1, n)) * 1.047 + 0.316)) }
         if model.iconSize != s { model.iconSize = s }
         let size = SwitcherMetrics(s: s).size(n)
-        let glass = NSRect(x: f.midX - size.width / 2, y: f.midY - size.height / 2, width: size.width, height: size.height)
-        panel.setFrame(glass.insetBy(dx: -SwitcherMetrics.margin, dy: -SwitcherMetrics.margin), display: true)
+        let r = NSRect(x: f.midX - size.width / 2, y: f.midY - size.height / 2, width: size.width, height: size.height)
+        let corner = SwitcherMetrics(s: s).corner
+        if glass.cornerRadius != corner { glass.cornerRadius = corner }
+        panel.setFrame(r.insetBy(dx: -SwitcherMetrics.margin, dy: -SwitcherMetrics.margin), display: true)
     }
 
     /// 玻璃面板在屏幕上的位置（窗口去掉四周透明边）
@@ -548,6 +578,22 @@ final class Switcher {
         panel.orderFrontRegardless()
         fader.fade(to: 1, spring: 0.08)   // 按显示器最高刷新率逐帧淡入
     }
+
+#if PERSONAL
+    /// 自己电脑上测试用：不按键盘，把面板摆出来看两秒
+    func peek() {
+        if panel == nil { makePanel() }
+        model.items = buildItems()
+        model.selected = min(1, max(0, model.items.count - 1))
+        let was = active
+        active = true
+        showPanel()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.hidePanel()
+            self?.active = was
+        }
+    }
+#endif
 
     private func hidePanel() {
         guard shown else { return }

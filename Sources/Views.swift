@@ -54,15 +54,22 @@ struct LauncherView: View {
     }
 }
 
-/// 启动台的背景：系统自适应的磨砂液态玻璃铺满整屏，单独一层放在图标下面。
-/// 模糊、透明度、折射全由系统画，跟着「外观 → 液态玻璃」滑块、深浅色和辅助功能「降低透明度」走
-struct LauncherBackground: View {
-    @ObservedObject var s: LauncherState
-    var body: some View {
-        Rectangle().fill(Color.clear)
-            .glassEffect(.regular, in: Rectangle())   // 只用系统官方的深色透明玻璃，不另外压暗、不加边
-            .frame(width: s.geo.W, height: s.geo.H)
-            .ignoresSafeArea()
+/// 启动台的背景：系统液态玻璃（和系统「应用程序」窗口同一种），固定深色，铺满整屏，单独一层放在图标下面。
+/// 系统是浅色模式时背后的窗口大多是白的，深色玻璃透出来发灰：这时照系统自带的「着色」玻璃（系统设置「外观 → 液态玻璃 → 着色」）压深，
+/// 和深色模式一样深。系统的「着色」开关只能整个程序一起开（⌘Tab、搜索框就和程序坞对不上了），所以用玻璃自己的着色色（系统接口），
+/// 只给这一块：深灰 25%、70%，本机实测和系统「着色」玻璃平均只差 2.5 级亮度（同样的白窗口在背后：清透 143、系统着色 84、这样 82）
+final class LauncherGlass: NSView {
+    private let glass = NSGlassEffectView()
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        glass.frame = bounds
+        glass.autoresizingMask = [.width, .height]
+        addSubview(glass)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func update(tinted: Bool) {
+        let c: NSColor? = tinted ? NSColor(white: 0.25, alpha: 0.7) : nil
+        if glass.tintColor != c { glass.tintColor = c }
     }
 }
 
@@ -131,7 +138,7 @@ struct TileView: View {
     let iconSize: CGFloat
     let labelWidth: CGFloat
     var labelFont: CGFloat = 13
-    var ink: Ink? = nil   // 名字的样子：深色玻璃上按背后亮暗算的那一套；文件夹面板里（另一块玻璃上）用系统文字颜色
+    var ink: Ink? = nil   // 名字的样子：背景玻璃上照系统（深色模式白字）；文件夹面板里（另一块玻璃上）用系统文字颜色
     var labelOpacity: Double = 1   // 拖着走时名字淡出
 
     /// 图标出现 / 消失：新合成的文件夹从小一点弹出来；一起拖的图标被拿起时马上让给飞走的替身
@@ -196,7 +203,6 @@ struct TileView: View {
                 Text(name)
                     .font(.system(size: labelFont, weight: .regular))
                     .foregroundStyle(picked ? AnyShapeStyle(Color.white) : ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
-                    .shadow(color: .black.opacity(ink != nil && !picked ? 0.4 : 0), radius: 1.5, y: 0.5)   // 直接放在背景玻璃上的白字：常规粗细，底下垫一层淡阴影（和原版启动台一样），不发虚也不显重
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -251,7 +257,7 @@ struct AppIcon: View {
             Image(nsImage: img).resizable().interpolation(.high).frame(width: size, height: size)
         } else {
             RoundedRectangle(cornerRadius: size * 0.18, style: .continuous)
-                .fill(Color.white.opacity(0.12))
+                .fill(Color.primary.opacity(0.12))
                 .frame(width: size * 0.8, height: size * 0.8)
                 .frame(width: size, height: size)
         }
@@ -263,6 +269,7 @@ struct FolderIcon: View {
     @ObservedObject var icons: IconStore
     let size: CGFloat
     var flat = false   // 抖动时：液态玻璃转起来每一帧都要重新取背后的画面，会忽大忽小地闪，换成普通的半透明底板
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         let bg = size * 0.8
         let pad = bg * 0.11, gap = bg * 0.05
@@ -270,7 +277,11 @@ struct FolderIcon: View {
         let shape = RoundedRectangle(cornerRadius: bg * 0.23, style: .continuous)
         ZStack {
             if flat {
-                shape.fill(Color.white.opacity(0.26)).overlay(shape.stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+                if scheme == .dark {
+                    shape.fill(Color.white.opacity(0.26)).overlay(shape.stroke(Color.white.opacity(0.35), lineWidth: 0.5))
+                } else {   // 浅色玻璃上用浅灰底板，白的会看不见
+                    shape.fill(Color.black.opacity(0.1)).overlay(shape.stroke(Color.black.opacity(0.14), lineWidth: 0.5))
+                }
             } else {
                 shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 文件夹底板：一小块液态玻璃
             }
@@ -349,9 +360,9 @@ struct SearchBox: View {
         let strong = SystemLook.increaseContrast      // 系统「增强对比度」开着：提示字和放大镜也用实心
         let hint: AnyShapeStyle = strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
         ZStack(alignment: .leading) {
-            // 系统液态玻璃胶囊（两头半圆，和 Siri AI 的输入条一样；2026-12-01 用户反馈方角不好看，改成胶囊）
-            let shape = Capsule(style: .continuous)
-            shape.fill(Color.clear).glassEffect(.regular, in: shape)
+            // 胶囊（两头半圆，和 Siri AI 的输入条一样）；玻璃和程序坞同一种（DockGlass），跟着启动台固定深色、白字，
+            // 双指下拉切到只有深色的 Siri AI 输入条不跳色；大小不动（2026-12-11 我定的）
+            DockGlass(corner: h / 2)
                 .frame(height: h)
             SearchFieldRep(s: s)
                 .padding(.leading, 68)   // 打的字和提示字「搜索」左边对齐：26（左边距）+ 28（放大镜那一格）+ 8 + 6
@@ -383,6 +394,19 @@ struct SearchBox: View {
             .allowsHitTesting(false)
             .animation(.smooth(duration: 0.18), value: empty)
         }
+    }
+}
+
+/// 程序坞、系统 ⌘Tab 那种系统玻璃（SwitcherGlass）放进 SwiftUI：搜索框用它，和程序坞一个样子
+struct DockGlass: NSViewRepresentable {
+    let corner: CGFloat
+    func makeNSView(context: Context) -> SwitcherGlass {
+        let g = SwitcherGlass(frame: .zero)
+        g.cornerRadius = corner
+        return g
+    }
+    func updateNSView(_ g: SwitcherGlass, context: Context) {
+        if g.cornerRadius != corner { g.cornerRadius = corner }
     }
 }
 
