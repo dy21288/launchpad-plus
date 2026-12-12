@@ -179,6 +179,37 @@ struct FileHit: Identifiable, Equatable {
     static func == (a: FileHit, b: FileHit) -> Bool { a.id == b.id }
 }
 
+/// 搜到的文件按回车会怎么开：默认用哪个 App（名字写在那一行右边，按之前就看得到）；
+/// 没有 App 能开，或者「打开」其实是直接运行（终端里跑的可执行文件、.command 这些）：回车改成在访达中显示
+enum FileOpen {
+    struct Way { let app: String?; let reveal: Bool }
+    private static var cache: [String: Way] = [:]
+    private static let runners: Set<String> = ["com.apple.Terminal", "org.python.PythonLauncher", "com.apple.JarLauncher"]
+
+    static func way(_ path: String) -> Way {
+        var dir: ObjCBool = false
+        FileManager.default.fileExists(atPath: path, isDirectory: &dir)
+        let folder = dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path)
+        if folder { return Way(app: nil, reveal: false) }   // 文件夹：回车就是在访达里打开它
+        // 同一种后缀都用同一个 App 开：查一次记住（每次打开启动台重查，中途换了默认 App 也跟得上）
+        let ext = (path as NSString).pathExtension.lowercased()
+        let key = ext.isEmpty ? path : "." + ext
+        if let w = cache[key] { return w }
+        var w = Way(app: nil, reveal: true)
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: path)),
+           !runners.contains(Bundle(url: app)?.bundleIdentifier ?? "") {
+            var name = FileManager.default.displayName(atPath: app.path)
+            if name.lowercased().hasSuffix(".app") { name = String(name.dropLast(4)) }
+            if name.count > 16 { name = String(name.prefix(15)) + "…" }
+            w = Way(app: name.isEmpty ? nil : name, reveal: false)
+        }
+        if cache.count > 300 { cache.removeAll() }
+        cache[key] = w
+        return w
+    }
+    static func reset() { cache.removeAll() }
+}
+
 enum SpotRow: Identifiable {
     case calc(CalcHit)
     case convert(ConvertHit)   // 单位换算
@@ -606,6 +637,7 @@ final class LauncherState: ObservableObject {
     @Published var askPick: Int?                // 正在右边列表里选第几个；nil = 还在左边的结果列表里
     private var askFrom: Int?                   // 进右边列表之前左边选着第几条（回来时放回去）
     @Published var spotKeyed = false            // 打字后自己选过（↑↓，或预览开着时单击）：这时选着文件按空格 = 预览
+    @Published var spotPointed = false          // 打字后挪过鼠标指到某一条：指着文件按空格也是预览（指着别的照常打空格，免得打着字误开 App）
     private var mdQuery: NSMetadataQuery?
     private var mdObservers: [NSObjectProtocol] = []
     private var mdWork: DispatchWorkItem?
@@ -636,6 +668,7 @@ final class LauncherState: ObservableObject {
     var landing = false
     private var dwellTimer: Timer?
     private var pendingTarget: DragTarget?
+    private var dwellPoint: CGPoint?           // 这次「停一下」从哪儿开始算的（挪空位要停稳才算）
     private var edgeTimer: Timer?
     private var edgeDir = 0
 
@@ -1260,6 +1293,7 @@ final class LauncherState: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         spotSelected = 0
         spotKeyed = false
+        spotPointed = false
         askPick = nil
         askFrom = nil
         if !q.isEmpty && askChoices.isEmpty { refreshAskChoices() }
@@ -1642,7 +1676,10 @@ final class LauncherState: ObservableObject {
         // 拖的是 App：停一下就合成文件夹 / 放进那个文件夹；拖的是文件夹（不能套文件夹）：挪到图标之间的空隙才换位置
         if let s = shown {
             let c = geo.center(cellIdx)
-            let half = geo.iconSize * 0.62
+            // 文件夹本来就是往里放东西的：认的范围比 App 大一圈，好放
+            var half = geo.iconSize * (list[s].folder != nil ? 0.75 : 0.62)
+            // 已经认了要放进这个图标（它变大了）：手稍微带出去一点也还算，松手那一下不会又取消掉
+            if case .merge(_, _, let tid, _) = target, tid == list[s].id { half = geo.iconSize * 0.85 }
             if abs(p.x - c.x) < half && p.y > c.y - half && p.y < c.y + half + geo.labelBlock * 0.5 {
                 if dragGroup.allSatisfy({ $0.appID != nil }) {
                     if case .merge(_, _, let tid, _) = target, tid == list[s].id { cancelDwell(); return }
@@ -1659,13 +1696,18 @@ final class LauncherState: ObservableObject {
         }
         let want = min(cellIdx, list.count)
         if target == .gap(page: page, index: want) { cancelDwell(); return }
-        propose(.gap(page: page, index: want), delay: 0.2)
+        propose(.gap(page: page, index: want), delay: 0.2, rest: p)
     }
 
-    private func propose(_ t: DragTarget, delay: TimeInterval) {
-        if pendingTarget == t, dwellTimer != nil { return }
+    /// rest：要真的停下来才算（挪空位用）。还在走（离开始计时的地方超过 6 点）就重新计时：
+    /// 不然拖着图标慢慢靠近一个文件夹时，还没到它正中间，它就先被让到旁边去了，怎么都放不进去
+    private func propose(_ t: DragTarget, delay: TimeInterval, rest p: CGPoint? = nil) {
+        if pendingTarget == t, dwellTimer != nil {
+            guard let p, let from = dwellPoint, hypot(p.x - from.x, p.y - from.y) > 6 else { return }
+        }
         dwellTimer?.invalidate()
         pendingTarget = t
+        dwellPoint = p
         dwellTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             guard let self, self.draggingID != nil, !self.landing else { return }
             self.dwellTimer = nil
@@ -1677,6 +1719,7 @@ final class LauncherState: ObservableObject {
         dwellTimer?.invalidate()
         dwellTimer = nil
         pendingTarget = nil
+        dwellPoint = nil
     }
     private func startEdgeFlip(_ dir: Int) {
         if edgeDir == dir, edgeTimer != nil { return }
@@ -1711,9 +1754,13 @@ final class LauncherState: ObservableObject {
     }
 
     func endDrag() {
+        let pending = pendingTarget
         cancelDwell()
         stopEdgeFlip()
         guard draggingID != nil, !landing else { return }
+        // 松手时正在一个文件夹上、还没等到它变大：也算放进去（和访达一样，拖到文件夹上松手就进去）。
+        // 拖到 App 上还是要等它变大才合成新文件夹，免得挪位置时路过松手误合
+        if let pending, case .merge(_, _, let tid, _) = pending, tid.hasPrefix("folder:") { withAnimation(dropSpring) { target = pending } }
         var dest: CGPoint?
         var endScale: CGFloat = 1
         var vanish = false                        // 飞进文件夹：边缩小边淡掉
@@ -1915,6 +1962,7 @@ final class LauncherState: ObservableObject {
     func prepareForShow(keepClips: Bool = false) {
         openedForClips = false   // 放最前面：下面清空搜索字时不再自动打开最近拷贝
         refreshAskChoices()   // 后来装的、卸的 AI App，设置里另挑的：跟上
+        FileOpen.reset()
         SettingsIndex.shared.load()
         ContentSearch.shared.warm()
         WebSearch.refresh()   // 浏览器里换了搜索引擎跟着变
@@ -2235,10 +2283,10 @@ final class LauncherState: ObservableObject {
     // MARK: 「问 AI」右边的 AI 列表
 
     /// 本机能用来问的：装了的常见 AI App（设置里自己挑的那个也算），最后是 API 小窗。扫「应用程序」要几十毫秒，放后台
-    /// 晚到的搜索结果（词典、App 内容、文件）插进列表时：自己用 ↑↓ 选过的还选着原来那条，不让回车打开了别的
+    /// 晚到的搜索结果（词典、App 内容、文件）插进列表时：自己用 ↑↓ 选过、鼠标指过的还选着原来那条，不让回车打开了别的
     private func keepingSpotRow(_ change: () -> Void) {
         let rows = spotLayout.rows
-        guard spotKeyed, askPick == nil, rows.indices.contains(spotSelected) else { change(); return }
+        guard spotKeyed || spotPointed, askPick == nil, rows.indices.contains(spotSelected) else { change(); return }
         let id = rows[spotSelected].0.id
         change()
         let now = spotLayout.rows
@@ -2389,7 +2437,8 @@ final class LauncherState: ObservableObject {
             }
         case .file(let f):
             let url = URL(fileURLWithPath: f.id)
-            if reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) } else { NSWorkspace.shared.open(url) }
+            // 没有 App 能开、打开其实是运行的：回车也是在访达中显示（那一行右边的提示写着）
+            if reveal || FileOpen.way(f.id).reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) } else { NSWorkspace.shared.open(url) }
             host?.hide(.launch, deactivate: false)
         case .calc(let c):
             // 结果拷到剪贴板，回到原来的 App 直接粘贴就行

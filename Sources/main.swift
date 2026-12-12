@@ -1051,6 +1051,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 let v = t.dropFirst(11).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
                 Updater.preview(as: v.isEmpty ? Controller.version : v)
             // 量掉帧用：翻页、抖动、关文件夹、模拟捏合打开（和触控板一样每 8 毫秒报一次手指位置）
+            case let t? where t.hasPrefix("dragtest:"):   // dragtest:1,2,3:0 = 这一页选中第 1、2、3 个，按住第一个拖到第 0 格的图标上停一下再松手，过程写进临时文件夹的 qdt-drag.txt
+                self.testDrag(String(t.dropFirst(9)))
             case "next": self.state.goToPage(self.state.currentPage + 1)
             case "prev": self.state.goToPage(self.state.currentPage - 1)
             case "edit": self.state.setEditing(true)
@@ -2539,9 +2541,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 搜索列表、最近拷贝：鼠标移到哪条就选哪条。预览开着时不跟（和访达一样只认 ↑↓；不然鼠标在预览上动，底下的列表跟着换）
             if e.window === win, state.searching, !previewOpen, let i = state.askHit(point(e)) {
                 if i != state.askPick { state.askPick = i }   // 鼠标在右边的 AI 列表上：移到哪个选哪个
-            } else if e.window === win, state.searching, !previewOpen, let i = state.spotHit(point(e)), i != state.spotSelected || state.askPick != nil {
-                state.askPick = nil
-                state.spotSelected = i
+            } else if e.window === win, state.searching, !previewOpen, let i = state.spotHit(point(e)) {
+                if i != state.spotSelected || state.askPick != nil {
+                    state.askPick = nil
+                    state.spotSelected = i
+                }
+                if !state.spotPointed { state.spotPointed = true }   // 鼠标指过：指着文件按空格 = 预览它
             } else if e.window === win, state.clipOpen, !state.searching, !previewOpen, state.clipSub != nil {
                 if let i = state.clipSubHit(point(e)), i != state.clipSubSelected { state.clipSubSelected = i }   // 拆开了：右边的文件移到哪个选哪个，左边的不跟
             } else if e.window === win, state.clipOpen, !state.searching, !previewOpen, let i = state.clipHit(point(e)), i != state.clipSelected {
@@ -3131,8 +3136,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                     closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩（⌘↩ 也是）：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
                 case 36, 76: s.spotActivate(); return nil
                 case 53 where previewOpen: closePreview(); return nil   // 预览开着：Esc 先关预览
-                case 49 where previewOpen || (s.spotKeyed && s.selectedFileURL != nil):
-                    togglePreview(); return nil   // 空格：预览开着就关；用 ↑↓ 选到了文件就预览（和访达一样）。没用 ↑↓ 选过就照常打空格
+                case 49 where previewOpen || ((s.spotKeyed || s.spotPointed) && s.selectedFileURL != nil):
+                    togglePreview(); return nil   // 空格：预览开着就关；用 ↑↓ 选到、鼠标指到了文件就预览（和访达一样）。都没有就照常打空格
                 case 49 where s.spotKeyed: s.spotActivate(); return nil   // 用 ↑↓ 选到的不是文件（App、网页搜索、问 AI 等）：空格和回车一样
                 case 53: escape(); return nil
                 default: closePreview(); return typeIntoSearch(e)   // 打字、← → 移动光标
@@ -3979,8 +3984,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         if !replay { settings.data.seenVersion = Self.version }   // 新装看过欢迎页：下次打开不当成「刚更新」
         Support.prepareQR()   // 最后一页的收款码先在后台画好
         let vis = (AnyScreen.get).visibleFrame.size
-        let size = NSSize(width: 700, height: min(760, vis.height - 60))
-        let hc = NSHostingController(rootView: WelcomeView(settings: settings, controller: self, firstRun: !replay, height: size.height,
+        let size = NSSize(width: 700, height: min(806, vis.height - 40))
+        let hc = NSHostingController(rootView: WelcomeView(settings: settings, controller: self, firstRun: !replay,
                                                            updated: updated, news: news, startPage: startPage))
         hc.sizingOptions = []
         // 第一次打开没有关闭按钮：要选「继续」或「全都不用」；再看一次可以直接关
@@ -4003,6 +4008,59 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
 #if PERSONAL
+    /// 测试用：照真实的鼠标多选拖一遍（只排进启动台+ 自己的事件队列，不动真的鼠标）。
+    /// arg = 选中的几个下标（逗号分开，按住的是第一个）:拖到第几格:停多少秒（默认 0.8）:路上走多少秒（默认 0.4）:落点比那一格的图标中心往右偏多少点（默认 0）
+    func testDrag(_ arg: String) {
+        let parts = arg.split(separator: ":")
+        let picks = parts.first?.split(separator: ",").compactMap { Int($0) } ?? []
+        let to = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+        let hold = parts.count > 2 ? Double(parts[2]) ?? 0.8 : 0.8
+        let walk = parts.count > 3 ? Double(parts[3]) ?? 0.4 : 0.4
+        let dx = parts.count > 4 ? CGFloat(Double(parts[4]) ?? 0) : 0
+        let s = state
+        guard visible, let first = picks.first, s.pages.indices.contains(s.currentPage) else { return }
+        let page = s.pages[s.currentPage]
+        var log = "picks=\(picks) to=\(to) page=\(s.currentPage) count=\(page.count)\n"
+        func note(_ t: String) { log += t + " target=\(s.target) dragging=\(s.draggingID.map { ($0 as NSString).lastPathComponent } ?? "nil") lifted=\(s.lifted.count) landing=\(s.landing) picked=\(s.picked.count)\n" }
+        func ev(_ type: NSEvent.EventType, _ p: CGPoint) {
+            if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: p.x, y: win.frame.height - p.y), modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+        }
+        if picks.count > 1 { s.picked = Set(picks.compactMap { page.indices.contains($0) ? page[$0].id : nil }) }
+        let a = s.geo.center(first), b = CGPoint(x: s.geo.center(to).x + dx, y: s.geo.center(to).y)
+        ev(.leftMouseDown, a)
+        let steps = max(20, Int(walk * 60))
+        let dt = walk / Double(steps)
+        for k in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05 + Double(k) * dt) {
+                let f = CGFloat(k) / CGFloat(steps)
+                ev(.leftMouseDragged, CGPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f))
+                if k == 1 || k == steps || k % 60 == 0 { DispatchQueue.main.async { note("drag \(k)") } }
+            }
+        }
+        let t0 = 0.05 + walk
+        // 停着的时候手也会微微动
+        for k in 0..<Int(hold / 0.05) where k > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t0 + Double(k) * 0.05) {
+                ev(.leftMouseDragged, CGPoint(x: b.x + CGFloat(k % 2), y: b.y))
+                if k % 4 == 0 { DispatchQueue.main.async { note("hold \(k)") } }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t0 + hold + 0.1) {
+            note("before up")
+            ev(.leftMouseUp, b)
+            DispatchQueue.main.async { note("after up") }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t0 + hold + 1.4) {
+            note("done")
+            for (i, it) in (s.pages.indices.contains(s.currentPage) ? s.pages[s.currentPage] : []).enumerated() {
+                log += "\(i) \(s.name(of: it))\(it.folder.map { "  [文件夹 \($0.apps.count) 个]" } ?? "")\n"
+            }
+            try? log.write(toFile: NSTemporaryDirectory() + "qdt-drag.txt", atomically: true, encoding: .utf8)
+        }
+    }
+
     /// 测试用：往启动台+ 自己的事件队列里排一下按键（不动真的键盘）
     static func testKey(_ code: UInt16, _ ch: String, to w: NSWindow) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {

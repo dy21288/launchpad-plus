@@ -182,7 +182,7 @@ enum Tour {
             ]),
             TourGroup(L("整理", "Arrange", "Organizar", "الترتيب"), [
                 TourRow([.text(L("拖动", "Drag", "Arrastrar", "اسحب"))], L("换位置；拖到屏幕左右边停一下就翻页", "Move an icon; hold it at the left or right edge to turn the page", "Mueve un icono; mantenlo en el borde izquierdo o derecho para pasar de página", "انقل الأيقونة، وأبقِها عند الحافة اليسرى أو اليمنى لتقليب الصفحة")),
-                TourRow([.text(L("拖到图标上", "Drag onto an icon", "Arrastrar sobre un icono", "اسحب فوق أيقونة"))], L("停一下就合成文件夹，或放进那个文件夹", "Pause to make a folder, or to add it to that folder", "Espera un momento para crear una carpeta o meterlo en esa carpeta", "توقّف قليلًا لإنشاء مجلد أو لإضافته إلى ذلك المجلد")),
+                TourRow([.text(L("拖到图标上", "Drag onto an icon", "Arrastrar sobre un icono", "اسحب فوق أيقونة"))], L("停一下就合成文件夹；拖到文件夹上松手就放进去", "Pause to make a folder; drop it on a folder to put it in", "Espera un momento para crear una carpeta; suéltalo sobre una carpeta para meterlo", "توقّف قليلًا لإنشاء مجلد، أو أفلته فوق مجلد لوضعه فيه")),
                 TourRow([.text(L("点文件夹名", "Click folder name", "Clic en el nombre", "انقر اسم المجلد"))], L("改名字；文件夹要先点开", "Rename it (open the folder first)", "Cambia el nombre (abre antes la carpeta)", "أعد تسميته (افتح المجلد أولًا)")),
                 TourRow([.text(L("空白处拉框", "Drag in empty space", "Arrastrar en zona vacía", "اسحب في مكان فارغ")), .text(L("⌘ 点图标", "⌘-click", "⌘ + clic", "\u{2066}⌘\u{2069} + نقر")), .key("⌘A")], L("选中好几个，一起拖走", "Select several icons and drag them together", "Selecciona varios iconos y arrástralos juntos", "حدّد عدة أيقونات واسحبها معًا")),
                 TourRow([.text(L("拖进程序坞", "Drag to the Dock", "Arrastrar al Dock", "اسحب إلى \u{2066}Dock\u{2069}"))], L("固定在程序坞里", "Keep it in the Dock", "Se queda fija en el Dock", "يبقى مثبّتًا في \u{2066}Dock\u{2069}")),
@@ -209,7 +209,8 @@ enum Tour {
                 TourRow([], L("打网址回车直接打开，比如 apple.com", "Type an address like apple.com and press Return to open it", "Escribe una dirección como apple.com y pulsa Retorno para abrirla", "اكتب عنوانًا مثل \u{2066}apple.com\u{2069} واضغط رجوع لفتحه")),
             ]),
             TourGroup(L("文件", "Files", "Archivos", "الملفات"), [
-                TourRow([.space, .key("⌘Y")], L("预览文件，能点进去选字拷贝；空格要先用 ↑↓ 选到", "Preview a file and select or copy its text; for Space, pick the file with ↑↓ first", "Previsualiza el archivo y selecciona o copia su texto; para usar Espacio, elígelo antes con ↑↓", "عاين الملف وحدّد نصه وانسخه؛ وللمعاينة بالمسافة اختره أولًا بـ \u{2066}↑↓\u{2069}")),
+                TourRow([.key("↩"), .key("⌘↩")], L("打开文件，那一行右边写着用哪个 App 开；⌘↩ 在访达中显示", "Open the file; the row says which app will open it. ⌘↩ shows it in Finder", "Abre el archivo; la fila indica con qué app se abrirá. ⌘↩ lo muestra en Finder", "افتح الملف، ويُكتب في الصف التطبيق الذي سيفتحه؛ و\u{2066}⌘↩\u{2069} يُظهره في Finder")),
+                TourRow([.space, .key("⌘Y")], L("预览文件，能点进去选字拷贝；空格要先用 ↑↓ 选到或鼠标指到", "Preview a file and select or copy its text; for Space, pick the file with ↑↓ or point at it first", "Previsualiza el archivo y selecciona o copia su texto; para usar Espacio, elígelo antes con ↑↓ o apunta a él", "عاين الملف وحدّد نصه وانسخه؛ وللمعاينة بالمسافة اختره أولًا بـ \u{2066}↑↓\u{2069} أو أشِر إليه بالمؤشر")),
                 TourRow([.key("⌘C")], L("拷贝选中的文件，回到原来的 App 就能粘贴；算式结果、网址也能这样拷", "Copy the selected file and you’re back in your app, ready to paste; results and web addresses copy the same way", "Copia el archivo seleccionado y vuelves a tu app, listo para pegar; los resultados y las direcciones web se copian igual", "انسخ الملف المحدد لتعود إلى تطبيقك جاهزًا للصق؛ وتُنسخ النتائج وعناوين الويب بالطريقة نفسها")),
                 TourRow([.text(L("右键", "Right-click", "Clic derecho", "النقر الأيمن"))], L("文件上选「搜索时不显示 .py 文件」，这类文件不再出现", "On a file, choose “Hide .py Files from Search” to stop seeing that file type", "Sobre un archivo, elige “Ocultar archivos .py en la búsqueda” y ese tipo deja de aparecer", "على ملف، اختر «إخفاء ملفات \u{2066}.py\u{2069} من البحث» فيختفي هذا النوع من النتائج")),
             ]),
@@ -341,7 +342,6 @@ struct WelcomeView: View {
     @ObservedObject var settings: AppSettings
     let controller: Controller
     let firstRun: Bool      // 第一次打开：翻到权限页时才按开关接管；再看一次：开关马上生效（和设置里一样）
-    let height: CGFloat
     var updated: String? = nil   // 换了新版后打开：更新到的版本
     var news: [(title: String, items: [String])] = []   // 本次更新：发布页上比原来那版新的几版各改了什么
     @ObservedObject private var status = SettingsStatus.shared
@@ -352,12 +352,11 @@ struct WelcomeView: View {
     @State private var askApps: [AskApp.Found] = []
     @State private var hoverTile: Int?
 
-    init(settings: AppSettings, controller: Controller, firstRun: Bool, height: CGFloat,
+    init(settings: AppSettings, controller: Controller, firstRun: Bool,
          updated: String? = nil, news: [(title: String, items: [String])] = [], startPage: Int = 0) {
         self.settings = settings
         self.controller = controller
         self.firstRun = firstRun
-        self.height = height
         self.updated = updated
         self.news = news
         _page = State(initialValue: max(0, min(startPage, Self.steps(updated).count - 1)))
@@ -386,9 +385,10 @@ struct WelcomeView: View {
                 ScrollView { pageContent }.scrollBounceBehavior(.basedOnSize)
             }
             Divider().opacity(0.6)
-            buttons.padding(.horizontal, 26).padding(.vertical, 14)
+            buttons.padding(.horizontal, 26).padding(.top, 14).padding(.bottom, 20)
         }
-        .frame(width: 700, height: flat ? nil : height)
+        // 高度跟着窗口走、不写死：窗口顶上标题栏那一条系统不让放东西，写死成窗口那么高的话整页被往下顶，按钮就贴到窗口底边上了
+        .frame(width: 700).frame(maxHeight: flat ? nil : .infinity)
         .animation(.smooth(duration: 0.2), value: page)
         .onChange(of: page) { SettingsStatus.shared.watch("welcome", step == .permissions) }
         .onAppear { if step == .permissions { SettingsStatus.shared.watch("welcome", true) } }
@@ -406,7 +406,7 @@ struct WelcomeView: View {
             case .sponsor: sponsor
             }
         }
-        .padding(.horizontal, 26).padding(.top, 26).padding(.bottom, 16)
+        .padding(.horizontal, 26).padding(.top, flat ? 26 : 12).padding(.bottom, 16)   // 上面已经空着标题栏那一条
         .id(page)
         .transition(.opacity)
     }
@@ -832,7 +832,7 @@ extension Controller {
     /// 测试用：把向导第 page 页画成图片存进临时文件夹的 qdt-welcome-页.png（不开窗口、不动屏幕），看排版。
     /// 开关、按钮这些系统控件画不出来（是占位的框）
     @MainActor func renderWelcome(page: Int, dark: Bool, updated: String? = nil) {
-        var w = WelcomeView(settings: AppSettings.shared, controller: self, firstRun: false, height: 760, updated: updated, startPage: page)
+        var w = WelcomeView(settings: AppSettings.shared, controller: self, firstRun: false, updated: updated, startPage: page)
         w.flat = true
         let v = w
             .environment(\.colorScheme, dark ? .dark : .light)

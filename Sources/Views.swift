@@ -832,7 +832,7 @@ struct SpotlightLayer: View {
                     .position(x: h.1.midX, y: h.1.midY)
             }
             ForEach(Array(lay.rows.enumerated()), id: \.element.0.id) { i, r in
-                SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed, dimmed: s.askPick != nil, icons: s.icons)
+                SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed || s.spotPointed, dimmed: s.askPick != nil, icons: s.icons)
                     .frame(width: r.1.width, height: r.1.height)
                     .position(x: r.1.midX, y: r.1.midY)
             }
@@ -885,7 +885,7 @@ struct AskChoiceView: View {
 struct SpotRowView: View {
     let row: SpotRow
     let selected: Bool
-    var keyed = false   // 用 ↑↓ 选到的：文件按空格就能预览
+    var keyed = false   // 用 ↑↓ 选到、鼠标指到的：文件按空格就能预览
     var dimmed = false  // 正在右边的 AI 列表里选：这一行的高亮淡一点（焦点在右边）
     @ObservedObject var icons: IconStore
     var body: some View {
@@ -999,9 +999,21 @@ struct SpotRowView: View {
         case .site: return L("↩ 打开   ⌘↩ 拷贝网址", "↩ Open   ⌘↩ Copy Address", "↩ Abrir   ⌘↩ Copiar dirección", "↩ فتح   \u{2066}⌘↩\u{2069} نسخ العنوان")
         case .command: return L("↩ 执行", "↩ Run", "↩ Ejecutar", "↩ تنفيذ")
         case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")
-        case .file:
-            if keyed { return L("↩ 打开   ⌘↩ 在访达中显示   空格 预览", "↩ Open   ⌘↩ Show in Finder   Space Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   Espacio Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   مسافة معاينة") }
-            return L("↩ 打开   ⌘↩ 在访达中显示   ⌘Y 预览", "↩ Open   ⌘↩ Show in Finder   ⌘Y Preview", "↩ Abrir   ⌘↩ Mostrar en Finder   ⌘Y Previsualizar", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder   \u{2066}⌘Y\u{2069} معاينة")
+        case .file(let f):
+            // 回车用哪个 App 开写在这儿，按之前就知道；没有 App 能开、打开其实是运行的，回车是在访达中显示
+            let way = FileOpen.way(f.id)
+            let preview = keyed ? L("空格 预览", "Space Preview", "Espacio Previsualizar", "مسافة معاينة")
+                                : L("⌘Y 预览", "⌘Y Preview", "⌘Y Previsualizar", "\u{2066}⌘Y\u{2069} معاينة")
+            if way.reveal { return L("↩ 在访达中显示", "↩ Show in Finder", "↩ Mostrar en Finder", "↩ إظهار في Finder") + "   " + preview }
+            var open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
+            if let a = way.app {
+                let l = a.unicodeScalars.first?.isASCII == true ? " " : "", r = a.unicodeScalars.last?.isASCII == true ? " " : ""   // 英文名字两边空一格
+                open = L("↩ 用\(l)\(a)\(r)打开", "↩ Open in \(a)", "↩ Abrir en \(a)", "↩ فتح في \u{2068}\(a)\u{2069}")
+            }
+            // 写了 App 名字这一行就长了：「在访达中显示」缩成「访达」，给文件名多留点地方
+            let finder = way.app == nil ? L("⌘↩ 在访达中显示", "⌘↩ Show in Finder", "⌘↩ Mostrar en Finder", "\u{2066}⌘↩\u{2069} إظهار في Finder")
+                                        : L("⌘↩ 访达", "⌘↩ Finder", "⌘↩ Finder", "\u{2066}⌘↩\u{2069} Finder")
+            return open + "   " + finder + "   " + preview
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث") + (canMakeDefault ? "   " + Self.makeDefault : "")
