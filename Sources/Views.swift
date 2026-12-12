@@ -1000,20 +1000,11 @@ struct SpotRowView: View {
         case .command: return L("↩ 执行", "↩ Run", "↩ Ejecutar", "↩ تنفيذ")
         case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")
         case .file(let f):
-            // 回车用哪个 App 开写在这儿，按之前就知道；没有 App 能开、打开其实是运行的，回车是在访达中显示
-            let way = FileOpen.way(f.id)
+            // 文件：回车拷贝；文件夹：回车在访达里打开它
+            let first = FileOpen.isFolder(f.id) ? L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح") : L("↩ 拷贝", "↩ Copy", "↩ Copiar", "↩ نسخ")
             let preview = keyed ? L("空格 预览", "Space Preview", "Espacio Previsualizar", "مسافة معاينة")
                                 : L("⌘Y 预览", "⌘Y Preview", "⌘Y Previsualizar", "\u{2066}⌘Y\u{2069} معاينة")
-            if way.reveal { return L("↩ 在访达中显示", "↩ Show in Finder", "↩ Mostrar en Finder", "↩ إظهار في Finder") + "   " + preview }
-            var open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
-            if let a = way.app {
-                let l = a.unicodeScalars.first?.isASCII == true ? " " : "", r = a.unicodeScalars.last?.isASCII == true ? " " : ""   // 英文名字两边空一格
-                open = L("↩ 用\(l)\(a)\(r)打开", "↩ Open in \(a)", "↩ Abrir en \(a)", "↩ فتح في \u{2068}\(a)\u{2069}")
-            }
-            // 写了 App 名字这一行就长了：「在访达中显示」缩成「访达」，给文件名多留点地方
-            let finder = way.app == nil ? L("⌘↩ 在访达中显示", "⌘↩ Show in Finder", "⌘↩ Mostrar en Finder", "\u{2066}⌘↩\u{2069} إظهار في Finder")
-                                        : L("⌘↩ 访达", "⌘↩ Finder", "⌘↩ Finder", "\u{2066}⌘↩\u{2069} Finder")
-            return open + "   " + finder + "   " + preview
+            return first + "   " + L("⌘↩ 在访达中显示", "⌘↩ Show in Finder", "⌘↩ Mostrar en Finder", "\u{2066}⌘↩\u{2069} إظهار في Finder") + "   " + preview
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث") + (canMakeDefault ? "   " + Self.makeDefault : "")

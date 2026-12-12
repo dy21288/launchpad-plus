@@ -179,35 +179,13 @@ struct FileHit: Identifiable, Equatable {
     static func == (a: FileHit, b: FileHit) -> Bool { a.id == b.id }
 }
 
-/// 搜到的文件按回车会怎么开：默认用哪个 App（名字写在那一行右边，按之前就看得到）；
-/// 没有 App 能开，或者「打开」其实是直接运行（终端里跑的可执行文件、.command 这些）：回车改成在访达中显示
+/// 搜到的文件：回车 = 拷贝（和最近拷贝一样，回原来的 App 自己 ⌘V 粘贴），⌘↩ = 在访达中显示，空格 = 预览。
+/// 回车不直接打开：默认 App 常常不是想要的那个（2026-12-13 我定的）。文件夹照旧：回车在访达里打开它
 enum FileOpen {
-    struct Way { let app: String?; let reveal: Bool }
-    private static var cache: [String: Way] = [:]
-    private static let runners: Set<String> = ["com.apple.Terminal", "org.python.PythonLauncher", "com.apple.JarLauncher"]
-
-    static func way(_ path: String) -> Way {
+    static func isFolder(_ path: String) -> Bool {
         var dir: ObjCBool = false
-        FileManager.default.fileExists(atPath: path, isDirectory: &dir)
-        let folder = dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path)
-        if folder { return Way(app: nil, reveal: false) }   // 文件夹：回车就是在访达里打开它
-        // 同一种后缀都用同一个 App 开：查一次记住（每次打开启动台重查，中途换了默认 App 也跟得上）
-        let ext = (path as NSString).pathExtension.lowercased()
-        let key = ext.isEmpty ? path : "." + ext
-        if let w = cache[key] { return w }
-        var w = Way(app: nil, reveal: true)
-        if let app = NSWorkspace.shared.urlForApplication(toOpen: URL(fileURLWithPath: path)),
-           !runners.contains(Bundle(url: app)?.bundleIdentifier ?? "") {
-            var name = FileManager.default.displayName(atPath: app.path)
-            if name.lowercased().hasSuffix(".app") { name = String(name.dropLast(4)) }
-            if name.count > 16 { name = String(name.prefix(15)) + "…" }
-            w = Way(app: name.isEmpty ? nil : name, reveal: false)
-        }
-        if cache.count > 300 { cache.removeAll() }
-        cache[key] = w
-        return w
+        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path)
     }
-    static func reset() { cache.removeAll() }
 }
 
 enum SpotRow: Identifiable {
@@ -1962,7 +1940,6 @@ final class LauncherState: ObservableObject {
     func prepareForShow(keepClips: Bool = false) {
         openedForClips = false   // 放最前面：下面清空搜索字时不再自动打开最近拷贝
         refreshAskChoices()   // 后来装的、卸的 AI App，设置里另挑的：跟上
-        FileOpen.reset()
         SettingsIndex.shared.load()
         ContentSearch.shared.warm()
         WebSearch.refresh()   // 浏览器里换了搜索引擎跟着变
@@ -2437,9 +2414,17 @@ final class LauncherState: ObservableObject {
             }
         case .file(let f):
             let url = URL(fileURLWithPath: f.id)
-            // 没有 App 能开、打开其实是运行的：回车也是在访达中显示（那一行右边的提示写着）
-            if reveal || FileOpen.way(f.id).reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) } else { NSWorkspace.shared.open(url) }
-            host?.hide(.launch, deactivate: false)
+            if reveal {                               // ⌘↩：在访达中显示
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                host?.hide(.launch, deactivate: false)
+            } else if FileOpen.isFolder(f.id) {       // 文件夹：回车在访达里打开它
+                NSWorkspace.shared.open(url)
+                host?.hide(.launch, deactivate: false)
+            } else {                                  // 文件：回车 = 拷贝，回原来的 App 自己 ⌘V 粘贴（和 ⌘C、最近拷贝一样）
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects([url as NSURL])
+                host?.hide(.dismiss)
+            }
         case .calc(let c):
             // 结果拷到剪贴板，回到原来的 App 直接粘贴就行
             NSPasteboard.general.clearContents()

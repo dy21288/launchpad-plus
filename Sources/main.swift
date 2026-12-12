@@ -3134,7 +3134,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 case 126: s.spotMove(-1); previewFollow(); return nil
                 case 36 where f.contains(.option), 76 where f.contains(.option):
                     closePreview(); s.spotActivate(makeDefault: true); return nil   // ⌥↩（⌘↩ 也是）：选着「在网上搜索」「问 AI」时，用它并设为默认（以后排前面）
-                case 36, 76: s.spotActivate(); return nil
+                case 36, 76: if previewOpen { closePreview(refocus: false) }; s.spotActivate(); return nil   // 回车：文件是拷贝，预览开着先收掉
                 case 53 where previewOpen: closePreview(); return nil   // 预览开着：Esc 先关预览
                 case 49 where previewOpen || ((s.spotKeyed || s.spotPointed) && s.selectedFileURL != nil):
                     togglePreview(); return nil   // 空格：预览开着就关；用 ↑↓ 选到、鼠标指到了文件就预览（和访达一样）。都没有就照常打空格
