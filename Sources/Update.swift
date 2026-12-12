@@ -12,14 +12,18 @@ enum Updater {
     static let api = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus/releases/latest")!
     #endif
     static let page = URL(string: "https://github.com/dy21288/launchpad-plus/releases/latest")!
+    static func releasePage(_ version: String) -> URL {
+        URL(string: "https://github.com/dy21288/launchpad-plus/releases/tag/v\(version)") ?? page
+    }
     /// 只装这张证书签出来的启动台+（发布的每一版都用它签）：下载到的东西被换过、被改过都装不上
     static let requirement = "identifier \"com.py.qidongtai\" and certificate leaf = H\"d770e35e93efe9e8f9c77566f7faa86d4b7bf918\""
     private static let lastKey = "update.lastCheck", toldKey = "update.toldVersion"
     static var lastCheck: Date? { UserDefaults.standard.object(forKey: lastKey) as? Date }
 
-    /// 发布页上的一版：版本号，和给自动更新用的压缩包（.tar.xz；没有就只能手动下载）
+    /// 发布页上的一版：版本号、发布说明，和给自动更新用的压缩包（.tar.xz；没有就只能手动下载）
     struct Release {
         let version: String
+        var notes = ""   // 发布页上写的说明（Markdown），提示里的「本次更新」从这里挑
         var package: URL?
         var size = 0
         var sha256: String?
@@ -54,6 +58,7 @@ enum Updater {
             if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = obj["tag_name"] as? String {
                 var rel = Release(version: tag.hasPrefix("v") ? String(tag.dropFirst()) : tag)
+                rel.notes = obj["body"] as? String ?? ""
                 for a in obj["assets"] as? [[String: Any]] ?? [] {
                     guard let name = a["name"] as? String, name.hasSuffix(".tar.xz"),
                           let s = a["browser_download_url"] as? String, let u = URL(string: s), trusted(u) else { continue }
@@ -65,6 +70,20 @@ enum Updater {
                 out = rel
             }
             DispatchQueue.main.async { done(out) }
+        }.resume()
+    }
+
+    /// 某一版发布页上写的说明（换了新版后，向导第一页的本次更新从这里挑）；没联网、查不到就是空的
+    static func notes(for version: String, _ done: @escaping (String) -> Void) {
+        guard let u = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus/releases/tags/v\(version)") else { done(""); return }
+        var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        r.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: r) { data, resp, _ in
+            var body = ""
+            if (resp as? HTTPURLResponse)?.statusCode == 200, let data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { body = obj["body"] as? String ?? "" }
+            DispatchQueue.main.async { done(body) }
         }.resume()
     }
 
@@ -109,20 +128,11 @@ enum Updater {
 
     static func offer(_ r: Release) {
         guard job == nil else { return }
-        let v = r.version, auto = r.package != nil && canInstall
-        let a = NSAlert()
-        a.messageText = L("启动台+ 有新版本 \(v)", "Launchpad+ \(v) is available", "Launchpad+ \(v) está disponible", "يتوفر \u{2066}Launchpad+\u{2069} \(v)")
-        if auto {
-            a.informativeText = L("现在用的是 \(Controller.version)。点「更新」会自动下载、装好并重新打开，排列和设置都会保留。",
-                                  "You have \(Controller.version). Update downloads and installs the new version, then reopens Launchpad+. Your layout and settings are kept.", "Tienes la \(Controller.version). Actualizar descarga e instala la versión nueva y vuelve a abrir Launchpad+. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(Controller.version). سيُنزَّل الإصدار الجديد ويُثبَّت ثم يُعاد فتح \u{2066}Launchpad+\u{2069}. سيُحتفظ بترتيبك وإعداداتك.")
-            a.addButton(withTitle: L("更新", "Update", "Actualizar", "تحديث"))
-        } else {
-            a.informativeText = L("现在用的是 \(Controller.version)。下载后打开安装包，把启动台+ 拖进「应用程序」替换，排列和设置都会保留。",
-                                  "You have \(Controller.version). Download it, open the installer and drag Launchpad+ to Applications to replace it. Your layout and settings are kept.", "Tienes la \(Controller.version). Descárgala, abre el instalador y arrastra Launchpad+ a Aplicaciones para reemplazarla. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(Controller.version). نزّل الإصدار الجديد وافتح المثبّت واسحب \u{2066}Launchpad+\u{2069} إلى التطبيقات لاستبداله. سيُحتفظ بترتيبك وإعداداتك.")
-            a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
-        }
-        a.addButton(withTitle: L("以后再说", "Later", "Más tarde", "لاحقًا"))
+        let auto = r.package != nil && canInstall
+        let a = prompt(r, current: Controller.version, auto: auto)
         #if UPDATE_TEST
+        let shown = ((a.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string
+        Store.log("测试：本次更新 " + (shown?.replacingOccurrences(of: "\n", with: " / ") ?? "没有"))
         UpdateTest.clickLater(a)
         #endif
         show(a) { resp in
@@ -130,6 +140,125 @@ enum Updater {
             if auto { install(r) } else { NSWorkspace.shared.open(page) }
         }
     }
+
+    /// 「有新版本」的提示：新版本号、现在用的是哪一版、本次更新改了什么（按钮上面那一块），「更新」或「去下载」、「以后再说」
+    private static func prompt(_ r: Release, current: String, auto: Bool) -> NSAlert {
+        let v = r.version
+        let a = NSAlert()
+        a.messageText = L("启动台+ 有新版本 \(v)", "Launchpad+ \(v) is available", "Launchpad+ \(v) está disponible", "يتوفر \u{2066}Launchpad+\u{2069} \(v)")
+        if auto {
+            a.informativeText = L("现在用的是 \(current)。点「更新」会自动下载、装好并重新打开，排列和设置都会保留。",
+                                  "You have \(current). Update downloads and installs the new version, then reopens Launchpad+. Your layout and settings are kept.", "Tienes la \(current). Actualizar descarga e instala la versión nueva y vuelve a abrir Launchpad+. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(current). سيُنزَّل الإصدار الجديد ويُثبَّت ثم يُعاد فتح \u{2066}Launchpad+\u{2069}. سيُحتفظ بترتيبك وإعداداتك.")
+            a.addButton(withTitle: L("更新", "Update", "Actualizar", "تحديث"))
+        } else {
+            a.informativeText = L("现在用的是 \(current)。下载后打开安装包，把启动台+ 拖进「应用程序」替换，排列和设置都会保留。",
+                                  "You have \(current). Download it, open the installer and drag Launchpad+ to Applications to replace it. Your layout and settings are kept.", "Tienes la \(current). Descárgala, abre el instalador y arrastra Launchpad+ a Aplicaciones para reemplazarla. Se conservan tu disposición y tus ajustes.", "لديك الإصدار \(current). نزّل الإصدار الجديد وافتح المثبّت واسحب \u{2066}Launchpad+\u{2069} إلى التطبيقات لاستبداله. سيُحتفظ بترتيبك وإعداداتك.")
+            a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
+        }
+        a.addButton(withTitle: L("以后再说", "Later", "Más tarde", "لاحقًا"))
+        a.accessoryView = notesView(whatsNew(r.notes, after: current, zh: Lang.zh))
+        return a
+    }
+
+    /// 发布页上「本次更新」那一段里，比 current 新的那几版各改了什么。中文系统看中文那份（没有就看英文的），其他语言看英文那份。
+    /// 发布页的写法：中文「**本次更新（2.8）**」、更早的「**2.7**」，英文「**What's new in 2.8**」「**2.7**」，下面每条「- 」开头，
+    /// 到「**安装**：」「**Install:**」这种不是整行标题的地方为止。找不到这一段就是空的，提示里不放
+    static func whatsNew(_ body: String, after current: String, zh: Bool) -> [(title: String, items: [String])] {
+        let lines = body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        /// 整行加粗或者 # 开头的是标题，返回去掉记号的字
+        func heading(_ t: String) -> String? {
+            if t.count > 4, t.hasPrefix("**"), t.hasSuffix("**") { return String(t.dropFirst(2).dropLast(2)) }
+            if t.hasPrefix("#") { return t.trimmingCharacters(in: CharacterSet(charactersIn: "# ")) }
+            return nil
+        }
+        func start(chinese: Bool) -> Int? {
+            lines.firstIndex { t in
+                guard let h = heading(t) else { return false }
+                return chinese ? h.contains("本次更新") : h.lowercased().replacingOccurrences(of: "’", with: "'").contains("what's new")
+            }
+        }
+        guard let first = zh ? (start(chinese: true) ?? start(chinese: false)) : start(chinese: false) else { return [] }
+        var out: [(title: String, version: String?, items: [String])] = []
+        for t in lines[first...] where !t.isEmpty {
+            if let h = heading(t) {
+                out.append((title: h, version: h.range(of: #"\d+(\.\d+)+"#, options: .regularExpression).map { String(h[$0]) }, items: []))
+            } else if !out.isEmpty, ["- ", "* ", "• "].contains(where: { t.hasPrefix($0) }) {
+                let s = String(t.dropFirst(2))
+                    .replacingOccurrences(of: #"\[([^\]]+)\]\([^)]*\)"#, with: "$1", options: .regularExpression)   // 链接只留字
+                    .replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                if !s.isEmpty { out[out.count - 1].items.append(s) }
+            } else {
+                break   // 安装说明、链接、分隔线：说明到这儿结束
+            }
+        }
+        // 只要比现在这一版新的（跳过了几版的，这几版的都列出来）；标题里没写版本号的算新的
+        return out.filter { sec in !sec.items.isEmpty && (sec.version.map { newer($0, than: current) } ?? true) }
+            .map { (title: $0.title, items: $0.items) }
+    }
+
+    /// 「本次更新」那一块：每一版一个小标题（用发布页上的原话），下面一条一条列出来；太长就上下滚动
+    private static func notesView(_ secs: [(title: String, items: [String])]) -> NSView? {
+        guard !secs.isEmpty else { return nil }
+        let width: CGFloat = 400, maxHeight: CGFloat = 320
+        let text = NSMutableAttributedString()
+        func add(_ s: String, bold: Bool, indent: CGFloat = 0, gap: CGFloat = 0) {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .left
+            p.baseWritingDirection = .leftToRight   // 说明只有中文、英文两份：阿拉伯语系统里也从左往右排
+            p.headIndent = indent   // 一条说明折行时，第二行和第一行的字对齐
+            p.tabStops = [NSTextTab(textAlignment: .left, location: indent)]
+            p.paragraphSpacingBefore = gap
+            p.paragraphSpacing = 3
+            text.append(NSAttributedString(string: (text.length > 0 ? "\n" : "") + s, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: bold ? .semibold : .regular),
+                .foregroundColor: NSColor.labelColor, .paragraphStyle: p]))
+        }
+        for (i, s) in secs.enumerated() {
+            add(s.title, bold: true, gap: i > 0 ? 6 : 0)
+            for item in s.items { add("•\t" + item, bold: false, indent: 14) }
+        }
+        let h = ceil(text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 4
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: width, height: min(h, maxHeight))
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = h > maxHeight
+        scroll.autohidesScrollers = true
+        guard let tv = scroll.documentView as? NSTextView else { return nil }
+        tv.isEditable = false
+        tv.isSelectable = false   // 能选字的话，提示一弹出来它就成了键盘焦点，系统把整块说明往中间滚，最上面几条看不到
+        tv.drawsBackground = false
+        tv.textContainerInset = .zero
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.textStorage?.setAttributedString(text)
+        return scroll
+    }
+
+    #if PERSONAL
+    /// 自己电脑上看「有新版本」提示长什么样（发布的版本里没有）：拿 GitHub 上最新发布的那版，当作现在用的是 current。
+    /// 弹出来后把窗口编号写进临时文件夹的 qdt-update-preview.txt（好单独截这一个窗口），8 秒后自己关掉、回到原来的 App；点哪个按钮都不动
+    static func preview(as current: String) {
+        let back = NSWorkspace.shared.frontmostApplication
+        latest { r in
+            guard let r else { NSSound.beep(); return }
+            let a = prompt(r, current: current, auto: true)
+            RunLoop.main.add(Timer(timeInterval: 0.8, repeats: false) { _ in
+                // a.window 的编号截出来是一片白（屏幕上显示的是另一个窗口）：找本程序在屏幕上浮着的那个窗口
+                // （平时在浮动那一层；向导这些窗口开着时，系统把它放在更高的模态那一层）
+                let wins = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+                let levels = Int(CGWindowLevelForKey(.floatingWindow))...Int(CGWindowLevelForKey(.modalPanelWindow))
+                let shown = wins.first { ($0[kCGWindowOwnerPID as String] as? Int) == Int(getpid())
+                    && levels.contains($0[kCGWindowLayer as String] as? Int ?? -1) }
+                if let n = shown?[kCGWindowNumber as String] as? Int {
+                    try? String(n).write(toFile: NSTemporaryDirectory() + "qdt-update-preview.txt", atomically: true, encoding: .utf8)
+                }
+            }, forMode: .common)
+            RunLoop.main.add(Timer(timeInterval: 8, repeats: false) { _ in a.buttons.last?.performClick(nil) }, forMode: .common)
+            show(a) { _ in if let back, back != NSRunningApplication.current { back.activate(options: []) } }
+        }
+    }
+    #endif
 
     private static func tell(_ title: String, _ info: String) {
         let a = NSAlert()
@@ -145,7 +274,7 @@ enum Updater {
         RunLoop.main.perform(inModes: [.common]) {
             NSApp.activate(ignoringOtherApps: true)
             a.window.level = .floating
-            done(a.runModal())
+            done(a.runModalEsc())
         }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
@@ -306,19 +435,16 @@ enum Updater {
         #if UPDATE_TEST
         Store.log("测试：更新后启动，现在是 \(Controller.version)，记录 \(p.from) → \(v)，换回过 \(p.failed)，辅助功能 \(AXIsProcessTrusted())")
         #endif
-        if !p.failed && Controller.version == v {
-            tell(L("启动台+ 已更新到 \(v)", "Launchpad+ was updated to \(v)", "Launchpad+ se actualizó a la \(v)", "تم تحديث \u{2066}Launchpad+\u{2069} إلى \(v)"),
-                 L("排列和设置都还在。", "Your layout and settings are unchanged.", "Tu disposición y tus ajustes no han cambiado.", "لم يتغيّر ترتيبك ولا إعداداتك."))
-        } else {
-            Store.log("自动更新到 \(v) 没成功：新版本没能打开，已换回 \(Controller.version)")
-            let a = NSAlert()
-            a.messageText = L("更新到 \(v) 没成功", "Updating to \(v) didn’t work", "No se pudo actualizar a la \(v)", "تعذّر التحديث إلى \(v)")
-            a.informativeText = L("新版本没能打开，已经换回 \(Controller.version)。可以到下载页手动下载安装。",
-                                  "The new version couldn’t open, so \(Controller.version) was put back. You can download and install it manually.", "La versión nueva no se pudo abrir, así que se restauró la \(Controller.version). Puedes descargarla e instalarla manualmente.", "تعذّر فتح الإصدار الجديد، فأُعيد الإصدار \(Controller.version). يمكنك تنزيله وتثبيته يدويًا.")
-            a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
-            a.addButton(withTitle: L("取消", "Cancel", "Cancelar", "إلغاء"))
-            show(a) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(page) } }
-        }
+        // 装好了：不另外弹「已更新」，打开时的向导第一页就是「已更新到 x」和本次更新
+        guard p.failed || Controller.version != v else { return }
+        Store.log("自动更新到 \(v) 没成功：新版本没能打开，已换回 \(Controller.version)")
+        let a = NSAlert()
+        a.messageText = L("更新到 \(v) 没成功", "Updating to \(v) didn’t work", "No se pudo actualizar a la \(v)", "تعذّر التحديث إلى \(v)")
+        a.informativeText = L("新版本没能打开，已经换回 \(Controller.version)。可以到下载页手动下载安装。",
+                              "The new version couldn’t open, so \(Controller.version) was put back. You can download and install it manually.", "La versión nueva no se pudo abrir, así que se restauró la \(Controller.version). Puedes descargarla e instalarla manualmente.", "تعذّر فتح الإصدار الجديد، فأُعيد الإصدار \(Controller.version). يمكنك تنزيله وتثبيته يدويًا.")
+        a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
+        a.addButton(withTitle: L("取消", "Cancel", "Cancelar", "إلغاء"))
+        show(a) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(page) } }
     }
 }
 

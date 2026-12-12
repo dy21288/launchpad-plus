@@ -52,6 +52,7 @@ struct Geo: Equatable {
     static let siriWidth: CGFloat = 520
     static let siriHeight: CGFloat = 86
     static let rowHeight: CGFloat = 62
+    static let clipRowHeight: CGFloat = 64.5   // 最近拷贝每条高一点点（2026-12-11 我定的：最多还是 9 条，面板适当高一些；72、66 看着空，定 64.5）
     var searchRect: CGRect {
         let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h = Geo.siriHeight
         return CGRect(x: areaMidX - w / 2, y: areaTop, width: w, height: h)
@@ -154,14 +155,11 @@ struct FolderGeo {
     }
 }
 
-// MARK: - 跟随系统：辅助功能里的「减弱动态效果」「增强对比度」（透明度、玻璃由系统液态玻璃自己跟着设置走）
+// MARK: - 跟随系统：辅助功能里的「减弱动态效果」「减少透明度」（玻璃、搜索框里的字由系统自己跟着设置走）
 
 enum SystemLook {
     static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     static var reduceTransparency: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency }
-    static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }   // 辅助功能「增强对比度」
-    /// 系统现在是深色还是浅色模式（启动台本身固定深色，只有背景玻璃在系统浅色模式下压深一点）
-    static var dark: Bool { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
 }
 
 /// 直接放在背景玻璃上的字（图标名字、页码点、文件夹名）：启动台固定深色，和系统「应用程序」窗口深色模式一样纯白
@@ -217,6 +215,9 @@ enum SpotRow: Identifiable {
     }
 }
 
+/// 「问 AI」右边列表里的一项：id 空着 = API 小窗，否则是本机一个 AI App
+struct AskChoice: Identifiable, Equatable { let id: String; let name: String; let url: URL? }
+
 struct SpotLayout {
     var panel: CGRect = .zero
     var headers: [(String, CGRect)] = []
@@ -252,6 +253,8 @@ enum Hit {
     case badge(String)
     case spotRow(Int)
     case clipRow(Int)
+    case clipFile(Int)   // 拆开后右边的一个文件
+    case askRow(Int)           // 「问 AI」右边 AI 列表里的一项
     case empty
     case folderEmpty
     case outside
@@ -384,15 +387,21 @@ final class IconStore: ObservableObject {
     private var mtimes: [String: Date] = [:]
     private let queue = DispatchQueue(label: "qdt.icons", qos: .userInitiated)
 
-    func load(_ apps: [AppInfo]) {
-        let need = apps.filter { mtimes[$0.id] != $0.mtime }
-        guard !need.isEmpty else { return }
-        for a in need { mtimes[a.id] = a.mtime }
+    private var points: CGFloat = 128   // 现在这批图标问系统要的是哪一档（128 点 = 256 像素，256 点 = 512 像素）
+
+    /// need：图标在屏幕上最大要多少像素（图标大小 × 屏幕倍数，留一点放大的余量）。大屏幕上不够了就换大一档重取
+    func load(_ apps: [AppInfo], need: CGFloat = 256) {
+        let want: CGFloat = need > 256 ? 256 : 128
+        if want > points { points = want; mtimes = [:] }
+        let pts = points
+        let todo = apps.filter { mtimes[$0.id] != $0.mtime }
+        guard !todo.isEmpty else { return }
+        for a in todo { mtimes[a.id] = a.mtime }
         queue.async {
             var batch: [String: NSImage] = [:]
-            for (i, a) in need.enumerated() {
-                batch[a.id] = Self.render(a.url.path)
-                if batch.count >= 30 || i == need.count - 1 {
+            for (i, a) in todo.enumerated() {
+                batch[a.id] = Self.render(a.url.path, points: pts)
+                if batch.count >= 30 || i == todo.count - 1 {
                     let b = batch
                     batch = [:]
                     DispatchQueue.main.async { self.images.merge(b) { $1 } }
@@ -401,26 +410,25 @@ final class IconStore: ObservableObject {
         }
     }
 
-    static func render(_ path: String) -> NSImage {
+    /// 系统自己出的图标位图：按要的大小选好的那一张（16 位、广色域，和程序坞、访达里是同一张），原样拿来用，不自己重画。
+    /// 在后台先取好：系统给的图标要到第一次画时才真去出图，放主线程上会顿
+    static func system(_ src: NSImage, points: CGFloat) -> CGImage? {
+        var r = NSRect(x: 0, y: 0, width: points, height: points)
+        guard let cg = src.cgImage(forProposedRect: &r, context: nil, hints: nil) else { return nil }
+        return cg.width <= Int(points) * 4 ? cg : nil   // 不是系统图标（一张很大的图）：不整张留着
+    }
+
+    static func render(_ path: String, points: CGFloat = 128) -> NSImage {
         let src = NSWorkspace.shared.icon(forFile: (path as NSString).resolvingSymlinksInPath)   // 替身按真身取图标，不带替身的小箭头
-        let px = 256
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
-                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return src }
-        rep.size = NSSize(width: 128, height: 128)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        src.draw(in: NSRect(x: 0, y: 0, width: 128, height: 128), from: .zero, operation: .copy, fraction: 1)
-        NSGraphicsContext.restoreGraphicsState()
-        let img = NSImage(size: NSSize(width: 128, height: 128))
-        img.addRepresentation(rep)
-        return img
+        if let cg = system(src, points: points) { return NSImage(cgImage: cg, size: NSSize(width: 128, height: 128)) }
+        return small(src, side: 128)
     }
 
     /// 搜索列表里的小图标（文件、系统设置、App 内容）：先在后台画成图片。系统给的图标要到第一次画出来时才去问系统要，
     /// 放在主线程上画，每个都要等系统回话，打字时一卡一卡的
     static func small(_ src: NSImage, side: CGFloat = 32) -> NSImage {
+        if let cg = system(src, points: side) { return NSImage(cgImage: cg, size: NSSize(width: side, height: side)) }
+        // 系统没有现成合适的（不是图标的大图）：缩成小图
         let px = Int(side * 2)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -536,7 +544,7 @@ final class LauncherState: ObservableObject {
     @Published var currentPage = 0 { didSet { if currentPage != oldValue { host?.pageChanged() } } }
     /// 手指拖着翻页时偏了多少（点）。不经过 SwiftUI：图标层自己用系统图层动画挪（翻页时整屏图标不用每一帧重算）
     var pageDrag: CGFloat = 0
-    @Published var query = "" { didSet { if query != oldValue { updateResults(); host?.syncDim() } } }
+    @Published var query = "" { didSet { if query != oldValue { updateResults(); host?.syncDim(); if openedForClips && !searching && !clipOpen { openClips() } } } }
     @Published private(set) var results: [AppInfo] = []
     @Published var selected: Int?
     @Published var editing = false { didSet { if editing && !oldValue { jigglePages = currentPage...currentPage } } }
@@ -554,12 +562,31 @@ final class LauncherState: ObservableObject {
 
     @Published var composing = false            // 输入法正在拼字
     @Published var handoff = false              // 正在交给 Siri AI：别的都淡掉，只留搜索框原地等它的输入条盖上来
+    @Published var handoffText = false          // Siri AI 的输入条已经盖上来：搜索框里的字、光标马上藏掉，玻璃再垫一会儿
     @Published var searchActive = false         // 搜索框打开了（直接打字、按回车进来）；默认方向键在图标里选
     @Published var clipFold: CGFloat = 0 { didSet { if clipFold != oldValue { host?.syncDim(animated: clipFold == 0) } } }   // 最近拷贝开着时双指往下拉还没拉够：收起了多少（0～1）
     var openedForSearch = false                 // 用 ⌘空格 打开的：Esc 直接关掉
-    @Published var clipOpen = false { didSet { if clipOpen != oldValue { host?.syncDim() } } }   // 搜索框下面的「最近拷贝」
-    var openedForClips = false                  // 用「最近拷贝」快捷键打开的：Esc、再按一次快捷键 直接关掉
+    @Published var clipOpen = false {   // 搜索框下面的「最近拷贝」
+        didSet {
+            guard clipOpen != oldValue else { return }
+            host?.syncDim()
+            guard !clipOpen else { return }
+            if clipSub != nil { clipSub = nil; clipSubCovered = false; listDX = 0 }   // 收起时拆开的也收，列表摆回原处
+            host?.clipsClosed()   // 预览开着一起收
+        }
+    }
+    /// 列表旁边开着预览时，搜索结果、最近拷贝的列表往左挪多少（0 = 在搜索框正下面）。搜索框不动
+    @Published var listDX: CGFloat = 0
+    // 用「最近拷贝」快捷键打开的：不显示图标和页码点（Siri 玻璃背景、搜索框、程序坞、菜单栏照常），中间不夹一层启动台；
+    // 点完一条、Esc、点面板外面、往下拉收起、再按一次快捷键 都直接关掉，回到原来的 App（2026-12-11 我定的）。
+    // 在这里打字照常搜索，删光了字又回到最近拷贝
+    @Published var openedForClips = false
     @Published var clipSelected = 0
+    /// 最近拷贝里拆开的那条（一次拷的好几个文件，按 → 拆开）：里面的文件一个一行列在右边原来放预览的地方；nil = 没拆开（2026-12-12 我定的）
+    @Published var clipSub: UUID?
+    @Published var clipSubSelected = 0   // 右边选中的是第几个文件
+    @Published var clipSubTop = 0        // 文件多于一屏时，右边最上面那行是第几个文件（↑↓ 跟着滚）
+    @Published var clipSubCovered = false   // 右边的文件正在预览：预览盖在文件列表上，列表先不画（预览的玻璃是透的，底下的字会透上来）
     let clips = ClipboardHistory.shared
     @Published var fileHits: [FileHit] = []
     @Published var calcHit: CalcHit?
@@ -574,6 +601,10 @@ final class LauncherState: ObservableObject {
     @Published var contentHits: [SpotKind: [ContentHit]] = [:]
     private var contentWork: DispatchWorkItem?
     @Published var spotSelected = 0
+    // 「问 AI」那一行右边的 AI 列表（本机装了、启动台+ 认得的 AI App，加上 API 小窗）：选到「问 AI」就出来，默认的那个打勾
+    @Published var askChoices: [AskChoice] = []
+    @Published var askPick: Int?                // 正在右边列表里选第几个；nil = 还在左边的结果列表里
+    private var askFrom: Int?                   // 进右边列表之前左边选着第几条（回来时放回去）
     @Published var spotKeyed = false            // 打字后自己选过（↑↓，或预览开着时单击）：这时选着文件按空格 = 预览
     private var mdQuery: NSMetadataQuery?
     private var mdObservers: [NSObjectProtocol] = []
@@ -702,7 +733,7 @@ final class LauncherState: ObservableObject {
             save()
         }
         currentPage = min(currentPage, pages.count - 1)
-        icons.load(list)
+        icons.load(list, need: geo.iconSize * 1.15 * (NSScreen.screens.map(\.backingScaleFactor).max() ?? 2))
         if searching { updateResults() }
     }
 
@@ -1229,6 +1260,9 @@ final class LauncherState: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         spotSelected = 0
         spotKeyed = false
+        askPick = nil
+        askFrom = nil
+        if !q.isEmpty && askChoices.isEmpty { refreshAskChoices() }
         if !q.isEmpty && clipOpen { clipOpen = false }
         let f = searchFold(q)   // App 名字、用途词不分大小写和重音（文件、网页、词典还是用原样打的字）
         memo = q.isEmpty ? [:] : SearchMemory.shared.weights(f)
@@ -1877,7 +1911,10 @@ final class LauncherState: ObservableObject {
 
     // MARK: 显示前后
 
-    func prepareForShow() {
+    /// keepClips：接着就要打开最近拷贝（⌥V）。收到一半又按时面板还在屏幕上，先关再开会闪没一下，留着不动
+    func prepareForShow(keepClips: Bool = false) {
+        openedForClips = false   // 放最前面：下面清空搜索字时不再自动打开最近拷贝
+        refreshAskChoices()   // 后来装的、卸的 AI App，设置里另挑的：跟上
         SettingsIndex.shared.load()
         ContentSearch.shared.warm()
         WebSearch.refresh()   // 浏览器里换了搜索引擎跟着变
@@ -1886,7 +1923,7 @@ final class LauncherState: ObservableObject {
         marquee = nil
         searchActive = false
         openedForSearch = false
-        clipOpen = false
+        if !keepClips { clipOpen = false }
         query = ""
         searchField?.stringValue = ""
         selected = nil
@@ -1897,10 +1934,10 @@ final class LauncherState: ObservableObject {
         pageDrag = 0
         folderDrag = 0
         currentPage = max(0, min(currentPage, pages.count - 1))
-        openedForClips = false
         host?.pageJump()
     }
     func afterHide() {
+        openedForClips = false
         cancelDrag()
         picked = []
         marquee = nil
@@ -1925,7 +1962,6 @@ final class LauncherState: ObservableObject {
         query = ""
         searchField?.stringValue = ""
         pageDrag = 0
-        openedForClips = false
         host?.pageJump()
     }
 
@@ -1939,7 +1975,7 @@ final class LauncherState: ObservableObject {
         var lay = SpotLayout()
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return lay }
-        let sr = geo.searchRect
+        let sr = geo.searchRect.offsetBy(dx: listDX, dy: 0)   // 旁边开着预览时整个列表往左挪
         let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
         let top = sr.maxY + 8
         let maxH = geo.H - geo.bottom - top - 36
@@ -2021,16 +2057,22 @@ final class LauncherState: ObservableObject {
 
     // MARK: 最近拷贝
 
-    struct ClipLayout { var panel = CGRect.zero; var header = CGRect.zero; var rows: [CGRect] = []; var empty = CGRect.zero }
+    struct ClipLayout {
+        var panel = CGRect.zero; var rows: [CGRect] = []; var empty = CGRect.zero
+        var sub = CGRect.zero; var subRows: [CGRect] = []   // 拆开后右边的文件列表
+        var subCovers = false                               // 屏幕太窄，右边放不下：文件列表盖在左边列表的位置上
+    }
 
     var clipLayout: ClipLayout {
         var lay = ClipLayout()
-        let sr = geo.searchRect
-        let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
+        let sr = geo.searchRect.offsetBy(dx: listDX, dy: 0)   // 旁边开着预览时整个列表往左挪
+        let pad: CGFloat = 8
         let top = sr.maxY + 8
-        lay.header = CGRect(x: sr.minX + 18, y: top + pad, width: sr.width - 36, height: headH)
-        var y = top + pad + headH
-        let room = Int((geo.H - geo.bottom - 24 - y - pad) / rowH)   // 小屏幕放不下 9 条就少放几条（多出来的还记着，屏幕大了又显示）
+        var y = top + pad   // 不要「最近拷贝」那行小标题（2026-12-11 我定的：用的人都知道，不占地方），第一条直接从上面开始
+        // 每条 64.5 点；屏幕矮放不下 9 条时每条往 62 点缩，再放不下才少放几条（多出来的还记着，屏幕大了又显示）
+        let avail = geo.H - geo.bottom - 24 - y - pad
+        let rowH = max(Geo.rowHeight, min(Geo.clipRowHeight, (avail / CGFloat(ClipboardHistory.shown)).rounded(.down)))
+        let room = Int(avail / rowH)
         let n = clips.items.isEmpty ? 0 : max(1, min(ClipboardHistory.shown, room, clips.items.count))
         for _ in 0..<n {
             lay.rows.append(CGRect(x: sr.minX + pad, y: y, width: sr.width - pad * 2, height: rowH))
@@ -2041,11 +2083,49 @@ final class LauncherState: ObservableObject {
             y += rowH
         }
         lay.panel = CGRect(x: sr.minX, y: top, width: sr.width, height: y - top + pad)
+        if let files = clipSubFiles {
+            // 拆开了：里面的文件一个一行摆在右边原来放预览的地方，最多 9 行（多的 ↑↓ 滚）；屏幕太窄放不下就盖在左边列表的位置上
+            let c = splitColumns()
+            let x = c?.paneX ?? sr.minX, w = c?.paneW ?? sr.width
+            let m = max(1, min(ClipboardHistory.shown, room, files.count))
+            var sy = top + pad
+            for _ in 0..<m {
+                lay.subRows.append(CGRect(x: x + pad, y: sy, width: w - pad * 2, height: rowH))
+                sy += rowH
+            }
+            lay.sub = CGRect(x: x, y: top, width: w, height: sy - top + pad)
+            lay.subCovers = c == nil
+        }
         return lay
+    }
+
+    /// 左右分开时：左边列表、右边那块的横向位置（窗口坐标）；屏幕太窄放不下是 nil
+    private func splitColumns() -> (listX: CGFloat, paneX: CGFloat, paneW: CGFloat)? {
+        let g = geo, f = g.searchRect
+        let gap: CGFloat = 20, margin: CGFloat = 24
+        let listX = max(g.left + margin, g.areaMidX - gap / 2 - f.width)
+        let paneX = listX + f.width + gap
+        let paneW = min(f.width, g.W - g.right - margin - paneX)
+        return paneW >= 320 ? (listX, paneX, paneW) : nil
+    }
+
+    /// 列表里按空格预览（2026-12-12 我定的）：列表挪到左边，预览放右边，以屏幕中线左右分开；搜索框不动，留在两块正上方。
+    /// 预览和列表一样宽、顶上对齐，至少有 9 条最近拷贝那么高（列表短时也看得清）。
+    /// 返回列表要挪多少、预览那块在哪（窗口坐标，左上角起）；屏幕太窄放不下就是 nil，预览照系统自己的摆法
+    func previewSplit() -> (dx: CGFloat, pane: CGRect)? {
+        guard let c = splitColumns() else { return nil }
+        let g = geo, f = g.searchRect, pad: CGFloat = 8
+        let top = f.maxY + 8
+        let avail = g.H - g.bottom - 24 - top
+        let rowH = max(Geo.rowHeight, min(Geo.clipRowHeight, ((avail - pad * 2) / CGFloat(ClipboardHistory.shown)).rounded(.down)))
+        let full = pad * 2 + rowH * CGFloat(ClipboardHistory.shown)
+        let list = searching ? spotLayout.panel.height : clipLayout.panel.height
+        return (c.listX - f.minX, CGRect(x: c.paneX, y: top, width: c.paneW, height: min(avail, max(list, full))))
     }
 
     func openClips(animated: Bool = true) {
         clipSelected = 0
+        clipSub = nil
         clipFold = 0
         if animated { withAnimation(.smooth(duration: 0.16)) { clipOpen = true } } else { clipOpen = true }
     }
@@ -2070,6 +2150,76 @@ final class LauncherState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.clips.moveToFront(item) }
     }
 
+    // MARK: 最近拷贝里拆开一次拷的好几个文件（→ 拆开、← 收起，2026-12-12 我定的）
+
+    /// 拆开的那条里的文件（没拆开、那条已经不在了是 nil）
+    var clipSubFiles: [URL]? {
+        guard let id = clipSub, let c = clips.items.first(where: { $0.id == id }), c.files.count > 1 else { return nil }
+        return c.files
+    }
+    /// 拆开的是左边第几条
+    var clipSubParent: Int? { clipSub.flatMap { id in clips.items.firstIndex { $0.id == id } } }
+    /// 选中的这条能拆开：一次拷的好几个文件
+    var clipCanSplit: Bool {
+        clipSub == nil && clipSelected < clipLayout.rows.count && clips.items.indices.contains(clipSelected) && clips.items[clipSelected].files.count > 1
+    }
+    /// 拆开选中的那条，停在第 file 个文件上
+    func clipSplit(at file: Int = 0) {
+        guard clipCanSplit else { return }
+        let c = clips.items[clipSelected]
+        clipSubSelected = max(0, min(c.files.count - 1, file))
+        clipSubTop = 0
+        clipSub = c.id
+        clipSubScroll()
+    }
+    func clipSubMove(_ d: Int) {
+        guard let files = clipSubFiles else { return }
+        clipSubSelected = max(0, min(files.count - 1, clipSubSelected + d))
+        clipSubScroll()
+    }
+    /// 选中的那个文件要露在右边那几行里
+    private func clipSubScroll() {
+        guard let files = clipSubFiles else { return }
+        let vis = max(1, clipLayout.subRows.count)
+        if clipSubSelected < clipSubTop { clipSubTop = clipSubSelected }
+        else if clipSubSelected >= clipSubTop + vis { clipSubTop = clipSubSelected - vis + 1 }
+        clipSubTop = max(0, min(clipSubTop, files.count - vis))
+    }
+    /// 右边点到的是第几个文件
+    func clipSubHit(_ p: CGPoint) -> Int? {
+        guard let files = clipSubFiles, let r = clipLayout.subRows.firstIndex(where: { $0.contains(p) }) else { return nil }
+        let i = clipSubTop + r
+        return i < files.count ? i : nil
+    }
+    /// 右边第 n 行（从 1 数，按数字键）是第几个文件
+    func clipSubIndex(number n: Int) -> Int? {
+        guard let files = clipSubFiles, n >= 1, n <= clipLayout.subRows.count else { return nil }
+        let i = clipSubTop + n - 1
+        return i < files.count ? i : nil
+    }
+    /// 只拷右边的这一个文件（默认是选中的那个），马上回到原来的 App 自己 ⌘V 粘贴；拷的这个等启动台关了排到最前面，原来那条留着
+    func clipSubActivate(_ i: Int? = nil) {
+        guard let files = clipSubFiles else { return }
+        let idx = i ?? clipSubSelected
+        guard files.indices.contains(idx) else { return }
+        clipSubSelected = idx
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([files[idx] as NSURL])
+        host?.hide(.dismiss)
+    }
+    /// 点在选中那条右边的「→ 拆开」上；拆开时点左边拆开的那条哪里都算（收起）
+    func clipToggleHit(_ p: CGPoint) -> Bool {
+        let lay = clipLayout
+        if let i = clipSubParent { return lay.rows.indices.contains(i) && lay.rows[i].contains(p) }
+        guard lay.rows.indices.contains(clipSelected), clips.items.indices.contains(clipSelected),
+              clips.items[clipSelected].files.count > 1, lay.rows[clipSelected].contains(p) else { return false }
+        let r = lay.rows[clipSelected]
+        let w = (ClipRowView.splitHint as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
+        // 「→ 拆开」单独一段，紧挨在最右边的数字前面（左边多留几点好点中）；启动台任何语言都从左往右排，阿拉伯语也在这儿
+        return p.x >= r.maxX - 12 - 14 - 8 - w - 6
+    }
+
     func spotHit(_ p: CGPoint) -> Int? {
         spotLayout.rows.firstIndex { $0.1.contains(p) }
     }
@@ -2077,8 +2227,123 @@ final class LauncherState: ObservableObject {
     func spotMove(_ d: Int) {
         let n = spotLayout.rows.count
         guard n > 0 else { return }
+        askPick = nil
         spotSelected = max(0, min(n - 1, spotSelected + d))
         spotKeyed = true
+    }
+
+    // MARK: 「问 AI」右边的 AI 列表
+
+    /// 本机能用来问的：装了的常见 AI App（设置里自己挑的那个也算），最后是 API 小窗。扫「应用程序」要几十毫秒，放后台
+    /// 晚到的搜索结果（词典、App 内容、文件）插进列表时：自己用 ↑↓ 选过的还选着原来那条，不让回车打开了别的
+    private func keepingSpotRow(_ change: () -> Void) {
+        let rows = spotLayout.rows
+        guard spotKeyed, askPick == nil, rows.indices.contains(spotSelected) else { change(); return }
+        let id = rows[spotSelected].0.id
+        change()
+        let now = spotLayout.rows
+        if let i = now.firstIndex(where: { $0.0.id == id }) { if i != spotSelected { spotSelected = i } }
+        else if spotSelected >= now.count { spotSelected = max(0, now.count - 1) }
+    }
+
+    func refreshAskChoices() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var apps = AskApp.installed()
+            if let cur = AskApp.current, !apps.contains(cur) { apps.append(cur) }
+            // API 小窗排第一个（2026-12-13 我定的：它是启动台+ 自带的，别的 AI App 每个人装的不一样），和设置里「用什么问」的顺序一样
+            let list = [AskChoice(id: "", name: L("API 小窗", "API window", "Ventana de API", "نافذة API"), url: nil)]
+                + apps.map { AskChoice(id: $0.id, name: $0.name, url: $0.url) }
+            DispatchQueue.main.async { if self.askChoices != list { self.askChoices = list; self.askPick = nil } }
+        }
+    }
+
+    /// 结果列表里「问 AI」是第几条（只有一种问法时不出右边的列表，当没有）
+    private var askRowIndex: Int? {
+        guard searching, askChoices.count > 1, listDX == 0 else { return nil }
+        return spotLayout.rows.firstIndex { if case .ask = $0.0 { return true }; return false }
+    }
+    var askCanPick: Bool { askRowIndex != nil }
+    /// 现在默认用哪个问（设置里选的；选的那个卸载了就是 API 小窗）
+    var askDefaultIndex: Int {
+        let id = AskApp.current?.id ?? ""
+        return askChoices.firstIndex { $0.id == id } ?? 0   // 找不到就是第一个：API 小窗
+    }
+
+    /// 右边列表摆哪：贴着结果列表右边、和「问 AI」那一行对齐；右边放不下就放左边。选着「问 AI」或者正在里面选时才有
+    var askLayout: (panel: CGRect, rows: [CGRect])? {
+        guard let i = askRowIndex, askPick != nil || spotSelected == i else { return nil }
+        let lay = spotLayout
+        let row = lay.rows[i].1
+        let rowH: CGFloat = 44, pad: CGFloat = 8, w: CGFloat = 264, gap: CGFloat = 8
+        let h = pad * 2 + CGFloat(askChoices.count) * rowH
+        var x = lay.panel.maxX + gap
+        if x + w > geo.W - 8 { x = lay.panel.minX - gap - w }
+        let y = max(lay.panel.minY, min(row.minY - pad, geo.H - geo.bottom - h - 8))
+        let rows = askChoices.indices.map { CGRect(x: x + pad, y: y + pad + CGFloat($0) * rowH, width: w - pad * 2, height: rowH) }
+        return (CGRect(x: x, y: y, width: w, height: h), rows)
+    }
+    func askHit(_ p: CGPoint) -> Int? { askLayout?.rows.firstIndex { $0.contains(p) } }
+
+    /// 进右边列表（← → 或双指往右滑）：不管左边选着哪条都行，先停在默认的那个上
+    @discardableResult
+    func askEnter() -> Bool {
+        guard askPick == nil, let i = askRowIndex else { return false }
+        askFrom = spotSelected
+        spotSelected = i
+        spotKeyed = true
+        askPick = askDefaultIndex
+        return true
+    }
+    /// 回左边的结果列表：回到进来之前选着的那条
+    func askLeave() {
+        guard askPick != nil else { return }
+        askPick = nil
+        if let f = askFrom, spotLayout.rows.indices.contains(f) { spotSelected = f }
+        askFrom = nil
+    }
+    func askMove(_ d: Int) {
+        guard let p = askPick, !askChoices.isEmpty else { return }
+        askPick = max(0, min(askChoices.count - 1, p + d))
+    }
+    /// 用右边列表里这个问；makeDefault（⌘↩、⌥↩、⌘点）：顺便设成默认，以后回车、截图里问都用它
+    func askActivate(_ i: Int? = nil, makeDefault: Bool = false) {
+        guard let idx = i ?? askPick, askChoices.indices.contains(idx) else { return }
+        let c = askChoices[idx]
+        if makeDefault { settings.data.askApp = c.id }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, AppSettings.shared.data.askOn else { return }
+        host?.hide(.launch, deactivate: false)
+        AskAI.shared.ask(q, via: c.id)
+    }
+
+    /// ⌘C 能拷的：文件、App（拷文件本身，和访达一样）、算式和换算的结果、网址
+    var spotCopyable: Bool {
+        let rows = spotLayout.rows
+        guard rows.indices.contains(spotSelected) else { return false }
+        switch rows[spotSelected].0 {
+        case .file, .app, .calc, .convert, .site: return true
+        default: return false
+        }
+    }
+
+    /// ⌘C：把选中的那条拷到剪贴板，马上回到原来的 App，自己按 ⌘V 粘贴（2026-12-12 我定的）
+    func spotCopy() {
+        let rows = spotLayout.rows
+        guard rows.indices.contains(spotSelected) else { return }
+        let row = rows[spotSelected].0
+        let pb = NSPasteboard.general
+        switch row {
+        case .file(let f): pb.clearContents(); pb.writeObjects([URL(fileURLWithPath: f.id) as NSURL])
+        case .app(let a): pb.clearContents(); pb.writeObjects([a.url as NSURL])
+        case .calc(let c): pb.clearContents(); pb.setString(c.plain, forType: .string)
+        case .convert(let c): pb.clearContents(); pb.setString(c.plain, forType: .string)
+        case .site(let u, _): pb.clearContents(); pb.setString(u.absoluteString, forType: .string)
+        default: return
+        }
+        if row.learnable {   // 和回车一样记住这几个字选了哪个，下次排前面
+            SearchMemory.shared.record(searchFold(query.trimmingCharacters(in: .whitespaces).lowercased()), row.id)
+        }
+        host?.hide(.dismiss)
     }
 
     /// 打开选中的那条；reveal = 在访达中显示（⌘↩）
@@ -2229,7 +2494,7 @@ final class LauncherState: ObservableObject {
                 let d = Define.lookup(raw)
                 DispatchQueue.main.async {
                     guard let self, self.query.trimmingCharacters(in: .whitespaces) == raw, self.defineHit != d else { return }
-                    self.defineHit = d
+                    self.keepingSpotRow { self.defineHit = d }
                 }
             }
         }
@@ -2249,7 +2514,7 @@ final class LauncherState: ObservableObject {
         let w = DispatchWorkItem { [weak self] in
             ContentSearch.shared.search(raw) { hits in
                 guard let self, self.query.trimmingCharacters(in: .whitespaces) == raw, self.contentHits != hits else { return }
-                self.contentHits = hits
+                self.keepingSpotRow { self.contentHits = hits }
             }
         }
         contentWork = w
@@ -2311,7 +2576,7 @@ final class LauncherState: ObservableObject {
             let out = Self.collect(m, text: q, on: on, hiddenExts: hiddenExts)
             DispatchQueue.main.async {
                 guard let self, self.mdGen == gen else { return }
-                if out != self.fileHits { self.fileHits = out }
+                if out != self.fileHits { self.keepingSpotRow { self.fileHits = out } }
             }
         }
         for name in [Notification.Name.NSMetadataQueryDidFinishGathering, .NSMetadataQueryGatheringProgress, .NSMetadataQueryDidUpdate] {

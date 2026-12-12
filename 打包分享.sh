@@ -22,8 +22,9 @@ rm -rf "$WORK"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/zh-Hans.lproj" "$OUT/Contents/Resources/en.lproj" "$OUT/Contents/Resources/es.lproj" "$OUT/Contents/Resources/ar.lproj" "$STAGE/.background"
 
 echo "🔨 正在编译 $NAME $VER（Apple 芯片，大约半分钟）……"
+xcrun clang -O -c -target arm64-apple-macos27.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$WORK/SiriGlass.o"   # Siri AI 的系统玻璃配方
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos27.0 -sdk "$(xcrun --show-sdk-path)" \
-    Sources/*.swift -o "$OUT/Contents/MacOS/QiDongTai"
+    -import-objc-header Sources/SiriGlass.h Sources/*.swift "$WORK/SiriGlass.o" -o "$OUT/Contents/MacOS/QiDongTai"
 cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
 cp Info.plist "$OUT/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Delete :NSDocumentsFolderUsageDescription" "$OUT/Contents/Info.plist" 2>/dev/null || true   # 别人的版本不碰文稿文件夹
@@ -176,7 +177,7 @@ else
 fi
 # 只放源代码和说明；排列、设置、日志、签名证书这些个人文件不上传
 find "$SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-cp -R Sources Info.plist AppIcon.icns icon.png make_icon.swift README.md 编译安装.sh 打包分享.sh "$SRC/"
+cp -R Sources Info.plist AppIcon.icns icon.png alipay.png make_icon.swift README.md 编译安装.sh 打包分享.sh "$SRC/"
 printf '.DS_Store\nDownloads/\n.layout.json\n.settings.json\n.search_memory.json\n.askai.json\n.signing/\n*.zip\n*.dmg\n' > "$SRC/.gitignore"
 cd "$SRC"
 git add -A

@@ -46,6 +46,12 @@ enum PinchGesture {
     /// 有手指放在触控板上：最近 0.15 秒内还收到过触点（手指全离开后触控板就不再报了）
     private static var lastTouchAt: CFTimeInterval = 0
     static var fingersDown: Bool { lock.lock(); defer { lock.unlock() }; return CACurrentMediaTime() - lastTouchAt < 0.15 }
+    /// 手指都抬起来了：收到「没有触点」那一帧以后 0.05 秒没再碰到（比等 fingersDown 变 false 早 0.1 秒），或者 0.15 秒没收到触点
+    static var fingersLifted: Bool {
+        lock.lock(); defer { lock.unlock() }
+        let now = CACurrentMediaTime()
+        return (lastLiftAt > lastTouchAt && now - lastLiftAt >= 0.05) || now - lastTouchAt >= 0.15
+    }
     /// 最近 1.5 秒内有三根以上手指放在触控板上（刚才切桌面是不是用手势滑的）
     private static var lastMultiAt: CFTimeInterval = 0
     static var recentMultiFinger: Bool { lock.lock(); defer { lock.unlock() }; return CACurrentMediaTime() - lastMultiAt < 1.5 }
@@ -89,6 +95,27 @@ enum PinchGesture {
             devices.append(dev)
         }
         running = true
+        watchDevices()
+    }
+
+    // 启动以后才连上的触控板（妙控板换电池、蓝牙重连）：名单是 start 那一刻的，新来的没登记，
+    // 系统自己的捏合又被关着，这块板上两边都没反应。有新触控板出现就重新连一遍
+    private static var hotplug: IONotificationPortRef?
+    private static var hotplugIter: io_iterator_t = 0
+    private static var hotplugWork: DispatchWorkItem?
+    private static func watchDevices() {
+        guard hotplug == nil, let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        hotplug = port
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+        let arrived: IOServiceMatchingCallback = { _, it in
+            while case let o = IOIteratorNext(it), o != 0 { IOObjectRelease(o) }
+            PinchGesture.hotplugWork?.cancel()
+            let w = DispatchWorkItem { PinchGesture.restart() }
+            PinchGesture.hotplugWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: w)   // 等它准备好；一下来几个只连一遍
+        }
+        guard IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching("AppleMultitouchDevice"), arrived, nil, &hotplugIter) == KERN_SUCCESS else { return }
+        while case let o = IOIteratorNext(hotplugIter), o != 0 { IOObjectRelease(o) }   // 现在已经连着的：取走，不算新来的
     }
 
     static func stop() {
@@ -456,7 +483,7 @@ enum DockControl {
     static func reveal(on screen: NSScreen?) {
         guard !revealed, dock != nil, autoHide, AXIsProcessTrusted(), canShow(on: screen) else { return }
         revealed = true
-        area = cgFrame(screen ?? NSScreen.screens[0])
+        area = cgFrame(screen ?? AnyScreen.get)
         _ = appHook
         if let pid = dock?.processIdentifier, dockReady {
             holdOpen(pid)

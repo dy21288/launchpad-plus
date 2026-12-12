@@ -496,11 +496,14 @@ enum SysCommands {
         case "eject":
             // 外接的盘、U 盘、打开的磁盘映像（本机内置的盘、网络上的共享不动）
             let keys: [URLResourceKey] = [.volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsLocalKey, .volumeIsInternalKey]
-            for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
-                guard let v = try? u.resourceValues(forKeys: Set(keys)), v.volumeIsLocal == true,
-                      v.volumeIsEjectable == true || v.volumeIsRemovable == true || v.volumeIsInternal == false, u.path != "/" else { continue }
-                do { try NSWorkspace.shared.unmountAndEjectDevice(at: u) }
-                catch { Store.log("推出磁盘失败 \(u.lastPathComponent)：\(error.localizedDescription)") }
+            // 放后台：机械盘、正被占用的盘要等几秒，在主线程上等整个启动台+ 都不动
+            DispatchQueue.global(qos: .userInitiated).async {
+                for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
+                    guard let v = try? u.resourceValues(forKeys: Set(keys)), v.volumeIsLocal == true,
+                          v.volumeIsEjectable == true || v.volumeIsRemovable == true || v.volumeIsInternal == false, u.path != "/" else { continue }
+                    do { try NSWorkspace.shared.unmountAndEjectDevice(at: u) }
+                    catch { Store.log("推出磁盘失败 \(u.lastPathComponent)：\(error.localizedDescription)") }
+                }
             }
         case "forcequit":
             // 和按 ⌥⌘Esc 一样：打开系统的「强制退出应用程序」窗口
@@ -1224,9 +1227,6 @@ struct SearchSettingsSections: View {
             ForEach(SpotKind.fileKinds, id: \.self) { row($0) }
         } header: {
             Text(L("文件", "Files", "Archivos", "الملفات"))
-        } footer: {
-            Text(L("关掉的不会出现在搜索结果里；两个都关掉就不再搜文件。", "Turned-off kinds won’t appear in results. With both off, files aren’t searched.", "Los tipos desactivados no aparecen en los resultados. Si desactivas ambos, no se buscan archivos.", "الأنواع المعطّلة لا تظهر في النتائج. إذا عطّلت الاثنين فلن يتم البحث في الملفات."))
-                .font(.footnote).foregroundStyle(.secondary)
         }
         Section {
             VStack(spacing: 0) {
@@ -1248,6 +1248,7 @@ struct SearchSettingsSections: View {
                                 .frame(height: 30)
                                 .background(RoundedRectangle(cornerRadius: 6).fill(picked.contains(key) ? Color.accentColor.opacity(0.25) : .clear))
                                 .contentShape(Rectangle())
+                                .textSelection(.disabled)   // 点一下选中这一行：字不做成可选中的（可选中的字会接走这一下）
                                 .onTapGesture { click(key, in: keys, .apps) }
                             }
                         }
@@ -1283,10 +1284,6 @@ struct SearchSettingsSections: View {
             }
         } header: {
             Text(L("搜索时不显示这些 App", "Never Show These Apps in Search", "No mostrar nunca estas apps en la búsqueda", "عدم إظهار هذه التطبيقات في البحث أبدًا"))
-        } footer: {
-            Text(L("可以多选（⌘A 全选），点 － 一起移除。只是搜索时不出现，启动台和 ⌘Tab 照常显示。",
-                   "Select several (⌘A for all) and click − to remove them. They only disappear from search; Launchpad and ⌘Tab still show them.", "Puedes seleccionar varias (⌘A para todas) y quitarlas con −. Solo desaparecen de la búsqueda; Launchpad y ⌘Tab las siguen mostrando.", "يمكنك تحديد عدة عناصر (\u{2066}⌘A\u{2069} للكل) وإزالتها بـ −. تختفي من البحث فقط، وتبقى في Launchpad و\u{2066}⌘Tab\u{2069}."))
-                .font(.footnote).foregroundStyle(.secondary)
         }
         extSection
     }
@@ -1297,7 +1294,7 @@ struct SearchSettingsSections: View {
         return Section {
             VStack(spacing: 0) {
                 if exts.isEmpty {
-                    Text(L("没有。在下面输入后缀（比如 py），或在搜索结果的文件上右键选「搜索时不显示 .py 文件」", "None. Type an extension below (like py), or right-click a file in search results and choose “Hide .py Files from Search”", "Ninguna. Escribe una extensión abajo (como py) o haz clic derecho en un archivo de los resultados y elige “Ocultar archivos .py en la búsqueda”", "لا شيء. اكتب امتدادًا في الأسفل (مثل py)، أو انقر بزر الماوس الأيمن على ملف في النتائج واختر «إخفاء ملفات ‎.py من البحث»"))
+                    Text(L("没有。也可以在搜索结果的文件上右键，选「搜索时不显示 .py 文件」", "None. You can also right-click a file in search results and choose “Hide .py Files from Search”", "Ninguna. También puedes hacer clic derecho en un archivo de los resultados y elegir “Ocultar archivos .py en la búsqueda”", "لا شيء. يمكنك أيضًا النقر بزر الماوس الأيمن على ملف في النتائج واختيار «إخفاء ملفات ‎.py من البحث»"))
                         .font(.footnote).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                 } else {
@@ -1313,6 +1310,7 @@ struct SearchSettingsSections: View {
                                 .frame(height: 30)
                                 .background(RoundedRectangle(cornerRadius: 6).fill(pickedExts.contains(e) ? Color.accentColor.opacity(0.25) : .clear))
                                 .contentShape(Rectangle())
+                                .textSelection(.disabled)   // 点一下选中这一行：字不做成可选中的（可选中的字会接走这一下）
                                 .onTapGesture { click(e, in: exts, .exts) }
                             }
                         }
@@ -1341,12 +1339,6 @@ struct SearchSettingsSections: View {
             }
         } header: {
             Text(L("搜索时不显示这些类型的文件", "Never Show These File Types in Search", "No mostrar nunca estos tipos de archivo en la búsqueda", "عدم إظهار أنواع الملفات هذه في البحث أبدًا"))
-        } footer: {
-            Text(L("比如加了 py，所有 .py 文件都不会出现在搜索结果里；文件本身不受影响。",
-                   "For example, with py added, no .py file shows up in search results. The files themselves aren’t touched.",
-                   "Por ejemplo, con py añadido, ningún archivo .py aparece en los resultados. Los archivos no se modifican.",
-                   "مثلًا عند إضافة py لن يظهر أي ملف ‎.py في نتائج البحث، ولا تتأثر الملفات نفسها."))
-                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 

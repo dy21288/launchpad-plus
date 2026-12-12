@@ -10,14 +10,9 @@ struct LauncherView: View {
         let folderOpen = s.openFolderID != nil
         // 最近拷贝露出来多少：开着时往下拉跟着手指收起来（背后图标的变糊变暗在 PagerView 里跟着走）
         let clipP = s.clipOpen ? 1 - Double(s.clipFold) : 0
-        let dimP = folderOpen || s.searching ? 1 : clipP
         ZStack(alignment: .topLeading) {
-            // 图标网格在下面另一层（GridLayer，由系统图层动画左右滑、变糊变暗）；这里只放页码点
-            if s.pageCount > 1 {
-                PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
-                    .opacity(s.handoff ? 0 : 1 - dimP)   // 交给 Siri AI 时只留搜索框
-                    .animation(.smooth(duration: 0.18), value: dimP == 1)
-            }
+            // 图标网格（GridLayer）和页码点（DotsLayer）在下面另外两层；这一层是搜索框、搜索列表、最近拷贝、打开的文件夹这些深色玻璃，
+            // 整个启动台淡入淡出时这层的透明度要再乘一遍（main.swift 的 overlay、rootFader）
             if s.searching {
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { SpotlightLayer(s: s) }
                     .opacity(s.handoff ? 0 : 1)
@@ -27,7 +22,7 @@ struct LauncherView: View {
                 let p = clipP
                 AppearLayer(a: s.appear, anchor: g.zoomAnchor) { ClipboardLayer(s: s, clips: s.clips) }
                     .opacity(s.handoff ? 0 : 0.15 + 0.85 * p)
-                    .scaleEffect(CGFloat(0.92 + 0.08 * p), anchor: UnitPoint(x: g.searchRect.midX / max(1, g.W), y: g.searchRect.maxY / max(1, g.H)))
+                    .scaleEffect(CGFloat(0.92 + 0.08 * p), anchor: UnitPoint(x: (g.searchRect.midX + s.listDX) / max(1, g.W), y: g.searchRect.maxY / max(1, g.H)))
                     .offset(y: CGFloat(24 * (1 - p)))
                     .transition(.scale(scale: 0.98, anchor: .top).combined(with: .opacity))
             }
@@ -50,29 +45,162 @@ struct LauncherView: View {
         .ignoresSafeArea()
         .animation(.smooth(duration: 0.16), value: s.searching)
         .animation(.smooth(duration: 0.18), value: s.searchActive)
-        .animation(.smooth(duration: 0.3), value: s.handoff)
+        .animation(.smooth(duration: 0.22), value: s.handoff)   // 和交给 Siri AI 时图标、背景玻璃一样快（main.swift 的 hide）
     }
 }
 
-/// 启动台的背景：系统液态玻璃（和系统「应用程序」窗口同一种），固定深色，铺满整屏，单独一层放在图标下面。
-/// 系统是浅色模式时背后的窗口大多是白的，深色玻璃透出来发灰：这时照系统自带的「着色」玻璃（系统设置「外观 → 液态玻璃 → 着色」）压深，
-/// 和深色模式一样深。系统的「着色」开关只能整个程序一起开（⌘Tab、搜索框就和程序坞对不上了），所以用玻璃自己的着色色（系统接口），
-/// 只给这一块：深灰 25%、70%，本机实测和系统「着色」玻璃平均只差 2.5 级亮度（同样的白窗口在背后：清透 143、系统着色 84、这样 82）
+/// Siri AI 自己用的系统玻璃（苹果的配方原样拿来，SiriGlass.c 里调出来，不自己调色）：
+/// 和 Siri AI 的面板、输入条在同一张壁纸上逐像素对过，差 1 级以内。系统里找不到这套配方时用普通系统玻璃
+enum SiriGlass {
+    /// Siri AI「应用程序」那块面板：启动台背景、打开的文件夹、搜索结果列表、最近拷贝
+    static let panel = make("searchResults")
+    /// Siri AI 的输入条（「Search or Ask」那条）：搜索框
+    static let field = make("spotlightField")
+    private static func make(_ sub: String) -> Glass {
+        let p = UnsafeMutablePointer<Glass>.allocate(capacity: 1)
+        defer { p.deallocate() }
+        guard lp_make_glass(p, "siri", sub) else {
+            Store.log("系统里没找到 Siri AI 的玻璃（\(sub)），启动台改用普通系统玻璃")
+            return .regular
+        }
+        return p.move()
+    }
+}
+
+/// 预览窗口（系统的「快速查看」）换成和左边列表一样的 Siri AI 面板玻璃（2026-12-12 我定的：两边一个样子）。
+/// 系统的预览窗口是：不透明的窗口底 + 它自己一层系统玻璃（NSGlassView）+ 窗口影子，文字预览另外垫一块不透明的深灰底。
+/// 这里把窗口改成透明、去掉影子，藏掉它自己那层玻璃，在最下面垫一块 SiriGlass.panel（圆角 20，和列表同一个形状）；
+/// 文字预览的底也去掉，字直接写在玻璃上（和列表一样），带格式的黑字在深色下换成亮的。图片、PDF 这些是系统另一个进程画的，周围本来就透明。
+/// 系统换文件、改大小时会重新搭里面的视图，所以预览开着时每一轮都要再看一眼（main.swift 的 stylePreview），这里只改和要的不一样的
+enum PreviewGlass {
+    /// 全透明的蒙版：预览窗口最外面那层是 NSVisualEffectView，窗口一透明它就会画一层模糊底；蒙掉它自己的底，里面的内容不受影响
+    private static let noMaterial = NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true }
+
+    static func apply(_ w: NSWindow) {
+        if w.isOpaque { w.isOpaque = false }
+        if w.backgroundColor != .clear { w.backgroundColor = .clear }
+        if w.hasShadow { w.hasShadow = false }   // 列表那块玻璃没有影子
+        guard let root = w.contentView else { return }
+        if let ve = root as? NSVisualEffectView, ve.maskImage !== noMaterial { ve.maskImage = noMaterial }
+        if !root.subviews.contains(where: { $0 is PreviewGlassHost }) {
+            let h = PreviewGlassHost()
+            h.frame = root.bounds
+            h.autoresizingMask = [.width, .height]
+            root.addSubview(h, positioned: .below, relativeTo: nil)
+        }
+        clean(root)
+    }
+
+    private static func clean(_ v: NSView) {
+        for s in v.subviews where !(s is PreviewGlassHost) {
+            if String(describing: type(of: s)) == "NSGlassView" {   // 预览窗口自己那层玻璃
+                if !s.isHidden { s.isHidden = true }
+                continue
+            }
+            if let sv = s as? NSScrollView {
+                if sv.drawsBackground { sv.drawsBackground = false }
+                // 用系统的悬浮滚动条（触控板 Mac 默认那种）：没有那条深色轨道，滚的时候才出来一根细条。
+                // 接着鼠标（或系统设置里「显示滚动条」选了「始终」）时，预览里原来是一条从上到下的深色轨道，和玻璃不搭（2026-12-12 我定的）
+                if sv.scrollerStyle != .overlay { sv.scrollerStyle = .overlay }
+            }
+            if let tv = s as? NSTextView {
+                if tv.drawsBackground { tv.drawsBackground = false }
+                if !tv.usesAdaptiveColorMappingForDarkAppearance { tv.usesAdaptiveColorMappingForDarkAppearance = true }   // 网页、文稿里拷的黑字：深色下换成亮的
+            }
+            if s is NSVisualEffectView, String(describing: type(of: v)) == "_NSScrollViewContentBackgroundView", !s.isHidden { s.isHidden = true }   // 文字预览垫的那块底
+            clean(s)
+        }
+    }
+}
+
+/// 垫在预览窗口最下面的那块 SiriGlass.panel。不接鼠标：点、拖照样落到预览窗口自己身上
+final class PreviewGlassHost: NSHostingView<AnyView> {
+    init() {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        super.init(rootView: AnyView(shape.fill(Color.clear).glassEffect(SiriGlass.panel, in: shape).ignoresSafeArea()))
+        sizingOptions = []   // 不按里面的内容给窗口加大小限制
+    }
+    @MainActor required init(rootView: AnyView) { super.init(rootView: rootView) }
+    @MainActor required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// 启动台的背景：整屏铺 Siri AI「应用程序」面板那块系统玻璃（SiriGlass.panel，2026-12-11 我定的：别瞎调色，用系统玻璃效果），
+/// 单独一层放在图标下面
+/// - 玻璃：苹果的配方原样用，不加任何颜色；整屏铺开和 Siri AI 面板的透明、模糊一样（只差面板边上那圈高光）
+/// - 上面盖黑色渐变（Shade）：菜单栏和 Siri AI 输入框一样黑，往下一根平滑曲线一直渐变到屏幕底边，整屏都盖着
+/// 系统深色、浅色模式都是这一个样子（启动台固定深色）
 final class LauncherGlass: NSView {
-    private let glass = NSGlassEffectView()
+    private let glass: NSView = {
+        let h = NSHostingView(rootView: Color.clear.glassEffect(SiriGlass.panel, in: Rectangle()).ignoresSafeArea())
+        h.sizingOptions = []
+        return h
+    }()
+    private let shade = Shade()
     override init(frame: NSRect) {
         super.init(frame: frame)
-        glass.frame = bounds
-        glass.autoresizingMask = [.width, .height]
-        addSubview(glass)
+        for v in [glass, shade] as [NSView] {
+            v.frame = bounds
+            v.autoresizingMask = [.width, .height]
+            addSubview(v)
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
-    func update(tinted: Bool) {
-        let c: NSColor? = tinted ? NSColor(white: 0.25, alpha: 0.7) : nil
-        if glass.tintColor != c { glass.tintColor = c }
+
+    /// 盖在玻璃上的黑色渐变，从菜单栏一直渐变到屏幕底边（括号里是背后白窗口时的亮度）：
+    /// - 0–22 点（菜单栏）94%（9，Siri AI 输入框顶上 8）
+    /// - 往下一根直线匀匀地变浅，一直到底边压 24%：搜索框下沿 14，第一排图标 21，第二排 37，屏幕一半 58，往下 86，底边 132，
+    ///   每往下一段，眼睛看到的亮度变化都差不多（不会上半截变得快、下半截一大片平的，看着像断成两截）
+    /// - 菜单栏下面那一小段（屏幕高的 6%）斜度从 0 慢慢加上去，和菜单栏平着接上，看不出从哪开始
+    /// 每一行像素都按公式单独算，存成浮点数的图（比 10 位色深细得多），不用几十个点连成折线，没有一节一节的
+    private final class Shade: NSView {
+        private var rows = 0
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.contentsGravity = .resize
+            layer?.contentsFormat = .RGBA16Float
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layout() {
+            super.layout()
+            redraw()
+        }
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            redraw()
+        }
+        /// 屏幕从上往下 y（0 顶上、1 底边）处压多少黑：94% → 24%
+        static func black(_ y: Double) -> Double {
+            let top = 0.0244, k = 0.06   // 菜单栏下沿；斜度用多长慢慢加满
+            /// 走了多远：前 k 一段斜度从 0 平滑加到 1（斜度和弯度两头都接得上，没有拐角），之后是直线
+            func ramp(_ x: Double) -> Double {
+                guard x < k else { return 0.5 * k + (x - k) }
+                let u = x / k
+                return k * u * u * u * u * (u * (u - 3) + 2.5)
+            }
+            let x = min(max((y - top) / (1 - top), 0), 1)
+            return 0.94 - 0.70 * ramp(x) / ramp(1)
+        }
+        /// 一像素宽、和屏幕一样多行的图，横着拉满
+        private func redraw() {
+            let n = max(2, Int((bounds.height * (window?.backingScaleFactor ?? 2)).rounded()))
+            guard n != rows else { return }
+            var px = [Float](repeating: 0, count: n * 4)
+            for i in 0..<n { px[i * 4 + 3] = Float(Self.black((Double(i) + 0.5) / Double(n))) }   // 黑色：颜色全 0，只有透明度
+            let data = px.withUnsafeBytes { Data($0) }
+            guard let provider = CGDataProvider(data: data as CFData),
+                  let img = CGImage(width: 1, height: n, bitsPerComponent: 32, bitsPerPixel: 128, bytesPerRow: 16,
+                                    space: CGColorSpace(name: CGColorSpace.extendedSRGB)!,
+                                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
+                                                             | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                    provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { return }
+            rows = n
+            layer?.contents = img
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
-
 
 /// 框选的选框：和访达一样的半透明框，浅色 / 深色模式都看得清
 struct MarqueeBox: View {
@@ -335,6 +463,30 @@ struct DeleteBadge: View {
     }
 }
 
+/// 页码点单独一层，垫在搜索框那层下面（main.swift）：它和图标一样直接画在背景上，整个启动台淡入淡出时跟图标一个透明度，
+/// 不跟着深色玻璃那层再乘一遍。显示规则、动画和原来放在 LauncherView 里时一样
+struct DotsLayer: View {
+    @ObservedObject var s: LauncherState
+    var body: some View {
+        let g = s.geo
+        let clipP = s.clipOpen ? 1 - Double(s.clipFold) : 0
+        let dimP = s.openFolderID != nil || s.searching ? 1 : clipP
+        ZStack(alignment: .topLeading) {
+            if s.pageCount > 1 {
+                PageDots(count: s.pageCount, current: s.currentPage, centers: g.dotCenters(s.pageCount), ink: s.labelInk)
+                    .opacity(s.handoff || s.openedForClips ? 0 : 1 - dimP)   // 交给 Siri AI 时只留搜索框；快捷键开的最近拷贝没有图标，也不要页码点
+                    .animation(.smooth(duration: 0.18), value: dimP == 1)
+            }
+        }
+        .frame(width: g.W, height: g.H, alignment: .topLeading)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(.smooth(duration: 0.16), value: s.searching)
+        .animation(.smooth(duration: 0.18), value: s.searchActive)
+        .animation(.smooth(duration: 0.22), value: s.handoff)
+    }
+}
+
 struct PageDots: View {
     let count: Int
     let current: Int
@@ -356,68 +508,75 @@ struct SearchBox: View {
     @ObservedObject var s: LauncherState
     var body: some View {
         let empty = s.query.isEmpty && !s.composing
-        let h = s.geo.searchRect.height
-        let strong = SystemLook.increaseContrast      // 系统「增强对比度」开着：提示字和放大镜也用实心
-        let hint: AnyShapeStyle = strong ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)
+        // 胶囊（两头半圆）：Siri AI 输入条那块系统玻璃（SiriGlass.field：顶上深、往下慢慢透出后面，苹果的配方原样用），
+        // 双指下拉切到 Siri AI 输入条不跳色；大小不动（2026-12-11 我定的）
+        // 字都是系统画的，不自己调色：打的字、提示字、光标由系统文字框画（和 Siri AI「Search or Ask」一样：
+        // 系统占位文字颜色 + 通透效果、系统 Apple 智能光标）；右边的小字也用系统占位文字颜色 + 通透效果。
+        // 和 Siri AI 输入条一样左边没有放大镜（2026-12-11 我定的）
         ZStack(alignment: .leading) {
-            // 胶囊（两头半圆，和 Siri AI 的输入条一样）；玻璃和程序坞同一种（DockGlass），跟着启动台固定深色、白字，
-            // 双指下拉切到只有深色的 Siri AI 输入条不跳色；大小不动（2026-12-11 我定的）
-            DockGlass(corner: h / 2)
-                .frame(height: h)
             SearchFieldRep(s: s)
-                .padding(.leading, 68)   // 打的字和提示字「搜索」左边对齐：26（左边距）+ 28（放大镜那一格）+ 8 + 6
+                .opacity(s.handoffText ? 0 : 1)
+                .padding(.leading, 38)   // 字离左边 40 点（系统文字框自己再往里 2 点），和 Siri AI 输入条里的字对齐
                 .padding(.trailing, 16)
-            // 放大镜在左边；没打字时光标后面是灰色提示字「搜索」，右边靠边再放一行更小更淡的「双指下拉 → Siri」（Siri AI 和普通 Siri 都写 Siri），
+            // 没打字时右边靠边放一行更小的「双指下拉 → Siri」（Siri AI 和普通 Siri 都写 Siri）
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(hint)
-                    .frame(width: 28)
-                if empty {
-                    Text(L("搜索", "Search", "Buscar", "بحث"))
-                        .font(.system(size: 22))
-                        .foregroundStyle(hint)
-                        .padding(.leading, 6)
-                }
                 Spacer(minLength: 12)
                 if empty {
-                    Text(L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(hint)
-                        .opacity(strong ? 1 : 0.75)
-                        .lineLimit(1)
+                    SearchDecor(text: L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"), size: 15)
+                        .fixedSize()
                 }
             }
-            .padding(.leading, 26)   // 两头是半圆：放大镜、右边提示字往里一点，不贴着弧边
-            .padding(.trailing, 32)
+            .padding(.trailing, 32)   // 两头是半圆：往里一点，不贴着弧边
             .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(s.handoffText ? 0 : 1)
             .allowsHitTesting(false)
             .animation(.smooth(duration: 0.18), value: empty)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .glassEffect(SiriGlass.field, in: Capsule(style: .continuous))
     }
 }
 
-/// 程序坞、系统 ⌘Tab 那种系统玻璃（SwitcherGlass）放进 SwiftUI：搜索框用它，和程序坞一个样子
-struct DockGlass: NSViewRepresentable {
-    let corner: CGFloat
-    func makeNSView(context: Context) -> SwitcherGlass {
-        let g = SwitcherGlass(frame: .zero)
-        g.cornerRadius = corner
-        return g
+/// 搜索框右边的小字：系统字，用系统占位文字颜色画，带通透效果（和系统文字框里的提示字一个样子）
+struct SearchDecor: NSViewRepresentable {
+    let text: String
+    let size: CGFloat
+    final class Label: NSTextField { override var allowsVibrancy: Bool { true } }
+    func makeNSView(context: Context) -> NSTextField {
+        let l = Label(labelWithString: text)
+        l.font = .systemFont(ofSize: size, weight: .medium)
+        l.textColor = .placeholderTextColor
+        l.lineBreakMode = .byTruncatingTail
+        return l
     }
-    func updateNSView(_ g: SwitcherGlass, context: Context) {
-        if g.cornerRadius != corner { g.cornerRadius = corner }
+    func updateNSView(_ l: NSTextField, context: Context) {
+        if l.stringValue != text { l.stringValue = text }
     }
 }
 
 final class SearchTextField: NSTextField {
-    var caretColor: NSColor = .labelColor
     /// 键盘从启动台一打开就接在搜索框上，但只有真的进了搜索（打字、回车、点搜索框）才显示光标，
     /// 不然手势慢慢打开启动台时光标在搜索框里闪，看着像已经进了搜索
     var showsCaret: () -> Bool = { true }
-    /// 光标和字一个颜色（系统主文字色），一眼能看出搜索框是激活的；没进搜索时透明
+    /// 光标用系统的 Apple 智能光标（白色竖线、上下带彩色光晕、一闪一闪，和 Siri AI 输入框同一个，系统自己画）；
+    /// 没进搜索时把它关掉、光标透明（光是设透明藏不住这种光标）
     func updateCaret() {
-        (currentEditor() as? NSTextView)?.insertionPointColor = showsCaret() ? caretColor : .clear
+        guard let ed = currentEditor() as? NSTextView else { return }
+        let on = showsCaret()
+        ed.insertionPointColor = on ? .labelColor : .clear
+        let set = NSSelectorFromString("setShowIntelligenceMode:")
+        guard ed.responds(to: set), ed.responds(to: NSSelectorFromString("showIntelligenceMode")),
+              (ed.value(forKey: "showIntelligenceMode") as? Bool) != on,
+              let m = class_getInstanceMethod(type(of: ed), set) else { return }
+        typealias SetMode = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(method_getImplementation(m), to: SetMode.self)(ed, set, on)
+    }
+    /// 字、提示字带系统的通透效果（和 Siri AI、聚焦的搜索框一样）
+    override var allowsVibrancy: Bool { true }
+    /// 光标光晕能画到哪：整个启动台（聚焦的搜索框也是这样放大的），不然光晕被文字框左边裁掉一半
+    @objc(_indicatorOverlayMaskRectForView:) func indicatorOverlayMaskRect(for view: NSView) -> NSRect {
+        let c = window?.contentView ?? self
+        return c.convert(c.bounds, to: view)
     }
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
@@ -436,8 +595,11 @@ struct SearchFieldRep: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .systemFont(ofSize: 22)   // 和提示字「搜索」、Siri AI 输入条里的字一样大（2026-12-01 晚上：搜索框改成和 Siri AI 一样 520×86，字从 16 加到 22）
+        f.font = .systemFont(ofSize: 22)   // 和 Siri AI 输入条里的字一样大（2026-12-01 晚上：搜索框改成和 Siri AI 一样 520×86，字从 16 加到 22）
         f.textColor = .labelColor
+        // 提示字照 Siri AI 输入条的「Search or Ask」：英文、西班牙语、阿拉伯语用苹果自己的译法（系统 SpotlightUIInternal 里的 SIRI_SEARCH_PLACEHOLDER），
+        // 简体中文苹果写「搜索或提问」，改短成「搜或问」（2026-12-11 我定的）。字由系统文字框自己画，系统占位文字颜色
+        f.placeholderString = L("搜或问", "Search or Ask", "Busca o pregunta", "ابحث أو اسأل")
         let st = s
         f.showsCaret = { [weak st] in st?.searchActive ?? false }
         f.cell?.usesSingleLineMode = true
@@ -505,22 +667,6 @@ struct FolderLayer: View {
             let fg = s.folderGeo
             let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
             ZStack(alignment: .topLeading) {
-                Group {
-                    if s.renaming {
-                        TitleFieldRep(s: s, initial: f.name)
-                            .frame(width: fg.title.width, height: 40)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
-                    } else {
-                        let ink = s.labelInk   // 文件夹名直接在背景玻璃上：和图标名字同一套
-                        Text(f.name)
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
-                            .lineLimit(1)
-                            .frame(width: fg.title.width)
-                    }
-                }
-                .position(x: fg.title.midX, y: fg.title.midY)
-
                 ZStack(alignment: .topLeading) {
                     ForEach(s.folderTiles) { t in
                         TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, picked: t.picked,
@@ -536,8 +682,8 @@ struct FolderLayer: View {
                 .offset(x: -CGFloat(s.folderPage) * fg.panel.width + s.folderDrag)
                 .frame(width: fg.panel.width, height: fg.panel.height, alignment: .topLeading)
                 .clipShape(shape)
-                .background {   // 系统液态玻璃
-                    shape.fill(Color.clear).glassEffect(.regular, in: shape)
+                .background {   // Siri AI「应用程序」面板那块系统玻璃，和启动台背景一个调子（2026-12-11 我定的）
+                    shape.fill(Color.clear).glassEffect(SiriGlass.panel, in: shape)
                 }
                 .position(x: fg.panel.midX, y: fg.panel.midY)
 
@@ -545,6 +691,23 @@ struct FolderLayer: View {
                     PageDots(count: fg.pages, current: s.folderPage,
                              centers: g.dotCenters(fg.pages, y: fg.panel.maxY - 16, midX: fg.panel.midX))
                 }
+
+                // 文件夹名画在面板玻璃上面一层：玻璃边会把附近 30 多点内的东西折进那道亮边，名字在玻璃下面时亮边里有一串白色碎影
+                Group {
+                    if s.renaming {
+                        TitleFieldRep(s: s, initial: f.name)
+                            .frame(width: fg.title.width, height: 40)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
+                    } else {
+                        let ink = s.labelInk   // 文件夹名直接在背景玻璃上：和图标名字同一套
+                        Text(f.name)
+                            .font(.system(size: 28, weight: .semibold))
+                            .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
+                            .lineLimit(1)
+                            .frame(width: fg.title.width)
+                    }
+                }
+                .position(x: fg.title.midX, y: fg.title.midY)
             }
             .frame(width: g.W, height: g.H, alignment: .topLeading)
         }
@@ -656,7 +819,7 @@ struct SpotlightLayer: View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         ZStack(alignment: .topLeading) {
             if !lay.rows.isEmpty {
-                shape.fill(Color.clear).glassEffect(.regular, in: shape)   // 系统液态玻璃
+                shape.fill(Color.clear).glassEffect(SiriGlass.panel, in: shape)   // 和 Siri AI 的搜索结果面板同一块系统玻璃
                 .frame(width: lay.panel.width, height: lay.panel.height)
                 .position(x: lay.panel.midX, y: lay.panel.midY)
             }
@@ -669,12 +832,53 @@ struct SpotlightLayer: View {
                     .position(x: h.1.midX, y: h.1.midY)
             }
             ForEach(Array(lay.rows.enumerated()), id: \.element.0.id) { i, r in
-                SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed, icons: s.icons)
+                SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed, dimmed: s.askPick != nil, icons: s.icons)
                     .frame(width: r.1.width, height: r.1.height)
                     .position(x: r.1.midX, y: r.1.midY)
             }
+            // 选到「问 AI」：右边列出本机能用的 AI，默认的打勾
+            if let ask = s.askLayout {
+                let side = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                side.fill(Color.clear).glassEffect(SiriGlass.panel, in: side)
+                    .frame(width: ask.panel.width, height: ask.panel.height)
+                    .position(x: ask.panel.midX, y: ask.panel.midY)
+                ForEach(Array(s.askChoices.enumerated()), id: \.element.id) { i, c in
+                    if ask.rows.indices.contains(i) {
+                        AskChoiceView(choice: c, selected: i == s.askPick, isDefault: i == s.askDefaultIndex)
+                            .frame(width: ask.rows[i].width, height: ask.rows[i].height)
+                            .position(x: ask.rows[i].midX, y: ask.rows[i].midY)
+                    }
+                }
+            }
         }
         .frame(width: s.geo.W, height: s.geo.H, alignment: .topLeading)
+    }
+}
+
+/// 「问 AI」右边列表里的一行：图标、名字，默认的那个打勾；选中时提示 ⌘↩ 能设为默认
+struct AskChoiceView: View {
+    let choice: AskChoice
+    let selected: Bool
+    let isDefault: Bool
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if let u = choice.url { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().interpolation(.high) }
+                else { Image(systemName: "sparkles").font(.system(size: 17)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary) }
+            }
+            .frame(width: 26, height: 26)
+            Text(choice.name).font(.system(size: 15)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 6)
+            if isDefault {
+                Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(selected ? Color.white.opacity(0.9) : Color.secondary)
+            } else if selected {
+                Text(SpotRowView.makeDefault).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75)).fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(selected ? Color.accentColor.opacity(0.85) : Color.clear))
+        .animation(.smooth(duration: 0.1), value: selected)
     }
 }
 
@@ -682,6 +886,7 @@ struct SpotRowView: View {
     let row: SpotRow
     let selected: Bool
     var keyed = false   // 用 ↑↓ 选到的：文件按空格就能预览
+    var dimmed = false  // 正在右边的 AI 列表里选：这一行的高亮淡一点（焦点在右边）
     @ObservedObject var icons: IconStore
     var body: some View {
         HStack(spacing: 12) {
@@ -713,7 +918,7 @@ struct SpotRowView: View {
                 }
             }
             Spacer(minLength: 8)
-            if selected {
+            if selected && !dimmed {
                 Text(hint).font(.system(size: 12)).foregroundStyle(.white.opacity(0.75)).fixedSize()
             }
         }
@@ -721,7 +926,7 @@ struct SpotRowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.85) : Color.clear)
+                .fill(selected ? (dimmed ? Color.white.opacity(0.16) : Color.accentColor.opacity(0.85)) : Color.clear)
         )
         .animation(.smooth(duration: 0.1), value: selected)
     }
@@ -773,6 +978,7 @@ struct SpotRowView: View {
             let e = WebSearch.current
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
         case .ask:
+            if let a = AskApp.current { return L("在 \(a.name) 里问", "Ask in \(a.name)", "Preguntar en \(a.name)", "اسأل في \(a.name)") }
             let c = AskStore.shared.config
             guard c.ready else { return L("还没填 AI 接口，回车去设置", "No AI service set up yet. Press Return to set one up", "Aún no hay servicio de IA. Pulsa Retorno para configurarlo", "لم تُضبط خدمة الذكاء الاصطناعي بعد. اضغط الرجوع لضبطها") }
             return L("用 \(c.useModel) 回答", "Answered by \(c.useModel)", "Responde \(c.useModel)", "يجيب \(c.useModel)")

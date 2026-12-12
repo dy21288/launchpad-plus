@@ -35,14 +35,14 @@ enum ContentPermission: String, CaseIterable {
     var name: String {
         switch self {
         case .fullDisk: return L("完全磁盘访问权限", "Full Disk Access", "Acceso total al disco", "الوصول الكامل إلى القرص")
-        case .contacts: return L("通讯录", "Contacts", "Contactos", "جهات الاتصال")
+        case .contacts: return L("联系人", "Contacts", "Contactos", "جهات الاتصال")
         case .calendar: return L("日历", "Calendars", "Calendarios", "التقويمات")
         case .reminders: return L("提醒事项", "Reminders", "Recordatorios", "التذكيرات")
         }
     }
     var why: String {
         switch self {
-        case .fullDisk: return L("搜索备忘录、信息、邮件、Safari 书签（只在本机读取，不上传）", "Search Notes, Messages, Mail and Safari bookmarks (read on this Mac only, never uploaded)", "Buscar en Notas, Mensajes y marcadores de Safari (solo se lee en este Mac, nunca se sube)", "البحث في الملاحظات والرسائل وإشارات Safari (يُقرأ على هذا الـ Mac فقط ولا يُرفع)")
+        case .fullDisk: return L("搜索备忘录、信息、邮件、Safari 书签（只在本机读取）。列表里没有「启动台+」就点 ＋ 加进去", "Search Notes, Messages, Mail and Safari bookmarks (read on this Mac only). If Launchpad+ isn’t in the list, add it with +", "Buscar en Notas, Mensajes, Mail y marcadores de Safari (solo se lee en este Mac). Si Launchpad+ no está en la lista, añádelo con +", "البحث في الملاحظات والرسائل والبريد وإشارات Safari (يُقرأ على هذا الـ Mac فقط). إن لم يكن \u{2066}Launchpad+\u{2069} في القائمة فأضفه بـ +")
         case .contacts: return L("搜索联系人；信息里显示对方名字", "Search contacts and show names in Messages results", "Buscar contactos y mostrar nombres en los resultados de Mensajes", "البحث في جهات الاتصال وإظهار الأسماء في نتائج الرسائل")
         case .calendar: return L("搜索日历里的日程", "Search calendar events", "Buscar eventos del calendario", "البحث في أحداث التقويم")
         case .reminders: return L("搜索提醒事项", "Search reminders", "Buscar recordatorios", "البحث في التذكيرات")
@@ -275,8 +275,12 @@ final class ContentSearch {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return }
+        // 快捷指令的后台服务偶尔不回话：5 秒还没列完就不等了（不然这条队列一直堵着，联系人、备忘录这些都搜不出来）
+        let giveUp = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5, execute: giveUp)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        giveUp.cancel()
         var list: [ShortcutEntry] = []
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
             // 每行：名字 (编号)
@@ -973,7 +977,7 @@ enum Proto {
             case 1: i += 8
             case 5: i += 4
             case 2:
-                guard let len = varint(b, &i), i + Int(len) <= b.count else { return nil }
+                guard let len = varint(b, &i), len <= UInt64(b.count - i) else { return nil }
                 if key >> 3 == num { return Array(b[i..<i + Int(len)]) }
                 i += Int(len)
             default: return nil

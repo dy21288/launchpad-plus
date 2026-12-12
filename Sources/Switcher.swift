@@ -452,8 +452,13 @@ final class Switcher {
     private func tempKey(_ id: UInt32) {
         guard active else { return }
         switch id {
-        case 110, 119:   // 退出选中的 App
-            if let it = current { it.app.terminate() }
+        case 110, 119:
+            // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
+            // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）。启动台+ 自己照常退出：要先把程序坞、手势还给系统
+            if let it = current {
+                if it.app == NSRunningApplication.current { NSApp.terminate(nil) }
+                else { Self.forceQuit(it.app) }
+            }
         case 112, 121: finish()
         case 113, 117: move(-1)
         case 114, 118: move(1)
@@ -466,6 +471,85 @@ final class Switcher {
             }
         default: break
         }
+    }
+
+    /// 强制退出一个 App，连它留下的菜单栏图标一起结束（2026-12-12 我定的：比如 AnyDesk 主程序退了还剩菜单栏图标）。
+    /// 认法：程序文件在这个 .app 里面的进程都算它的；里面自己单独有窗口、在 ⌘Tab 里另算一个的 App 不动（比如 Xcode 里的模拟器）；
+    /// 系统一直开着的后台服务和它带的进程不动（UU远程、StarDesk 的远程服务：结束了也马上被拉起来，还会让别人连不进这台电脑）；
+    /// 系统自带的（/System 下的访达、终端这些）照旧只结束主程序；别的账号、系统账号的进程结束不了，自然跳过
+    static func forceQuit(_ app: NSRunningApplication) {
+        let main = app.processIdentifier, bid = app.bundleIdentifier
+        if !app.forceTerminate() { app.terminate() }
+        guard let bundle = app.bundleURL?.resolvingSymlinksInPath().path, bundle.hasSuffix(".app"), !bundle.hasPrefix("/System/") else { return }
+        let inside = bundle + "/", me = getpid()
+        // 系统认得的（菜单栏图标、帮手 App）：按它属于哪个 .app 认
+        var family: [pid_t] = []
+        var registered: Set<pid_t> = []
+        for a in NSWorkspace.shared.runningApplications {
+            let p = a.processIdentifier
+            registered.insert(p)
+            guard p != main, p != me, let path = a.bundleURL?.resolvingSymlinksInPath().path,
+                  path == bundle || path.hasPrefix(inside) else { continue }
+            if a.activationPolicy == .regular && a.bundleIdentifier != bid { continue }
+            family.append(p)
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            // 系统认不得的后台进程：按程序文件在不在这个 .app 里认
+            var pids = [pid_t](repeating: 0, count: Int(max(proc_listallpids(nil, 0), 0)) + 256)
+            let n = Int(max(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)), 0))
+            var buf = [CChar](repeating: 0, count: 4096)
+            var loose: Set<pid_t> = []
+            for p in pids.prefix(n) where p > 1 && p != main && p != me && !registered.contains(p) {
+                if proc_pidpath(p, &buf, UInt32(buf.count)) > 0, String(cString: buf).hasPrefix(inside) { loose.insert(p) }
+            }
+            // 只算这个 App 自己带起来的：一路往上都是它家的进程，到头是系统（主程序刚被结束，它带的进程归到系统名下）。
+            // 终端里敲命令跑起来的（Xcode 里的 git、Docker 的命令、数据库）上面是 shell，不动
+            let own = Set(family).union(loose).union([main])
+            func parent(_ p: pid_t) -> pid_t {
+                var info = proc_bsdinfo()
+                let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+                return proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, size) == size ? pid_t(info.pbi_ppid) : -1
+            }
+            for p in loose {
+                var up = parent(p), hops = 0
+                while up > 1 && own.contains(up) && hops < 32 { up = up == main ? 1 : parent(up); hops += 1 }
+                if up == 1 { family.append(p) }
+            }
+            let services = launchdServices()
+            for p in family where !underService(p, services) { kill(p, SIGKILL) }
+        }
+    }
+
+    /// 本账号 launchd 管着的后台服务（设成一直开着、开机自己启动的那种）正在跑的进程号
+    private static func launchdServices() -> Set<pid_t> {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        p.arguments = ["print", "gui/\(getuid())"]
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return [] }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        p.waitUntilExit()
+        var set: Set<pid_t> = []
+        for line in text.split(separator: "\n") {
+            let f = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard f.count == 3, let pid = pid_t(f[0]), pid > 1, !f[2].hasPrefix("application."),
+                  !f[2].hasPrefix("com.apple.xpc.launchd.unmanaged.") else { continue }
+            set.insert(pid)
+        }
+        return set
+    }
+
+    /// 这个进程是不是后台服务本身，或者是服务开出来的
+    private static func underService(_ pid: pid_t, _ services: Set<pid_t>) -> Bool {
+        var p = pid
+        for _ in 0..<16 {
+            if services.contains(p) { return true }
+            var info = proc_bsdinfo()
+            guard p > 1, proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return false }
+            p = pid_t(info.pbi_ppid)
+        }
+        return false
     }
 
     /// 底层接到的切换中按键：Q Esc ← → ↓ ↑ `
@@ -552,7 +636,7 @@ final class Switcher {
     // MARK: 显示
 
     private func layoutPanel() {
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? AnyScreen.get
         let f = screen.frame
         let n = model.items.count
         // App 多了放不下就整体缩小（和系统一样一排放完），最宽占屏幕 90%
@@ -763,11 +847,16 @@ final class KeyTap {
     var onClip: (() -> Void)? { didSet { sync() } }                       // 打开最近拷贝的快捷键（默认 ⌥V）
     var clipCode: Int64 = 9 { didSet { sync() } }
     var clipFlags: CGEventFlags = .maskAlternate { didSet { sync() } }
-    var onAsk: (() -> Void)? { didSet { sync() } }                        // 截图问 AI 的快捷键（默认 ⇧⌘2）
+    var onShot: (() -> Void)? { didSet { sync() } }                       // 截图的快捷键（默认 ⇧⌘4）
+    var shotCode: Int64 = 20 { didSet { sync() } }
+    var shotFlags: CGEventFlags = [.maskShift, .maskCommand] { didSet { sync() } }
+    var onAsk: (() -> Void)? { didSet { sync() } }                        // 框一块直接问 AI 小窗的快捷键（默认 ⇧⌘2）
     var askCode: Int64 = 19 { didSet { sync() } }
     var askFlags: CGEventFlags = [.maskShift, .maskCommand] { didSet { sync() } }
+    var shotSystem: Int32? { didSet { sync() } }                           // 和它撞上的系统截屏快捷键（启动台+ 卡住时守护进程会先还给系统）
     var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
     var whileSwitchingActive = false { didSet { sync() } }                 // ⌘Tab 面板正开着（这时照常处理）
+    var shotBusy = false { didSet { sync() } }                             // 正在截图（框选到编辑完）：⌘Tab 不切 App，搜索、最近拷贝、截图的快捷键都不理
     private(set) var running = false
     private var tap: CFMachPort?
     private var retry: Timer?
@@ -777,8 +866,9 @@ final class KeyTap {
     private struct Snap {
         var hotCode: Int64 = 49, hotFlags: CGEventFlags = .maskCommand
         var clipCode: Int64 = 9, clipFlags: CGEventFlags = .maskAlternate
+        var shotCode: Int64 = 20, shotFlags: CGEventFlags = [.maskShift, .maskCommand], shot = false, shotSystem: Int32?
         var askCode: Int64 = 19, askFlags: CGEventFlags = [.maskShift, .maskCommand], ask = false
-        var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, remote = false
+        var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, remote = false, shotBusy = false
     }
     private var snap = Snap()                // 主线程改设置时更新，钩子线程读
     private let snapLock = NSLock()
@@ -788,8 +878,11 @@ final class KeyTap {
 
     private func sync() {
         snapLock.lock()
-        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags, askCode: askCode, askFlags: askFlags, ask: onAsk != nil, recording: recording,
-                    switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil, remote: wasInRemote)
+        snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags,
+                    shotCode: shotCode, shotFlags: shotFlags, shot: onShot != nil, shotSystem: shotSystem,
+                    askCode: askCode, askFlags: askFlags, ask: onAsk != nil, recording: recording,
+                    switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil, remote: wasInRemote,
+                    shotBusy: shotBusy)
         snapLock.unlock()
     }
 
@@ -853,6 +946,7 @@ final class KeyTap {
         let pass = Unmanaged.passUnretained(e)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            tabHeld = false; swallowUp.removeAll(); cmdDown = false   // 停着那会儿漏了松开 ⌘：不清的话下一个 ⌘Q、⌘方向键会被吞掉
             return pass
         }
         let f = e.flags
@@ -864,7 +958,7 @@ final class KeyTap {
             // ⌘Tab 切换中松开 ⌘：马上告诉主线程切过去（不用等每 1/120 秒查一次）
             if !cmd && cmdDown && (s.switching || tabHeld) { perform { KeyTap.shared.onCmdUp?() } }
             if !cmd { tabHeld = false }
-            if cmd && !cmdDown && s.cmdTab && !s.recording && !s.remote { perform { KeyTap.shared.onCmdDown?() } }
+            if cmd && !cmdDown && s.cmdTab && !s.recording && !s.remote && !s.shotBusy { perform { KeyTap.shared.onCmdDown?() } }
             cmdDown = cmd
             return pass
         }
@@ -873,10 +967,17 @@ final class KeyTap {
         let mods = f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
         let isHot = code == s.hotCode && mods == s.hotFlags
         let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !isHot
-        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !isHot && !isClip
+        let isShot = s.shot && code == s.shotCode && mods == s.shotFlags && !isHot && !isClip
+        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !isHot && !isClip && !isShot
         let switching = s.switching || tabHeld
+        // 正在截图（框选、编辑）：截图是前台的事，还没做完。⌘Tab 不切 App（系统的切换器也不给），
+        // 打开搜索（系统聚焦的 ⌘空格 也一样）、最近拷贝、再按截图都不理
+        if s.shotBusy, type == .keyDown, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk {
+            swallowUp.insert(code)
+            return nil
+        }
         // 正在操作远程控制 / 虚拟机（全屏或点进去过）：快捷键交给它（发给被控的电脑），启动台+ 不管
-        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isAsk, !switching, s.remote {
+        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.shot || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk, !switching, s.remote {
             return pass
         }
         // 一直按着不放时系统会连发：只认按下的那一下（不然按住就一开一关来回闪）
@@ -893,9 +994,16 @@ final class KeyTap {
             if !repeated { perform { KeyTap.shared.onClip?() } }
             return nil
         }
-        if type == .keyDown, isAsk, !switching {   // 截图问 AI 的快捷键（可以自己设）
+        if type == .keyDown, isShot, !switching {   // 截图的快捷键（可以自己设）
+            // 主程序卡住、守护进程已经把系统截屏还回去了：交给系统
+            if let id = s.shotSystem, Switcher.systemHas(id) { return pass }
             swallowUp.insert(code)
-            if !repeated { perform { KeyTap.shared.onAsk?() } }
+            if !repeated { AreaPicker.arm(); perform { KeyTap.shared.onShot?(); AreaPicker.settle() } }   // 按下就把鼠标接过来，框选层出来前按下拖动也不漏
+            return nil
+        }
+        if type == .keyDown, isAsk, !switching {   // 框一块直接问 AI 小窗的快捷键（可以自己设）
+            swallowUp.insert(code)
+            if !repeated { AreaPicker.arm(); perform { KeyTap.shared.onAsk?(); AreaPicker.settle() } }
             return nil
         }
         if type == .keyUp {

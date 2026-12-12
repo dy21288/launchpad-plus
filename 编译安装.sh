@@ -15,8 +15,10 @@ if xcrun --find swiftc >/dev/null 2>&1; then
     # 放在自己的 PY 里编译时，排列和设置存在 PY 里跟着迁移；别人下载源代码自己编译时，存在系统标准位置
     FLAGS=()
     case "$(pwd)" in "$HOME/Documents/PY/"*) FLAGS=(-D PERSONAL) ;; esac
+    # SiriGlass.c：调 Siri AI 自己用的系统玻璃配方（Swift 里写不出来），先编好再和 Swift 一起链接
+    xcrun clang -O -c -target arm64-apple-macos27.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$BUILD/SiriGlass.o"
     xcrun swiftc -O -swift-version 5 -target arm64-apple-macos27.0 -sdk "$(xcrun --show-sdk-path)" "${FLAGS[@]}" \
-        Sources/*.swift -o "$OUT/Contents/MacOS/QiDongTai"
+        -import-objc-header Sources/SiriGlass.h Sources/*.swift "$BUILD/SiriGlass.o" -o "$OUT/Contents/MacOS/QiDongTai"
     cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
     cp Info.plist "$OUT/Contents/Info.plist"
     cp AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
