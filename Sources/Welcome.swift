@@ -363,11 +363,11 @@ struct WelcomeView: View {
         _page = State(initialValue: max(0, min(startPage, Self.steps(updated).count - 1)))
     }
 
-    /// 有哪几页：新装、再看一次是 欢迎 → 6 个功能 → 权限 → 赞助；换了新版是 本次更新 → 权限 → 赞助
+    /// 有哪几页：新装、再看一次是 欢迎 → 6 个功能 → 权限 → 赞助；换了新版是 本次更新 → 6 个功能 → 权限 → 赞助（2026-12-13 我定的：本次更新在点更新时已经看过，更新完还要把每个功能怎么用再讲一遍）
     private enum Step: Equatable { case news, welcome, feature(Int), permissions, sponsor }
     private static func steps(_ updated: String?) -> [Step] {
         updated == nil ? [.welcome] + Tour.pages.indices.map { .feature($0) } + [.permissions, .sponsor]
-                       : [.news, .permissions, .sponsor]
+                       : [.news] + Tour.pages.indices.map { .feature($0) } + [.permissions, .sponsor]
     }
     private var steps: [Step] { Self.steps(updated) }
     private var step: Step { steps[min(page, steps.count - 1)] }
