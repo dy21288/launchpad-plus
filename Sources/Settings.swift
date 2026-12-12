@@ -1111,7 +1111,7 @@ struct SponsorSections: View {
     }
 }
 
-/// 设置「关于」「赞助」里的「联系开发者」：GitHub、邮箱（拷贝）、小红书（2026-12-12 我定的顺序）；下面不挂小字（反馈、其他支付方式上面都说过了）
+/// 设置「赞助」里的「联系开发者」：GitHub、邮箱（拷贝）、小红书（2026-12-12 我定的顺序）；下面不挂小字（反馈、其他支付方式上面都说过了）
 struct ContactSection: View {
     var body: some View {
         Section {
@@ -1213,7 +1213,7 @@ struct WalletCard: View {
     }
 }
 
-/// 设置里「关于」那一栏：第一张卡片（版本、介绍、检查更新、新手引导）、联系开发者、本次更新
+/// 设置里「关于」那一栏：第一张卡片（版本、介绍、检查更新、新手引导）、本次更新（联系开发者只在「赞助」页留一份，2026-12-13 我定的：两页都有重复了）
 struct AboutSections: View {
     let controller: Controller
     @ObservedObject private var status = SettingsStatus.shared
@@ -1268,7 +1268,6 @@ struct AboutSections: View {
                 Button(L("再看一次…", "Show Again…", "Ver otra vez…", "عرض مجددًا…")) { controller.showWelcome(replay: true) }
             }
         }
-        ContactSection()
         ReleaseNotesSection()   // 只放这一版更新了什么；功能怎么用看「新手引导」（2026-12-12 我定的）
     }
 

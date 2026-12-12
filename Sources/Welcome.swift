@@ -192,6 +192,7 @@ enum Tour {
          [
             L("新装、刚更新的 App 名字前有蓝点；新装的排在最后一页", "New or just-updated apps have a blue dot before their name; new ones go on the last page", "Las apps nuevas o recién actualizadas llevan un punto azul antes del nombre; las nuevas van a la última página", "تظهر نقطة زرقاء قبل اسم التطبيق الجديد أو المحدَّث للتو، وتُضاف التطبيقات الجديدة إلى الصفحة الأخيرة"),
             L("想一键重排或备份：启动台里按 ⌘, 开设置，看「排列与备份」", "To rearrange everything at once or back it up, press ⌘, in Launchpad to open Settings, then see Layout & Backup", "Para reordenarlo todo de una vez o hacer una copia, pulsa ⌘, en Launchpad para abrir Ajustes y mira Disposición y copia", "لإعادة الترتيب دفعة واحدة أو للنسخ الاحتياطي، اضغط \u{2066}⌘,\u{2069} داخل \u{2066}Launchpad\u{2069} لفتح الإعدادات، ثم انظر «الترتيب والنسخ الاحتياطي»"),
+              L("图标用的是系统原图，换到大屏幕上也一样清晰", "Icons use the system’s original artwork, so they stay sharp on large displays too", "Los iconos usan la ilustración original del sistema y se ven nítidos también en pantallas grandes", "الأيقونات تستخدم رسم النظام الأصلي فتبقى واضحة حتى على الشاشات الكبيرة"),
          ])
     }
 
@@ -219,6 +220,7 @@ enum Tour {
          ],
          [
             L("在 设置 → 搜索 里允许后，还能搜备忘录、信息、邮件、日历等", "Allow access in Settings → Search to also search Notes, Messages, Mail, Calendar and more", "Permite el acceso en Ajustes → Búsqueda para buscar también en Notas, Mensajes, Mail, Calendario y más", "اسمح بالوصول من الإعدادات ← البحث لتبحث أيضًا في الملاحظات والرسائل والبريد والتقويم وغيرها"),
+              L("用 ↑↓ 选到 App、网页搜索、问 AI 这些不是文件的，按空格和回车一样直接打开", "With ↑↓ on an app, web search or Ask AI (anything that isn’t a file), Space opens it just like Return", "Con ↑↓ sobre una app, la búsqueda web o Preguntar a la IA (lo que no sea un archivo), Espacio lo abre igual que Retorno", "عند اختيار تطبيق أو بحث الويب أو «اسأل الذكاء الاصطناعي» بـ ↑↓ (أي ما ليس ملفًا)، تفتحه المسافة مثل مفتاح الرجوع"),
          ])
     }
 
@@ -272,6 +274,7 @@ enum Tour {
          [
             L("画错了按 ⌘Z 撤回，⇧⌘Z 重做；整张不要了按 Esc", "Made a mistake? ⌘Z undoes and ⇧⌘Z redoes; Esc throws the whole shot away", "¿Te equivocaste? ⌘Z deshace y ⇧⌘Z rehace; Esc descarta toda la captura", "أخطأت؟ \u{2066}⌘Z\u{2069} للتراجع و\u{2066}⇧⌘Z\u{2069} للإعادة، و\u{2066}Esc\u{2069} لإلغاء اللقطة كلها"),
             L("菜单开着也能截：先点开菜单，再按快捷键", "Open menus can be captured too: open the menu first, then press the shortcut", "También puedes capturar menús abiertos: abre el menú y luego pulsa el atajo", "يمكن التقاط القوائم المفتوحة أيضًا: افتح القائمة أولًا ثم اضغط الاختصار"),
+              L("截图按屏幕上的原样存：16 位、广色域，颜色不打折", "Shots are saved exactly as shown on screen: 16-bit, wide color, nothing lost", "Las capturas se guardan tal como se ven en pantalla: 16 bits, color amplio, sin pérdidas", "تُحفظ اللقطات كما تظهر على الشاشة تمامًا: 16 بت وألوان واسعة دون فقد"),
          ])
     }
 
@@ -300,6 +303,7 @@ enum Tour {
          ],
          [
             L("API 小窗用 Claude 时会自己上网查；别家要选自带联网的模型", "In the API window, Claude searches the web by itself when needed; with other services, pick a model that can search the web", "En la ventana de API, Claude busca en la web por sí solo cuando hace falta; con otros servicios, elige un modelo que busque en la web", "في نافذة API يبحث \u{2066}Claude\u{2069} في الويب بنفسه عند الحاجة؛ ومع الخدمات الأخرى اختر نموذجًا يبحث في الويب"),
+              L("小窗已经开满 2 个时，截图会先放进剪贴板：⌘W 关一个，再 ⌘V 贴进去", "If 2 windows are already open, the shot goes to the clipboard: close one with ⌘W, then paste with ⌘V", "Si ya hay 2 ventanas abiertas, la captura va al portapapeles: cierra una con ⌘W y pega con ⌘V", "إذا كانت نافذتان مفتوحتين فستُنسخ اللقطة إلى الحافظة: أغلق واحدة بـ \u{2066}⌘W\u{2069} ثم الصق بـ \u{2066}⌘V\u{2069}"),
          ])
     }
 
@@ -326,6 +330,7 @@ enum Tour {
          ],
          [
             L("远程控制、虚拟机全屏时（或在它的窗口里点一下），⌘Tab 和快捷键交给那台电脑", "When a remote-control or VM app is full screen (or after you click in its window), ⌘Tab and the shortcuts go to that computer", "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), ⌘Tab y los atajos van a ese ordenador", "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، يذهب \u{2066}⌘Tab\u{2069} والاختصارات إلى ذلك الكمبيوتر"),
+              L("按 Q 只关这个 App 自己的进程，终端里正在跑的命令不受影响", "Q only ends the app’s own processes; commands running in Terminal are left alone", "Q solo termina los procesos de la propia app; los comandos que se ejecutan en Terminal no se tocan", "\u{2066}Q\u{2069} ينهي عمليات التطبيق نفسه فقط، ولا يمسّ الأوامر الجارية في الطرفية"),
          ])
     }
 }
