@@ -15,22 +15,14 @@
 </p>
 
 <p align="center">
+  <img src="preview/screenshot.webp" width="100%" alt="截图 · Screenshot"><br>
+  <sub><b>截图</b>：按 ⇧⌘4，直接在上面画 · <b>Screenshot</b>: press ⇧⌘4 and draw on it</sub>
+</p>
+
+<p align="center">
   <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
   <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
 </p>
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="preview/settings.webp" width="100%" alt="通用设置 · General settings"><br>
-      <sub><b>设置 · 通用</b> · <b>Settings: General</b></sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="preview/settings-search.webp" width="100%" alt="搜索设置 · Search settings"><br>
-      <sub><b>设置 · 搜索</b> · <b>Settings: Search</b></sub>
-    </td>
-  </tr>
-</table>
 
 ---
 
