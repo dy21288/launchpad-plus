@@ -9,6 +9,34 @@
   <a href="../../releases/latest"><b>⬇︎ 下载 · Download</b></a>
 </p>
 
+<p align="center">
+  <img src="preview/launchpad.webp" width="100%" alt="启动台 · Launchpad"><br>
+  <sub><b>启动台 · Launchpad</b></sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
+      <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="preview/recent-copies-preview.webp" width="100%" alt="空格预览 · Preview with Space"><br>
+      <sub><b>预览</b>：按空格在右边看 · <b>Preview</b>: press Space</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="middle">
+      <img src="preview/settings.webp" width="100%" alt="设置 · Settings"><br>
+      <sub><b>设置 · Settings</b></sub>
+    </td>
+    <td width="50%" align="center" valign="middle">
+      <img src="preview/menu.webp" width="332" alt="菜单栏菜单 · Menu bar menu"><br>
+      <sub><b>菜单栏菜单 · Menu bar menu</b></sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 把熟悉的「启动台」带回 Mac，另带 ⌘Tab 切换 App、⌘空格 全能搜索、最近拷贝和截图。
