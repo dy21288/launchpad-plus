@@ -26,9 +26,13 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <img src="preview/settings.webp" width="50%" alt="设置 · Settings"><br>
-      <sub><b>设置 · Settings</b></sub>
+    <td width="50%" align="center" valign="top">
+      <img src="preview/settings.webp" width="100%" alt="通用设置 · General settings"><br>
+      <sub><b>设置 · 通用</b> · <b>Settings: General</b></sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="preview/settings-search.webp" width="100%" alt="搜索设置 · Search settings"><br>
+      <sub><b>设置 · 搜索</b> · <b>Settings: Search</b></sub>
     </td>
   </tr>
 </table>
