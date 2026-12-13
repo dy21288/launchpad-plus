@@ -598,6 +598,8 @@ final class LauncherState: ObservableObject {
     @Published var clipSubCovered = false   // 右边的文件正在预览：预览盖在文件列表上，列表先不画（预览的玻璃是透的，底下的字会透上来）
     let clips = ClipboardHistory.shared
     @Published var fileHits: [FileHit] = []
+    /// 文件、App 内容这两样是晚一点才到的：现在列着的是搜哪几个字搜到的
+    private var fileHitsFor = "", contentHitsFor = ""
     @Published var calcHit: CalcHit?
     @Published var convertHits: [ConvertHit] = []
     @Published var siteHit: URL?
@@ -693,7 +695,8 @@ final class LauncherState: ObservableObject {
                     if map[a] == nil { ghosts[a] = Ghost(page: p, index: i, folderID: nil, folderIndex: 0, bundleID: apps[a]?.bundleID ?? ghosts[a]?.bundleID) }
                 case .folder(let f):
                     for (j, a) in f.apps.enumerated() where map[a] == nil {
-                        ghosts[a] = Ghost(page: p, index: i, folderID: f.id, folderIndex: j, bundleID: apps[a]?.bundleID ?? ghosts[a]?.bundleID)
+                        ghosts[a] = Ghost(page: p, index: i, folderID: f.id, folderIndex: j, bundleID: apps[a]?.bundleID ?? ghosts[a]?.bundleID,
+                                          folderName: f.apps.count == 2 ? f.name : nil, mate: f.apps.count == 2 ? f.apps[1 - j] : nil)
                     }
                 }
             }
@@ -729,6 +732,9 @@ final class LauncherState: ObservableObject {
             if let g, let fid = g.folderID, let loc = locate("folder:" + fid, in: ps), case .folder(var f) = ps[loc.page][loc.index] {
                 f.apps.insert(a.id, at: min(g.folderIndex, f.apps.count))
                 ps[loc.page][loc.index] = .folder(f)
+            } else if let g, let fid = g.folderID, let name = g.folderName, let m = g.mate, let loc = locate(Item.app(m).id, in: ps) {
+                // 原来的两人文件夹在它不在时拆掉了（App 更新时会短暂消失）：另一个还单独摆着，就合回原来的文件夹
+                ps[loc.page][loc.index] = .folder(Folder(id: fid, name: name, apps: g.folderIndex == 0 ? [a.id, m] : [m, a.id]))
             } else if let g, g.page < ps.count {
                 ps[g.page].insert(.app(a.id), at: min(g.index, ps[g.page].count))
             } else {
@@ -825,11 +831,12 @@ final class LauncherState: ObservableObject {
             }
             ps.append(items)
         }
+        // 先恢复设置：每页放几个跟着设置走，后面整理分页要按备份里的算（不然 8 列的一页会被按 7 列拆成两页）
+        if let s = obj["settings"] as? [String: Any] { Self.restoreSettings(s) }
         pages = ps
         ghosts = newGhosts
         currentPage = 0
         applyScan(list, forceSave: true)
-        if let s = obj["settings"] as? [String: Any] { Self.restoreSettings(s) }
         return true
     }
 
@@ -2384,6 +2391,14 @@ final class LauncherState: ObservableObject {
         let rows = spotLayout.rows
         let idx = i ?? spotSelected
         guard rows.indices.contains(idx) else { return }
+        // 打完字马上回车，列着的文件、快捷指令这些可能还是上一轮搜到的（新的要等零点一二秒）：
+        // 名字里有现在打的字才算数，没有就不执行（免得打开、运行了不相干的）
+        let typed = query.trimmingCharacters(in: .whitespaces)
+        switch rows[idx].0 {
+        case .content(let h) where contentHitsFor != typed && !h.title.localizedCaseInsensitiveContains(typed): return
+        case .file(let f) where fileHitsFor != typed.lowercased() && !f.name.localizedCaseInsensitiveContains(typed): return
+        default: break
+        }
         // 记住这几个字选了哪个：下次排前面
         if rows[idx].0.learnable && !reveal {
             SearchMemory.shared.record(searchFold(query.trimmingCharacters(in: .whitespaces).lowercased()), rows[idx].0.id)
@@ -2547,8 +2562,9 @@ final class LauncherState: ObservableObject {
         }
         let w = DispatchWorkItem { [weak self] in
             ContentSearch.shared.search(raw) { hits in
-                guard let self, self.query.trimmingCharacters(in: .whitespaces) == raw, self.contentHits != hits else { return }
-                self.keepingSpotRow { self.contentHits = hits }
+                guard let self, self.query.trimmingCharacters(in: .whitespaces) == raw else { return }
+                self.contentHitsFor = raw
+                if self.contentHits != hits { self.keepingSpotRow { self.contentHits = hits } }
             }
         }
         contentWork = w
@@ -2610,6 +2626,7 @@ final class LauncherState: ObservableObject {
             let out = Self.collect(m, text: q, on: on, hiddenExts: hiddenExts)
             DispatchQueue.main.async {
                 guard let self, self.mdGen == gen else { return }
+                self.fileHitsFor = q
                 if out != self.fileHits { self.keepingSpotRow { self.fileHits = out } }
             }
         }

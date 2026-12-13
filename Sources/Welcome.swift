@@ -90,7 +90,7 @@ struct NewsItems: View {
 
 // MARK: - 介绍页的内容
 
-/// 介绍页讲的功能：一页一个；⌘Tab 和键盘映射在同一页，各自一个开关
+/// 介绍页讲的功能：一页一个；⌘Tab 和键盘映射在同一页（⌘Tab 有开关，键盘映射没有）
 enum TourFeature {
     case launchpad, search, clips, shot, ask, switcher, keymap
 
@@ -324,9 +324,9 @@ enum Tour {
                 TourRow([.key("Esc")], L("不切了，留在原来的 App", "Cancel and stay in the current app", "Cancela y quédate en la app actual", "الإلغاء والبقاء في التطبيق الحالي")),
             ]),
             TourGroup(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"), [
-                TourRow([], L("点「添加…」，先按要改的键，再按换成的键", "Click Add…, press the key you want to change, then the key it should become", "Haz clic en Añadir…, pulsa la tecla que quieres cambiar y luego la tecla en la que se convierte", "انقر «إضافة…»، ثم اضغط المفتاح المراد تغييره، ثم المفتاح الذي يصبح عليه")),
+                TourRow([], L("点右边那个键，再按想换成的键，比如大写锁定换成回车；点「添加…」改别的键", "Click the key on the right, then press what it should become, such as Caps Lock into Return; click Add… to change another key", "Haz clic en la tecla de la derecha y pulsa en qué se convierte, por ejemplo Bloq Mayús en Retorno; con Añadir… cambias otra tecla", "انقر المفتاح على اليمين ثم اضغط ما يصبح عليه، مثل Caps Lock إلى Return؛ وانقر «إضافة…» لتغيير مفتاح آخر")),
                 TourRow([], L("所有键盘、所有 App 都有效，输密码时也一样", "Works on every keyboard and in every app, even in password fields", "Funciona en todos los teclados y apps, incluso al escribir contraseñas", "يعمل على كل لوحات المفاتيح وفي كل التطبيقات، حتى عند كتابة كلمات المرور")),
-                TourRow([], L("关掉键盘映射或退出启动台+，键盘就还原", "Turn off Key mapping or quit Launchpad+ and your keys go back to normal", "Desactiva la asignación de teclas o sal de Launchpad+ y las teclas vuelven a ser como antes", "أوقف تعيين المفاتيح أو أنهِ \u{2066}Launchpad+\u{2069} لتعود المفاتيح كما كانت")),
+                TourRow([], L("换成它自己就是不改；退出启动台+，键盘就还原", "A key set to itself is left unchanged; quit Launchpad+ and your keys go back to normal", "Una tecla asignada a sí misma no cambia; sal de Launchpad+ y las teclas vuelven a ser como antes", "المفتاح المعيَّن إلى نفسه لا يتغير؛ وأنهِ \u{2066}Launchpad+\u{2069} لتعود المفاتيح كما كانت")),
             ]),
          ],
          [
@@ -430,10 +430,10 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}"))
                         .font(.title2.bold())
-                    Text(L("找回 Mac 上的启动台，另带全能搜索、最近拷贝、截图、问 AI、⌘Tab 切换和键盘映射。接下来一个功能一页，每样都能单独开关，以后在设置里也能改。",
-                           "Brings Launchpad back to your Mac, plus all-in-one search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and key mapping. Each feature gets its own page next, with its own switch; you can change them later in Settings too.",
-                           "Recupera Launchpad en tu Mac, con búsqueda total, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y asignación de teclas. A continuación cada función tiene su página y su interruptor; también puedes cambiarlas luego en Ajustes.",
-                           "يعيد \u{2066}Launchpad\u{2069} إلى جهاز \u{2066}Mac\u{2069}، مع بحث شامل والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} وتعيين المفاتيح. تاليًا لكل ميزة صفحتها ومفتاح تشغيلها، ويمكنك تغييرها لاحقًا من الإعدادات أيضًا."))
+                    Text(L("找回 Mac 上的启动台，另带全能搜索、最近拷贝、截图、问 AI、⌘Tab 切换和键盘映射。接下来一个功能一页，开关、快捷键当场就能改，以后在设置里也能改。",
+                           "Brings Launchpad back to your Mac, plus all-in-one search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and key mapping. Each feature gets its own page next, where you can set it up right away; you can change them later in Settings too.",
+                           "Recupera Launchpad en tu Mac, con búsqueda total, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y asignación de teclas. A continuación cada función tiene su página, donde puedes configurarla al momento; también puedes cambiarlas luego en Ajustes.",
+                           "يعيد \u{2066}Launchpad\u{2069} إلى جهاز \u{2066}Mac\u{2069}، مع بحث شامل والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} وتعيين المفاتيح. تاليًا لكل ميزة صفحتها حيث يمكنك إعدادها فورًا، ويمكنك تغييرها لاحقًا من الإعدادات أيضًا."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -481,7 +481,8 @@ struct WelcomeView: View {
                     Text(p.pitch).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 12)
-                if !p.groups.contains(where: { $0.toggle != nil }) { toggle(p.feature).padding(.top, 4) }
+                // 最近拷贝一直开着，没有开关
+                if p.feature != .clips, !p.groups.contains(where: { $0.toggle != nil }) { toggle(p.feature).padding(.top, 4) }
             }
             setup(p.feature)
             guideCard(p)
@@ -511,14 +512,7 @@ struct WelcomeView: View {
         case .shot: return $settings.data.shotOn
         case .ask: return $settings.data.askOn
         case .switcher: return $settings.data.switcherOn
-        case .keymap:
-            // 打开时列表是空的（以前全删了）：补上示范的那条「大写锁定 → 回车」
-            return Binding(get: { settings.data.keyMapOn }, set: { on in
-                var d = settings.data
-                d.keyMapOn = on
-                if on && d.keyMaps.isEmpty { d.keyMaps = SettingsData.defaultKeyMaps }
-                settings.data = d
-            })
+        case .keymap: return .constant(true)   // 没有开关，一直开着
         }
     }
 
@@ -589,7 +583,7 @@ struct WelcomeView: View {
                     HStack(spacing: 10) {
                         Text(g.heading).font(.body.weight(.semibold))
                         Spacer(minLength: 0)
-                        if let t = g.toggle { toggle(t).controlSize(.small) }
+                        if let t = g.toggle, t != .keymap { toggle(t).controlSize(.small) }   // 键盘映射没有开关
                     }
                     .padding(.top, gi > 0 ? 10 : 0)
                 }
@@ -611,7 +605,7 @@ struct WelcomeView: View {
                             .padding(.top, keys.isEmpty ? 0 : 1.5)   // 和键帽里的字对齐
                     }
                 }
-                if g.toggle == .keymap && settings.data.keyMapOn {
+                if g.toggle == .keymap {
                     VStack(alignment: .leading, spacing: 6) { KeyMapEditor(settings: settings, inline: true) }
                         .padding(.top, 2)
                 }

@@ -3750,10 +3750,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         HotKeys.register(130, code: UInt32(settings.data.hotKeyCode), mods: UInt32(settings.data.hotKeyMods), { [weak self] in self?.showSpotlight() })
     }
 
+    // 几个快捷键设成同一个时：搜索 > 最近拷贝 > 截图 > 问 AI，排后面的不管；关着的功能不占键
+
     /// 「最近拷贝」快捷键（默认 ⌥V）：和打开搜索的快捷键一样，底层钩子接，备用快捷键兜底；和打开搜索的设成同一个时不管
     func applyClipKey() {
         let d = settings.data
-        let on = d.clipHotOn && !(d.clipHotCode == d.hotKeyCode && d.clipHotMods == d.hotKeyMods)
+        let on = d.clipKeyLive
         KeyTap.shared.clipCode = Int64(d.clipHotCode)
         KeyTap.shared.clipFlags = HotKeyText.cgFlags(d.clipHotMods)
         KeyTap.shared.onClip = on ? { [weak self] in self?.showClipboard() } : nil
@@ -3785,9 +3787,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self?.openSettings()
         }
         let d = settings.data
-        let on = d.askOn && !(d.askHotCode == d.hotKeyCode && d.askHotMods == d.hotKeyMods)
-            && !(d.askHotCode == d.clipHotCode && d.askHotMods == d.clipHotMods)
-            && !(d.shotOn && d.askHotCode == d.shotHotCode && d.askHotMods == d.shotHotMods)
+        let on = d.askKeyLive
         KeyTap.shared.askCode = Int64(d.askHotCode)
         KeyTap.shared.askFlags = HotKeyText.cgFlags(d.askHotMods)
         KeyTap.shared.onAsk = on ? { Shot.shared.start(ask: true) } : nil
@@ -3817,8 +3817,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 和系统截屏的快捷键（⇧⌘3、⇧⌘4、⇧⌘5 这些）撞上时，把系统那个关掉；换成别的键、关掉截图就还回去
     func applyShotKey() {
         let d = settings.data
-        let on = d.shotOn && !(d.shotHotCode == d.hotKeyCode && d.shotHotMods == d.hotKeyMods)
-            && !(d.shotHotCode == d.clipHotCode && d.shotHotMods == d.clipHotMods)
+        let on = d.shotKeyLive
         let sys = on ? ShotKey.systemID(code: d.shotHotCode, mods: d.shotHotMods) : nil
         for id in ShotKey.systemIDs where id != sys && Switcher.held.contains(id) { Switcher.symbolic(id, true) }
         if let sys { Switcher.symbolic(sys, false) }
@@ -4083,11 +4082,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         if skipAll {
             d.replaceSystem = false
             d.spotlightOn = false
-            d.clipHotOn = false
             d.askOn = false
             d.shotOn = false
             d.switcherOn = false
-            d.keyMapOn = false
         }
         let replace = d.replaceSystem
         settings.data = d
@@ -4159,12 +4156,14 @@ final class Controller: NSObject, NSApplicationDelegate {
         applyGesture()
         applySwitcher()
         if old == nil || old!.spotlightOn != d.spotlightOn || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
-        if old == nil || old!.clipHotOn != d.clipHotOn || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
+        // 几个快捷键设成同一个时谁让谁，要看另外几个功能开没开：开关变了也重算
+        let gates = old == nil || old!.spotlightOn != d.spotlightOn || old!.clipHotOn != d.clipHotOn
+        if gates || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
-        if old == nil || old!.askOn != d.askOn || old!.askHotCode != d.askHotCode || old!.askHotMods != d.askHotMods
+        if gates || old!.askOn != d.askOn || old!.askHotCode != d.askHotCode || old!.askHotMods != d.askHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods { applyAsk() }
-        if old == nil || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
+        if gates || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods
             || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods { applyShotKey() }
         applyKeyMap()
@@ -4848,5 +4847,19 @@ extension NSAlert {
 final class WizardWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) {
         if styleMask.contains(.closable) { performClose(sender) } else { super.cancelOperation(sender) }
+    }
+}
+
+/// 快捷键真的在用吗：功能开着，而且没和排在前面、开着的功能设成同一个键（搜索 > 最近拷贝 > 截图 > 问 AI）
+extension SettingsData {
+    var clipKeyLive: Bool { clipHotOn && !(spotlightOn && clipHotCode == hotKeyCode && clipHotMods == hotKeyMods) }
+    var shotKeyLive: Bool {
+        shotOn && !(spotlightOn && shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
+            && !(clipKeyLive && shotHotCode == clipHotCode && shotHotMods == clipHotMods)
+    }
+    var askKeyLive: Bool {
+        askOn && !(spotlightOn && askHotCode == hotKeyCode && askHotMods == hotKeyMods)
+            && !(clipKeyLive && askHotCode == clipHotCode && askHotMods == clipHotMods)
+            && !(shotKeyLive && askHotCode == shotHotCode && askHotMods == shotHotMods)
     }
 }

@@ -1039,9 +1039,10 @@ final class KeyTap {
         let code = e.getIntegerValueField(.keyboardEventKeycode)
         let mods = f.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
         let isHot = code == s.hotCode && mods == s.hotFlags
-        let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !isHot
-        let isShot = s.shot && code == s.shotCode && mods == s.shotFlags && !isHot && !isClip
-        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !isHot && !isClip && !isShot
+        let hotOn = isHot && s.cmdSpace   // 搜索关着时它的快捷键不占位置，别的功能可以用同一个键
+        let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !hotOn
+        let isShot = s.shot && code == s.shotCode && mods == s.shotFlags && !hotOn && !isClip
+        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !hotOn && !isClip && !isShot
         let switching = s.switching || tabHeld
         // 正在截图（框选、编辑）：截图是前台的事，还没做完。⌘Tab 不切 App（系统的切换器也不给），
         // 打开搜索（系统聚焦的 ⌘空格 也一样）、最近拷贝、再按截图都不理
@@ -1140,7 +1141,7 @@ enum KeyRemap {
     /// 守护进程用：主程序意外退出时按设置还原
     static func restoreIfOn() {
         let d = AppSettings.shared.data
-        if d.keyMapOn && !d.keyMaps.isEmpty { set([], wait: true) }
+        if d.keyMaps.contains(where: { $0.from != $0.to }) { set([], wait: true) }   // 真改了键才还原，没改过的不碰系统的
     }
 
     /// 录键：先撤掉所有改键，按到的就是键盘上真正的那个键

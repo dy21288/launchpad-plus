@@ -10,7 +10,7 @@ struct SettingsData: Codable, Equatable {
     var didTakeOver = false      // 第一次运行时已经问过、替换过
     var switcherOn = true        // 代替系统的 ⌘Tab
     var spotlightOn = true       // 快捷键打开启动台+ 搜索（默认 ⌘空格，代替系统聚焦）
-    var keyMapOn = false         // 键盘映射：把键盘上的键换成别的键。默认关（2026-12-13 有用户反馈一装上大写锁定就变回车不好）：键盘原样，介绍页里拿「大写锁定 → 回车」当例子，打开开关才带上这一条
+    var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
     var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
     var hotKeyMods = 256         // 快捷键：修饰键（Carbon 写法，256 = ⌘）
@@ -22,7 +22,7 @@ struct SettingsData: Codable, Equatable {
     var searchOff: [String] = [] // ⌘空格 搜索里关掉的种类（SpotKind），新加的种类默认打开
     var searchHiddenApps: [String] = []   // 搜索时不显示的 App（按 App 身份记，没有身份的记路径）
     var searchHiddenExts: [String] = []   // 搜索时不显示的文件后缀（小写、不带点，比如 py）；默认一个都不屏蔽
-    var clipHotOn = true         // 快捷键直接打开「最近拷贝」
+    var clipHotOn = true         // 「最近拷贝」一直开着，没有开关（2026-12-13 我定的），只有快捷键能改；这一项永远是 true
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
     var clipHotMods = 2048       // 最近拷贝的快捷键：修饰键（Carbon 写法，2048 = ⌥）
     var askOn = false            // 问 AI（默认关：要先填自己的 AI 接口）：截图后点「问 ✦ AI」、搜索框里选「问 AI」
@@ -38,7 +38,7 @@ struct SettingsData: Codable, Equatable {
     static let pageRows = 5
 
     /// 打开键盘映射时带的示范那一条：大写锁定 → 回车（开关默认关着，不打开不生效）
-    static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000028)]
+    static let defaultKeyMaps = [KeyMap(from: KeyRemap.capsLock, to: KeyRemap.capsLock)]   // 摆一条不改的当起步，点右边那个键就能换
     static let maxKeyMaps = 5
 
     private enum OldKeys: String, CodingKey { case capsOn, capsTo, pageCols, pageRows }
@@ -57,8 +57,11 @@ struct SettingsData: Codable, Equatable {
         let old = try d.container(keyedBy: OldKeys.self)
         if !c.contains(.keyMaps), let on = try old.decodeIfPresent(Bool.self, forKey: .capsOn) {
             keyMapOn = on
-            keyMaps = [KeyMap(from: KeyRemap.capsLock, to: 0x700000000 + (try old.decodeIfPresent(Int.self, forKey: .capsTo) ?? 0x28))]
+            keyMaps = !on ? def.keyMaps : [KeyMap(from: KeyRemap.capsLock, to: 0x700000000 + (try old.decodeIfPresent(Int.self, forKey: .capsTo) ?? 0x28))]
         }
+        // 以前有开关：关着的人键盘要保持原样，列表换回那条不改的；之后一律算开着
+        if !keyMapOn { keyMaps = def.keyMaps }
+        keyMapOn = true
         hotKeyCode = try c.decodeIfPresent(Int.self, forKey: .hotKeyCode) ?? def.hotKeyCode
         hotKeyMods = try c.decodeIfPresent(Int.self, forKey: .hotKeyMods) ?? def.hotKeyMods
         askedPermissions = try c.decodeIfPresent(Bool.self, forKey: .askedPermissions) ?? def.askedPermissions
@@ -69,7 +72,7 @@ struct SettingsData: Codable, Equatable {
         searchOff = (try c.decodeIfPresent([String].self, forKey: .searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
         searchHiddenApps = try c.decodeIfPresent([String].self, forKey: .searchHiddenApps) ?? def.searchHiddenApps
         searchHiddenExts = try c.decodeIfPresent([String].self, forKey: .searchHiddenExts) ?? def.searchHiddenExts
-        clipHotOn = try c.decodeIfPresent(Bool.self, forKey: .clipHotOn) ?? def.clipHotOn
+        clipHotOn = true   // 以前有开关时关过的、备份里关着的，都算开着
         clipHotCode = try c.decodeIfPresent(Int.self, forKey: .clipHotCode) ?? def.clipHotCode
         clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
         askOn = try c.decodeIfPresent(Bool.self, forKey: .askOn) ?? def.askOn
@@ -209,6 +212,7 @@ struct KeyMapEditor: View {
     private enum Rec: Equatable { case from, fromOf(Int), to(Int) }   // 正在录：新加的键 / 某条换成别的键 / 某个键换成什么
     @State private var rec: Rec?
     @State private var monitor: Any?
+    @State private var half: Int?   // 点「添加…」刚加上、还没选换成什么的那条
 
     var body: some View {
         ForEach(settings.data.keyMaps, id: \.from) { m in
@@ -274,7 +278,7 @@ struct KeyMapEditor: View {
         switch r {
         case .from:
             // 已经改过的键：直接接着改它换成什么
-            if !d.keyMaps.contains(where: { $0.from == hid }) { d.keyMaps.append(KeyMap(from: hid, to: hid)) }
+            if !d.keyMaps.contains(where: { $0.from == hid }) { d.keyMaps.append(KeyMap(from: hid, to: hid)); half = hid }
             rec = .to(hid)
             settings.data = d   // 录键中不会真的去改，录完才生效
             return
@@ -286,8 +290,8 @@ struct KeyMapEditor: View {
             }
         case .to(let from):
             if let i = d.keyMaps.firstIndex(where: { $0.from == from }) { d.keyMaps[i].to = hid }
+            half = nil   // 选完了：换成自己也留着（= 不改）
         }
-        d.keyMaps.removeAll { $0.from == $0.to }   // 换成自己 = 不改
         stop()
         settings.data = d
     }
@@ -304,7 +308,8 @@ struct KeyMapEditor: View {
         rec = nil
         KeyTap.shared.recording = false
         // 中途取消的半条（还没选换成什么）不留
-        if settings.data.keyMaps.contains(where: { $0.from == $0.to }) { settings.data.keyMaps.removeAll { $0.from == $0.to } }
+        if let h = half { settings.data.keyMaps.removeAll { $0.from == h && $0.to == h } }
+        half = nil
         KeyRemap.endRecording()
         KeyRemap.apply(settings.data.keyMapOn, settings.data.keyMaps)
     }
@@ -685,16 +690,13 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: $settings.data.clipHotOn) {
+                LabeledContent {
+                    HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: optionKey)
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("最近拷贝", "Recent Copies", "Copias recientes", "النسخ الأخيرة"))
                         Text(L("空格预览，回车拷贝，按 1～9 直接拷第几条", "Space previews, Return copies, 1–9 copies that one right away", "Espacio previsualiza, Retorno copia y 1–9 copia esa directamente", "المسافة للمعاينة، وزر الرجوع للنسخ، و\u{2066}1–9\u{2069} لنسخ ذلك العنصر مباشرة"))
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                if settings.data.clipHotOn {
-                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
-                        HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: optionKey)
                     }
                 }
                 Toggle(isOn: $settings.data.shotOn) {
@@ -719,20 +721,13 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                // 打开时列表是空的（以前全删了）：补上示范的那条「大写锁定 → 回车」
-                Toggle(isOn: Binding(get: { settings.data.keyMapOn }, set: { on in
-                    var d = settings.data
-                    d.keyMapOn = on
-                    if on && d.keyMaps.isEmpty { d.keyMaps = SettingsData.defaultKeyMaps }
-                    settings.data = d
-                })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
-                        Text(L("把键换成别的键，所有键盘、输密码时都有效", "Turn keys into other keys, on every keyboard and even in password fields", "Convierte unas teclas en otras, en todos los teclados e incluso en contraseñas", "حوّل المفاتيح إلى مفاتيح أخرى، على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
+                // 没有开关：一条「换成它自己」就是不改
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
+                    Text(L("把一个键换成别的键，比如大写锁定换成回车；所有键盘、输密码时都有效", "Turn a key into another key, such as Caps Lock into Return; works on every keyboard and even in password fields", "Convierte una tecla en otra, por ejemplo Bloq Mayús en Retorno; funciona en todos los teclados e incluso en contraseñas", "حوّل مفتاحًا إلى مفتاح آخر، مثل Caps Lock إلى Return؛ يعمل على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور"))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                if settings.data.keyMapOn { KeyMapEditor(settings: settings) }
+                KeyMapEditor(settings: settings)
             } header: {
                 Text(L("代替系统自带的", "Replace System Features", "Sustituir funciones del sistema", "استبدال ميزات النظام"))
             } footer: {

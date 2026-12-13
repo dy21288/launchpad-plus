@@ -2347,6 +2347,7 @@ enum AskApp {
         }
         job += 1
         let mine = job
+        let stamp = pb.changeCount   // 等 App 出来的这一两秒里人又拷了别的：不贴了，免得把别的东西发给 AI
         let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.id).isEmpty
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
@@ -2358,10 +2359,12 @@ enum AskApp {
                     // 刚打开的 App 窗口出来了输入框还要一会儿才能用
                     DispatchQueue.main.asyncAfter(deadline: .now() + (wasRunning ? 0.45 : 2.0)) {
                         guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id else { return }
+                        guard NSPasteboard.general.changeCount == stamp else { Store.log("问 AI：等 App 出来时剪贴板换了内容，没有替人粘贴"); return }
                         key(9, .maskCommand)   // ⌘V
                         guard png == nil else { return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id else { return }
+                            guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id,
+                                  NSPasteboard.general.changeCount == stamp else { return }
                             key(36, [])        // 回车
                         }
                     }

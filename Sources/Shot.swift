@@ -286,6 +286,7 @@ final class Shot: NSObject {
     /// 拷贝到剪贴板（PNG + TIFF），存一份进「下载」里的「截图」文件夹；不弹提示（2026-12-12 我定的：截图不是什么新功能，用不着提醒）
     static func copyAndSave(_ out: CGImage, scale: CGFloat) {
         // 编码、写文件放后台（整屏的大图要零点几秒），好了回主线程放剪贴板
+        let stamp = NSPasteboard.general.changeCount   // 这零点几秒里人又拷了别的：截图只存文件，不盖掉刚拷的
         DispatchQueue.global(qos: .userInitiated).async {
             let png = png(out, dpi: 72 * scale)
             let tiff = NSBitmapImageRep(cgImage: out).tiffRepresentation(using: .lzw, factor: 0)
@@ -295,6 +296,7 @@ final class Shot: NSObject {
             DispatchQueue.main.async {
                 guard let png else { Store.log("截图：生成图片失败"); return }
                 let pb = NSPasteboard.general
+                guard pb.changeCount == stamp else { Store.log("截图：出图时剪贴板换了内容，没有放进剪贴板（文件照存）"); return }
                 pb.clearContents()
                 let item = NSPasteboardItem()
                 item.setData(png, forType: .png)

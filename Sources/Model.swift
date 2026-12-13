@@ -201,6 +201,9 @@ struct Ghost {
     var folderID: String?
     var folderIndex: Int
     var bundleID: String?
+    // 文件夹里只有两个 App 时走了一个，文件夹会拆掉：记下文件夹名字和另一个 App，它回来时把文件夹合回去
+    var folderName: String? = nil
+    var mate: String? = nil
 }
 
 enum LayoutStore {
@@ -223,7 +226,8 @@ enum LayoutStore {
         for (k, v) in obj["ghosts"] as? [String: [String: Any]] ?? [:] {
             ghosts[ex(k)] = Ghost(page: v["page"] as? Int ?? 0, index: v["index"] as? Int ?? 0,
                                   folderID: v["folder"] as? String, folderIndex: v["folderIndex"] as? Int ?? 0,
-                                  bundleID: v["bundle"] as? String)
+                                  bundleID: v["bundle"] as? String,
+                                  folderName: v["folderName"] as? String, mate: (v["mate"] as? String).map(ex))
         }
         let fresh = Set((obj["fresh"] as? [String] ?? []).map(ex))
         var mtimes: [String: Double] = [:]
@@ -246,6 +250,8 @@ enum LayoutStore {
             var d: [String: Any] = ["page": v.page, "index": v.index, "folderIndex": v.folderIndex]
             if let f = v.folderID { d["folder"] = f }
             if let b = v.bundleID { d["bundle"] = b }
+            if let n = v.folderName { d["folderName"] = n }
+            if let m = v.mate { d["mate"] = ab(m) }
             g[ab(k)] = d
         }
         var mt: [String: Double] = [:]

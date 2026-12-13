@@ -376,11 +376,17 @@ enum Updater {
         guard rename(installed.path, old.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         guard rename(new.path, installed.path) == 0 else {
             let e2 = errno
-            if rename(old.path, installed.path) != 0 { Store.log("自动更新：新版本没放进去，旧版本也没能挪回原位，它现在在 \(old.path)") }
+            if rename(old.path, installed.path) != 0 {
+                Store.log("自动更新：新版本没放进去，旧版本也没能挪回原位，它现在在 \(old.path)")
+                throw Stranded(old: old, code: Int(e2))
+            }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(e2))
         }
         return old
     }
+
+    /// 两步都没成：旧版本留在临时文件夹里，这个文件夹不能清
+    struct Stranded: Error { let old: URL; let code: Int }
 
     // MARK: 换好以后
 
@@ -598,6 +604,7 @@ private final class UpdateJob: NSObject, URLSessionDownloadDelegate {
         let staging: URL
         do { staging = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: installed, create: true) }
         catch { throw Failure.install("建不了临时文件夹：\(error.localizedDescription)") }
+        var keepStaging = false   // 旧版本还躺在里面时不清
         do {
             let unpack = staging.appendingPathComponent("new")
             do { try fm.createDirectory(at: unpack, withIntermediateDirectories: true) }
@@ -610,6 +617,11 @@ private final class UpdateJob: NSObject, URLSessionDownloadDelegate {
             Updater.clearQuarantine(apps[0])
             let old: URL
             do { old = try Updater.swap(new: apps[0], installed: installed, spare: staging.appendingPathComponent("old")) }
+            catch let s as Updater.Stranded {
+                keepStaging = true
+                NSWorkspace.shared.activateFileViewerSelecting([s.old])   // 让人看得到它在哪，拖回「应用程序」就行
+                throw Failure.install("新版本没放进去，旧版本也没能挪回「应用程序」（\(s.code)）。旧版本在 \(s.old.path)，请把它拖回「应用程序」")
+            }
             catch { throw Failure.install("换不掉 \(installed.path) 里的旧版本：\(error.localizedDescription)") }
             Updater.save(Updater.Pending(version: release.version, from: Controller.version, app: installed.path, backup: old.path,
                                          staging: staging.path, at: Date()))
@@ -617,7 +629,7 @@ private final class UpdateJob: NSObject, URLSessionDownloadDelegate {
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: installed.path)
             LSRegisterURL(installed as CFURL, true)
         } catch {
-            try? fm.removeItem(at: staging)
+            if !keepStaging { try? fm.removeItem(at: staging) }
             throw error
         }
     }
