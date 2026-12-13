@@ -1050,6 +1050,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             case let t? where t.hasPrefix("updatenotes"):   // updatenotes:2.6.5 = 看「有新版本」提示长什么样（当作现在用的是 2.6.5，8 秒后自己关）
                 let v = t.dropFirst(11).trimmingCharacters(in: CharacterSet(charactersIn: ": "))
                 Updater.preview(as: v.isEmpty ? Controller.version : v)
+            case let t? where t.hasPrefix("remote"):   // remote = 现在算不算正在操作远程 / 虚拟机，写进日志；remote:进程号:x,y:1 = 假设鼠标在 (x,y)、点进去过（1），在不在这个进程的窗口里
+                Store.log("测试：" + KeyTap.shared.remoteTest(String(t.dropFirst(6))))
             // 量掉帧用：翻页、抖动、关文件夹、模拟捏合打开（和触控板一样每 8 毫秒报一次手指位置）
             case let t? where t.hasPrefix("dragtest:"):   // dragtest:1,2,3:0 = 这一页选中第 1、2、3 个，按住第一个拖到第 0 格的图标上停一下再松手，过程写进临时文件夹的 qdt-drag.txt
                 self.testDrag(String(t.dropFirst(9)))
@@ -2333,9 +2335,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             gestureUsed = true   // 抬手后才重新判断
             return
         }
-        // 正在操作远程 / 虚拟机（鼠标点进过它的窗口），或者远程 / 虚拟机全屏在前台：这一下手势整段不管，
-        // 这边不开启动台、不放程序坞。远程软件一般不转发触控板手势，键盘（⌘空格、⌘Tab）点进去后照样交给那边
-        if interactive == nil && !visible && !gestureUsed && (KeyTap.shared.inRemote || KeyTap.shared.remoteFullScreenFront) {
+        // 鼠标在远程 / 虚拟机全屏的画面里（前台是它）：这一下手势整段不管，这边不开启动台、不放程序坞。
+        // 鼠标移到别的屏幕、滑到别的桌面就照常开（鼠标在哪就归哪）；窗口模式下手势一直照常
+        if interactive == nil && !visible && !gestureUsed && KeyTap.shared.inRemote {
             gestureUsed = true   // 抬手后才重新判断
             return
         }
@@ -3734,7 +3736,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, self.settings.data.spotlightOn else { return }
                 if inRemote { HotKeys.unregister(130) } else { self.registerSpaceKey() }
             }
-            if KeyTap.shared.inRemote { HotKeys.unregister(130) }
+            if KeyTap.shared.remoteEngaged { HotKeys.unregister(130) }
         } else {
             KeyTap.shared.onRemoteChange["spotlight"] = nil
             HotKeys.unregister(130)
@@ -3763,7 +3765,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, self.settings.data.clipHotOn else { return }
                 if inRemote { HotKeys.unregister(131) } else { self.registerClipKey() }
             }
-            if KeyTap.shared.inRemote { HotKeys.unregister(131) }
+            if KeyTap.shared.remoteEngaged { HotKeys.unregister(131) }
         } else {
             KeyTap.shared.onRemoteChange["clip"] = nil
             HotKeys.unregister(131)
@@ -3799,7 +3801,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, self.settings.data.askOn else { return }
                 if inRemote { HotKeys.unregister(132) } else { self.registerAskKey() }
             }
-            if KeyTap.shared.inRemote { HotKeys.unregister(132) }
+            if KeyTap.shared.remoteEngaged { HotKeys.unregister(132) }
         } else {
             KeyTap.shared.onRemoteChange["ask"] = nil
             HotKeys.unregister(132)
@@ -3837,7 +3839,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, self.settings.data.shotOn else { return }
                 if inRemote { HotKeys.unregister(133) } else { self.registerShotKey() }
             }
-            if KeyTap.shared.inRemote { HotKeys.unregister(133) }
+            if KeyTap.shared.remoteEngaged { HotKeys.unregister(133) }
         } else {
             KeyTap.shared.onRemoteChange["shot"] = nil
             HotKeys.unregister(133)

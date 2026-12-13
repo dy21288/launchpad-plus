@@ -736,8 +736,8 @@ struct SettingsPaneView: View {
             } header: {
                 Text(L("代替系统自带的", "Replace System Features", "Sustituir funciones del sistema", "استبدال ميزات النظام"))
             } footer: {
-                Text(L("远程控制、虚拟机全屏时（或在它的窗口里点一下），快捷键和 ⌘Tab 就交给那台电脑。",
-                       "When a remote-control or VM app is full screen (or after you click in its window), the shortcut and ⌘Tab go to that computer.", "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), el atajo y ⌘Tab van a ese ordenador.", "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، يذهب الاختصار و\u{2066}⌘Tab\u{2069} إلى ذلك الكمبيوتر."))
+                Text(L("远程控制、虚拟机全屏时（或在它的窗口里点一下），快捷键和 ⌘Tab 就交给那台电脑；鼠标移出它的窗口、滑到别的桌面就回到这台。",
+                       "When a remote-control or VM app is full screen (or after you click in its window), the shortcut and ⌘Tab go to that computer; move the pointer out of its window, or swipe to another desktop, and they come back to this Mac.", "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), el atajo y ⌘Tab van a ese ordenador; al sacar el puntero de su ventana o deslizar a otro escritorio, vuelven a este Mac.", "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، يذهب الاختصار و\u{2066}⌘Tab\u{2069} إلى ذلك الكمبيوتر؛ وعند إخراج المؤشر من نافذته أو التمرير إلى مكتب آخر يعودان إلى هذا الـ Mac."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {

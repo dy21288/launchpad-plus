@@ -212,7 +212,7 @@ final class Switcher {
             guard let self, self.running else { return }
             if inRemote { self.unregisterTabKeys() } else { self.registerTabKeys() }
         }
-        if KeyTap.shared.inRemote { unregisterTabKeys() }
+        if KeyTap.shared.remoteEngaged { unregisterTabKeys() }
         // 有「辅助功能」权限时，在系统最底层接 ⌘Tab：远程控制、虚拟机这类会拦快捷键的 App 在前台时也能切回来
         KeyTap.shared.onCmdTab = { [weak self] d in self?.press(d) }
         KeyTap.shared.onCmdDown = { [weak self] in self?.prefetch() }
@@ -761,22 +761,29 @@ final class Switcher {
 // MARK: - 底层按键：在系统最底层接住 ⌘Tab / ⌘空格（要「辅助功能」权限）
 
 /// 在系统底层接 ⌘Tab / ⌘空格，响应更快、更稳。
-/// 远程控制（UU远程等）、虚拟机全屏在前台，或者用鼠标点进过它的窗口：⌘Tab、⌘空格 原样放过去，给被控的那台电脑用。
-/// 窗口模式下只是切过去、还没点进去时照常由启动台+ 处理，还能 ⌘Tab 切回别的 App；全屏的用四指 / 五指滑走就出来了
+/// 远程控制（UU远程等）、虚拟机：鼠标在哪就归哪。前台是它，鼠标也正在它的窗口里（它全屏着，或者用鼠标点进过它的窗口）：
+/// ⌘Tab、⌘空格 这些原样放过去，给被控的那台电脑用；鼠标移出它的窗口、滑到别的桌面，马上回到这台电脑。
+/// 手势只在它全屏、鼠标在它画面里时不管（见 inRemote）。
+/// 窗口模式下只是切过去、还没点进去时照常由启动台+ 处理，还能 ⌘Tab 切回别的 App
 final class KeyTap {
     static let shared = KeyTap()
 
-    /// 点进去了的远程 / 虚拟机 App；前台一换成别的 App 就作废，下次切回来要再点一下
-    private var armedPid: pid_t = 0
+    /// 点进去了的远程 / 虚拟机 App；前台一换成别的 App、换了桌面就作废，下次回来要再点一下
+    private var armedPid: pid_t = 0 { didSet { if armedPid != oldValue { sync() } } }
+    /// 前台的远程 / 虚拟机 App（前台不是这类 App 就是 0）：钩子线程拿它去看鼠标在不在它的窗口里
+    private var frontRemote: pid_t = 0 { didSet { if frontRemote != oldValue { sync() } } }
 
-    /// 「点进去了」变了就通知：进去时 ⌘Tab、⌘空格 的备用快捷键要撤掉（不然照样被这边截走，那边收不到），出来再装回
+    /// 「远程 / 虚拟机接着键盘」变了就通知（前台是它，全屏着或点进去过，不看鼠标在哪）：
+    /// 接着时 ⌘Tab、⌘空格 的备用快捷键要撤掉（不然照样被这边截走，那边收不到），出来再装回
     var onRemoteChange: [String: (Bool) -> Void] = [:]
-    private var wasInRemote = false
+    private var wasEngaged = false
     private func remoteMaybeChanged() {
-        let now = inRemote
-        guard now != wasInRemote else { return }
-        wasInRemote = now
-        sync()
+        var pid: pid_t = 0
+        if let app = NSWorkspace.shared.frontmostApplication, isRemote(app) { pid = app.processIdentifier }
+        frontRemote = pid
+        let now = remoteEngaged
+        guard now != wasEngaged else { return }
+        wasEngaged = now
         for f in onRemoteChange.values { f(now) }
     }
 
@@ -786,8 +793,9 @@ final class KeyTap {
             if a.processIdentifier != self.armedPid { self.armedPid = 0 }
             self.recheckSoon()
         }
-        // 切桌面、进出全屏：全屏动画要一会儿，过一下再看
+        // 切桌面、进出全屏：点进去过的作废（滑到别的桌面，那边剩下的只是它的列表窗口）；全屏动画要一会儿，过一下再看
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.armedPid = 0
             self?.recheckSoon()
         }
         NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
@@ -795,7 +803,7 @@ final class KeyTap {
         }
     }
 
-    /// 心跳每秒调一次：钩子线程用的「是不是在操作远程」跟上（比如远程 App 自己进了全屏）
+    /// 心跳每秒调一次：前台是不是远程 App、备用快捷键撤不撤跟上（比如远程 App 自己进了全屏）
     func refreshRemote() { remoteMaybeChanged() }
 
     private func recheckSoon() {
@@ -815,20 +823,79 @@ final class KeyTap {
         }
     }
 
-    /// 正在操作远程 / 虚拟机：前台是它，而且全屏着，或者用鼠标点进过它的窗口
-    var inRemote: Bool {
+    /// 远程 / 虚拟机接着键盘：前台是它，而且全屏着，或者用鼠标点进过它的窗口（不看鼠标现在在哪）。备用快捷键撤不撤看它
+    var remoteEngaged: Bool {
         guard let app = NSWorkspace.shared.frontmostApplication, isRemote(app) else { return false }
         return app.processIdentifier == armedPid || remoteFullScreenFront
     }
 
+    /// 鼠标正在远程 / 虚拟机全屏的画面里（前台是它）：手势看它，这一下不管。鼠标移到别的屏幕、滑到别的桌面就照常。
+    /// 窗口模式下手势一直归这台电脑（点进去过也一样：桌面就在眼前，捏合打开启动台是自然的）；按键在钩子线程上自己查
+    var inRemote: Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication, isRemote(app) else { return false }
+        let pid = app.processIdentifier
+        let now = DispatchTime.now().uptimeNanoseconds
+        // 手势一秒报上百次：刚查过的直接用，不用每次都列一遍窗口
+        if let c = lastPointerCheck, c.pid == pid, now &- c.at < 150_000_000 { return c.result }
+        let r = Self.pointerInRemote(pid: pid, armed: false, at: pointer)
+        lastPointerCheck = (pid, now, r)
+        return r
+    }
+    private var lastPointerCheck: (pid: pid_t, at: UInt64, result: Bool)?
+
+    /// 鼠标现在在哪（从屏幕左上角起算，和系统窗口列表、按键事件里的位置同一套）
+    private var pointer: CGPoint {
+        let m = NSEvent.mouseLocation
+        return CGPoint(x: m.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - m.y)
+    }
+
+    /// 鼠标（p）是不是在 pid 这个远程 / 虚拟机 App 的窗口里：点进去过（armed）的，它的哪个窗口都算；
+    /// 没点进去过的，要它正全屏着（有铺满整块屏幕的窗口）。只看系统的窗口列表，钩子线程、主线程都能调
+    static func pointerInRemote(pid: pid_t, armed: Bool, at p: CGPoint) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        var n: UInt32 = 0
+        CGGetActiveDisplayList(16, &ids, &n)
+        let screens = ids.prefix(Int(n)).map { CGDisplayBounds($0) }
+        func fills(_ r: CGRect) -> Bool { screens.contains { abs($0.width - r.width) < 2 && abs($0.height - r.height) < 2 } }
+        let me = getpid()
+        var full = armed
+        var top: pid_t?   // 鼠标底下最上面那个窗口是谁的
+        for w in list {
+            guard let owner = w[kCGWindowOwnerPID as String] as? pid_t, owner != me,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { continue }
+            // 只看普通窗口那一层：系统的鼠标指针、菜单栏、程序坞盖在上面的整屏透明层都排在窗口列表最前面，不能算「挡在上面」
+            guard (w[kCGWindowLayer as String] as? Int ?? 0) == 0 else { continue }
+            if owner == pid, fills(r) { full = true }
+            if top == nil, r.contains(p), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 { top = owner }
+        }
+        return full && top == pid
+    }
+
+    /// 测试用（通知 remote）：现在的判断写成一句；带「:进程号:x,y:1」就按假设的鼠标位置、点没点进去过来算
+    func remoteTest(_ arg: String) -> String {
+        let parts = arg.split(separator: ":").map(String.init)
+        if parts.count >= 2, let pid = pid_t(parts[0]) {
+            let xy = parts[1].split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2 else { return "远程：位置写成 x,y" }
+            let armed = parts.count > 2 && parts[2] == "1"
+            let hit = Self.pointerInRemote(pid: pid, armed: armed, at: CGPoint(x: xy[0], y: xy[1]))
+            return "远程：进程 \(pid)，鼠标假设在 (\(Int(xy[0])),\(Int(xy[1])))\(armed ? "，点进去过" : "") → \(hit ? "在它的窗口里" : "不在")"
+        }
+        let p = pointer
+        let keys = frontRemote != 0 && Self.pointerInRemote(pid: frontRemote, armed: frontRemote == armedPid, at: p)
+        return "远程：前台的远程 App \(frontRemote)，点进去过的 \(armedPid)，备用快捷键撤掉 \(remoteEngaged)，鼠标 (\(Int(p.x)),\(Int(p.y)))：按键交给它 \(keys)，手势交给它 \(inRemote)"
+    }
+
     /// 点到的是远程 / 虚拟机 App 的窗口，就算点进去了
     private func clicked() {
-        let m = NSEvent.mouseLocation
-        let p = CGPoint(x: m.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - m.y)
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let p = pointer
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let me = ProcessInfo.processInfo.processIdentifier
         for w in list {
-            guard let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd), r.contains(p),
+            // 只看普通窗口那一层（系统的鼠标指针、菜单栏、程序坞的透明层排在最前面，不是点到的东西）
+            guard (w[kCGWindowLayer as String] as? Int ?? 0) == 0,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd), r.contains(p),
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01, (w[kCGWindowOwnerPID as String] as? pid_t) != me else { continue }
             if let pid = w[kCGWindowOwnerPID as String] as? pid_t, let app = NSRunningApplication(processIdentifier: pid), isRemote(app) {
                 armedPid = pid
@@ -868,7 +935,8 @@ final class KeyTap {
         var clipCode: Int64 = 9, clipFlags: CGEventFlags = .maskAlternate
         var shotCode: Int64 = 20, shotFlags: CGEventFlags = [.maskShift, .maskCommand], shot = false, shotSystem: Int32?
         var askCode: Int64 = 19, askFlags: CGEventFlags = [.maskShift, .maskCommand], ask = false
-        var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, remote = false, shotBusy = false
+        var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, shotBusy = false
+        var remotePid: pid_t = 0, remoteArmed = false   // 前台的远程 / 虚拟机 App（没有是 0）、点没点进去过
     }
     private var snap = Snap()                // 主线程改设置时更新，钩子线程读
     private let snapLock = NSLock()
@@ -881,9 +949,14 @@ final class KeyTap {
         snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags,
                     shotCode: shotCode, shotFlags: shotFlags, shot: onShot != nil, shotSystem: shotSystem,
                     askCode: askCode, askFlags: askFlags, ask: onAsk != nil, recording: recording,
-                    switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil, remote: wasInRemote,
-                    shotBusy: shotBusy)
+                    switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil,
+                    shotBusy: shotBusy, remotePid: frontRemote, remoteArmed: frontRemote != 0 && frontRemote == armedPid)
         snapLock.unlock()
+    }
+
+    /// 钩子线程上现查：按这一下时是不是正在操作远程 / 虚拟机（前台是它，鼠标也在它的窗口里）
+    private func remoteNow(_ s: Snap, _ e: CGEvent) -> Bool {
+        s.remotePid != 0 && Self.pointerInRemote(pid: s.remotePid, armed: s.remoteArmed, at: CGEvent(source: nil)?.location ?? e.location)
     }
 
     /// 没权限时每 5 秒再试一次：在系统设置里打开「辅助功能」后自动生效
@@ -958,7 +1031,7 @@ final class KeyTap {
             // ⌘Tab 切换中松开 ⌘：马上告诉主线程切过去（不用等每 1/120 秒查一次）
             if !cmd && cmdDown && (s.switching || tabHeld) { perform { KeyTap.shared.onCmdUp?() } }
             if !cmd { tabHeld = false }
-            if cmd && !cmdDown && s.cmdTab && !s.recording && !s.remote && !s.shotBusy { perform { KeyTap.shared.onCmdDown?() } }
+            if cmd && !cmdDown && s.cmdTab && !s.recording && !s.shotBusy && !remoteNow(s, e) { perform { KeyTap.shared.onCmdDown?() } }
             cmdDown = cmd
             return pass
         }
@@ -976,8 +1049,8 @@ final class KeyTap {
             swallowUp.insert(code)
             return nil
         }
-        // 正在操作远程控制 / 虚拟机（全屏或点进去过）：快捷键交给它（发给被控的电脑），启动台+ 不管
-        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.shot || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk, !switching, s.remote {
+        // 正在操作远程控制 / 虚拟机（前台是它，鼠标在它全屏的画面里或点进去过的窗口里）：快捷键交给它（发给被控的电脑），启动台+ 不管
+        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.shot || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk, !switching, remoteNow(s, e) {
             return pass
         }
         // 一直按着不放时系统会连发：只认按下的那一下（不然按住就一开一关来回闪）
