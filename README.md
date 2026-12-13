@@ -26,13 +26,9 @@
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center" valign="middle">
-      <img src="preview/settings.webp" width="100%" alt="设置 · Settings"><br>
+    <td colspan="2" align="center">
+      <img src="preview/settings.webp" width="50%" alt="设置 · Settings"><br>
       <sub><b>设置 · Settings</b></sub>
-    </td>
-    <td width="50%" align="center" valign="middle">
-      <img src="preview/menu.webp" width="332" alt="菜单栏菜单 · Menu bar menu"><br>
-      <sub><b>菜单栏菜单 · Menu bar menu</b></sub>
     </td>
   </tr>
 </table>
