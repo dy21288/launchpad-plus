@@ -14,17 +14,12 @@
   <sub><b>启动台 · Launchpad</b></sub>
 </p>
 
+<p align="center">
+  <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
+  <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
+</p>
+
 <table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
-      <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="preview/recent-copies-preview.webp" width="100%" alt="空格预览 · Preview with Space"><br>
-      <sub><b>预览</b>：按空格在右边看 · <b>Preview</b>: press Space</sub>
-    </td>
-  </tr>
   <tr>
     <td width="50%" align="center" valign="top">
       <img src="preview/settings.webp" width="100%" alt="通用设置 · General settings"><br>
