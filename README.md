@@ -20,6 +20,11 @@
 </p>
 
 <p align="center">
+  <img src="preview/cmdtab-preview.webp" width="100%" alt="⌘Tab 窗口预览 · ⌘Tab Window Previews"><br>
+  <sub><b>⌘Tab 窗口预览</b>：选到哪个 App，下面就显示它的窗口 · <b>⌘Tab window previews</b>: see the selected app's windows</sub>
+</p>
+
+<p align="center">
   <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
   <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
 </p>
@@ -33,7 +38,7 @@
 - **最近拷贝**：按 ⌥V 打开，空格在右边预览，回车或 ⌘C 拷贝选中的那一条，按 1～9 直接拷第几条；一次拷的好几个文件按 → 在右边拆开，一个个看、单独拷
 - **截图**：按 ⇧⌘4 框一块（触控板也能双指滑着框，不用按），或者点一下、直接回车截鼠标所在的窗口，在图上画：往右下拖是框，往别的方向拖是箭头，拐弯是弯箭头；触控板、触摸屏双指画箭头、画圈，来回搓打马赛克。右下角下面一排按钮从左往右是问 AI、置顶、换颜色（红、绿、蓝）、完成，也能按 ⌘1～⌘4（鼠标停在按钮上能看到）；回车、点 ✓ 或者在截图外面双击就拷贝好，也存一份进「下载」里的「截图」文件夹；编辑时双指轻点两下放大到 2 倍，细处好画，再点两下还原。
 - **问 AI**（默认关）：截图后点「问 ✦ AI」把画好的图带进来问，也能在搜索框里直接问，或者按 ⇧⌘2 框一块屏幕直接进小窗口问；能发图片、文字、代码、PDF、Word 文件，AI 写的文件一点就存下来；AI 服务自己填。也可以在设置里选交给本机装的 AI App（Claude、ChatGPT、Gemini、豆包、通义等，或者自己挑任意一个）：截图自动贴进它的对话框。搜索结果里选到「问 AI」，右边会列出本机能用的 AI，鼠标移过去或按 → 挑一个问，⌘↩ 设为默认
-- **⌘Tab**：只列有窗口的 App
+- **⌘Tab**：只列有窗口的 App，选到哪个就在下面预览它的窗口
 - **键盘映射**：任意键换成别的键
 - **随时还原**：退出启动台+ 就全部还给系统；不收集任何数据
 
@@ -50,7 +55,7 @@ Launchpad is back on your Mac, with ⌘Tab switching, ⌘Space search and screen
 - **Recent Copies**: ⌥V; Space to preview it alongside, Return or ⌘C to copy, 1–9 to copy that one right away; several files copied at once open on the right with →, to look at and copy one by one
 - **Screenshot**: ⇧⌘4, drag over an area (or slide two fingers on the trackpad), or click or press Return to capture the window under the pointer, and draw on it: drag down-right for a box, any other way for an arrow; with two fingers on the trackpad or touchscreen, draw arrows and circles, and scrub to pixelate. The buttons below are Ask AI, Pin, Color and Done, or ⌘1–⌘4 (rest the pointer on one to see); Return, ✓ or a double-click outside the shot copies it and saves a copy to the Screenshots folder in Downloads
 - **Ask AI** (off by default): after a screenshot, click Ask ✦ AI to ask about it; or ask right from the search field. Send images, text, code, PDF and Word files; save files the AI writes in one click; bring your own AI service. Or pick an AI app on your Mac in Settings (Claude, ChatGPT, Gemini, Doubao and others, or any app you choose): the screenshot is pasted straight into its chat
-- **⌘Tab**: only apps with windows
+- **⌘Tab**: only apps with windows, with previews of the selected app's windows
 - **Key mapping**: turn any key into another
 - Quit to undo everything. No data collection.
 

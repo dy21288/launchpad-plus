@@ -3989,7 +3989,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 第一次在「应用程序」里打开时问一下要不要替代系统启动台（装在别人电脑上也不会擅自改）
     /// 欢迎页：第一次装好打开时出来；replay = 设置 → 关于 里点「再看一次介绍」（开关马上生效，和设置里一样）；
     /// updated = 换了新版后打开（第一页是本次更新 news）。最后一页都是赞助
-    func showWelcome(replay: Bool, updated: String? = nil, news: [(title: String, items: [String])] = [], startPage: Int = 0) {
+    func showWelcome(replay: Bool, updated: String? = nil, news: [(title: String, items: [String])] = [], newsImage: NSImage? = nil, startPage: Int = 0) {
         hide(animated: false, deactivate: false)
         welcomeWindow?.close()
         if !replay { settings.data.seenVersion = Self.version }   // 新装看过欢迎页：下次打开不当成「刚更新」
@@ -3997,7 +3997,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let vis = (AnyScreen.get).visibleFrame.size
         let size = NSSize(width: 700, height: min(806, vis.height - 40))
         let hc = NSHostingController(rootView: WelcomeView(settings: settings, controller: self, firstRun: !replay,
-                                                           updated: updated, news: news, startPage: startPage))
+                                                           updated: updated, news: news, newsImage: newsImage, startPage: startPage))
         hc.sizingOptions = []
         // 第一次打开没有关闭按钮：要选「继续」或「全都不用」；再看一次可以直接关
         let w = WizardWindow(contentRect: NSRect(origin: .zero, size: size),
@@ -4127,9 +4127,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         whatsNewPending = true
         Updater.notes(for: Self.version) { [weak self] body in
             guard let self else { return }
-            self.whatsNewPending = false
             let news = Updater.whatsNew(body, after: since, zh: Lang.zh)
-            self.showWelcome(replay: true, updated: Self.version, news: since.isEmpty ? Array(news.prefix(1)) : news, startPage: startPage)
+            Updater.newsImage(body) { [weak self] image in   // 说明里带的图一起拿下来，放在本次更新上面
+                guard let self else { return }
+                self.whatsNewPending = false
+                self.showWelcome(replay: true, updated: Self.version, news: since.isEmpty ? Array(news.prefix(1)) : news, newsImage: image, startPage: startPage)
+            }
         }
     }
 

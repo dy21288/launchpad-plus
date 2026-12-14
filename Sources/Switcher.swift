@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 import Carbon
 import IOKit.hidsystem
+import ScreenCaptureKit
 
 // MARK: - 面板
 
@@ -132,6 +133,9 @@ final class Switcher {
     private var mouseStart = CGPoint.zero
     private var mouseLast = CGPoint.zero
     private var mouseWasDown = false
+    private let preview = SwitcherPreview()
+    private var frozen = false   // ⌘Tab 开着时按了截图：面板原样留着给它截，松 ⌘、按键、挪鼠标都不理，截好（或取消）再收
+    private var panelScreen: NSScreen?   // 面板这次开在哪块屏幕（鼠标所在的那块），预览跟着它
 
     // 快捷键编号
     private let kTab: UInt32 = 100, kShiftTab: UInt32 = 101
@@ -216,7 +220,7 @@ final class Switcher {
         // 有「辅助功能」权限时，在系统最底层接 ⌘Tab：远程控制、虚拟机这类会拦快捷键的 App 在前台时也能切回来
         KeyTap.shared.onCmdTab = { [weak self] d in self?.press(d) }
         KeyTap.shared.onCmdDown = { [weak self] in self?.prefetch() }
-        KeyTap.shared.onCmdUp = { [weak self] in if self?.active == true { self?.commit() } }
+        KeyTap.shared.onCmdUp = { [weak self] in if self?.active == true, self?.frozen == false { self?.commit() } }
         KeyTap.shared.whileSwitching = { [weak self] code, shift in self?.tapKey(code, shift) ?? false }
         KeyTap.shared.ensure()
         seedMRU()
@@ -414,6 +418,7 @@ final class Switcher {
     // MARK: 按键
 
     private func press(_ dir: Int) {
+        if frozen { return }
         tabDownAt = CACurrentMediaTime()
         lastRepeat = tabDownAt
         if active { move(dir); return }
@@ -450,7 +455,7 @@ final class Switcher {
     }
 
     private func tempKey(_ id: UInt32) {
-        guard active else { return }
+        guard active, !frozen else { return }
         switch id {
         case 110, 119:
             // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
@@ -572,6 +577,7 @@ final class Switcher {
     }
 
     private func tick() {
+        if frozen { return }
         let flags = CGEventSource.flagsState(.combinedSessionState).union(CGEventSource.flagsState(.hidSystemState))
         if !flags.contains(.maskCommand) { commit(); return }
         // 按住 Tab 不放：连续往后（或带 ⇧ 往前）；底层接管时系统的自动连按会直接送过来，不用自己算
@@ -594,6 +600,17 @@ final class Switcher {
         // 鼠标真动了（和上一帧比）才跟着选；停着不动时键盘说了算，不会被拽回鼠标下面那个
         let moved = hypot(p.x - mouseLast.x, p.y - mouseLast.y) > 0.5
         mouseLast = p
+        syncPreview()
+        // 预览里的窗口：鼠标移上去亮一下，点一下就切到这个窗口
+        let over = preview.hit(p)
+        if preview.model.hover != over { preview.model.hover = over }
+        if let over, down && !mouseWasDown, let it = current, preview.model.wins.indices.contains(over) {
+            let wid = preview.model.wins[over].id
+            finish()
+            Self.activate(it.app, restore: false)
+            Self.raise(wid, of: it.app)
+            return
+        }
         if f.contains(p) {
             if moved, hypot(p.x - mouseStart.x, p.y - mouseStart.y) > 2, let i = index(at: p) { model.selected = i }
             if down && !mouseWasDown, let i = index(at: p) {
@@ -619,7 +636,20 @@ final class Switcher {
         if let it { Self.activate(it.app) }
     }
 
+    /// 截图开始了：面板摆着的就原样定住，让它能被截进去；还没摆出来的直接作罢
+    func freezeForShot() {
+        guard active, !frozen else { return }
+        if shown { frozen = true } else { finish() }
+    }
+
+    /// 截好了（编辑界面已经盖上来）或者不截了：收起面板，不切 App
+    func thawAfterShot() {
+        guard frozen else { return }
+        finish()
+    }
+
     private func finish() {
+        frozen = false
         active = false
         KeyTap.shared.whileSwitchingActive = false
         poll?.invalidate()
@@ -634,6 +664,7 @@ final class Switcher {
 
     private func layoutPanel() {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? AnyScreen.get
+        panelScreen = screen
         let f = screen.frame
         let n = model.items.count
         // App 多了放不下就整体缩小（和系统一样一排放完），最宽占屏幕 90%
@@ -658,6 +689,16 @@ final class Switcher {
         panel.ignoresMouseEvents = false
         panel.orderFrontRegardless()
         fader.fade(to: 1, spring: 0.08)   // 按显示器最高刷新率逐帧淡入
+        syncPreview()
+        if AppSettings.shared.data.switcherPreview { preview.warm(model.items) }
+    }
+
+    /// 窗口预览跟着选中的 App 走：摆在面板下面、对着选中的图标
+    private func syncPreview() {
+        guard shown, AppSettings.shared.data.switcherPreview, let it = current else { preview.hide(); return }
+        let M = SwitcherMetrics(s: model.iconSize), g = glassFrame
+        let x = g.minX + M.side + (CGFloat(model.selected) + 0.5) * M.pitch
+        preview.show(it, under: g, centerX: x, screen: panelScreen ?? panel.screen ?? AnyScreen.get)
     }
 
 #if PERSONAL
@@ -679,6 +720,7 @@ final class Switcher {
     private func hidePanel() {
         guard shown else { return }
         shown = false
+        preview.hide()
         panel.ignoresMouseEvents = true
         fader.fade(to: 0, spring: 0.07) { [weak self] in   // 约 0.1 秒淡完，松手后面板不拖尾
             guard let self, !self.shown else { return }
@@ -753,6 +795,339 @@ final class Switcher {
     private static let dockNote: DockNote? = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_NOW)
         .flatMap { dlsym($0, "CoreDockSendNotification") }.map { unsafeBitCast($0, to: DockNote.self) }
     static func dock(_ name: String) { dockNote?(name as CFString, nil) }
+}
+
+// MARK: - 窗口预览：⌘Tab 选到哪个 App，面板下面就摆出它的窗口；松手就没了，平时不存在
+
+struct WinThumb: Identifiable {
+    let id: CGWindowID
+    let image: CGImage
+    let title: String
+    var aspect: CGFloat { CGFloat(image.width) / CGFloat(max(1, image.height)) }
+}
+
+final class PreviewModel: ObservableObject {
+    @Published var wins: [WinThumb] = []
+    @Published var hover: Int?
+    @Published var height: CGFloat = 150   // 缩略图多高
+}
+
+enum PreviewMetrics {
+    static let pad: CGFloat = 8, gap: CGFloat = 8, corner: CGFloat = 15, thumbCorner: CGFloat = 7   // 玻璃圆角 = 画面圆角 + 边框，同心
+    static let space: CGFloat = 6    // 和 ⌘Tab 面板隔多远：看得出是两块，又明显是一组
+    static let most = 8              // 最多摆几个窗口
+    /// 一个窗口占多宽：照窗口自己的长宽比，太扁太瘦的收一收
+    static func width(_ w: WinThumb, _ h: CGFloat) -> CGFloat { (h * min(2.4, max(0.55, w.aspect))).rounded() }
+    static func size(_ wins: [WinThumb], _ h: CGFloat, _ label: CGFloat) -> CGSize {
+        CGSize(width: wins.reduce(0) { $0 + width($1, h) } + gap * CGFloat(max(0, wins.count - 1)) + pad * 2,
+               height: pad + h + label + pad)
+    }
+}
+
+struct PreviewView: View {
+    @ObservedObject var m: PreviewModel
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        let dark = scheme == .dark
+        HStack(alignment: .top, spacing: PreviewMetrics.gap) {
+            ForEach(Array(m.wins.enumerated()), id: \.element.id) { i, w in
+                let bw = PreviewMetrics.width(w, m.height)
+                VStack(spacing: 0) {
+                    Image(decorative: w.image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: PreviewMetrics.thumbCorner, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: PreviewMetrics.thumbCorner, style: .continuous)
+                            .strokeBorder(dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12), lineWidth: 0.5))
+                        .frame(width: bw, height: m.height)
+                }
+                .background {
+                    if i == m.hover {   // 和 ⌘Tab 选中框同一种明暗
+                        RoundedRectangle(cornerRadius: PreviewMetrics.thumbCorner + 4, style: .continuous)
+                            .fill(Color(white: dark ? 65 / 255 : 1 - 57 / 255))
+                            .blendMode(dark ? .plusLighter : .plusDarker)
+                            .padding(-4)
+                    }
+                }
+            }
+        }
+        .padding(PreviewMetrics.pad)
+        .padding(SwitcherMetrics.margin)
+    }
+}
+
+final class SwitcherPreview {
+    let model = PreviewModel()
+    private var panel: SwitcherPanel!
+    private var glass: SwitcherGlass!
+    private lazy var fader = WindowFader(panel)
+    private var cache: [pid_t: [WinThumb]] = [:]   // 这一次按住 ⌘ 期间截过的
+    private var pid: pid_t = 0
+    private var anchor = NSRect.zero, centerX: CGFloat = 0
+    private var screen: NSScreen?
+    private var visible = false
+    // 面板一出来就在后台把每个 App 的窗口挨个截好，换到哪个都马上有；正选着的那个插队先截
+    private static let queue = DispatchQueue(label: "qdt.switcher.preview", qos: .userInteractive)
+    private static let lock = NSLock()
+    private static var todo: [NSRunningApplication] = []
+    private static var want: pid_t = 0
+    private static var session = 0     // 松手一次加一：上一次没截完的结果作废
+    private static var working = false
+
+    private func makePanel() {
+        panel = SwitcherPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 240),
+                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)))
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
+        let host = NSHostingView(rootView: AnyView(PreviewView(m: model).environment(\.layoutDirection, .leftToRight)))
+        host.userInterfaceLayoutDirection = .leftToRight
+        host.sizingOptions = []
+        let base = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 240))
+        let m = SwitcherMetrics.margin
+        glass = SwitcherGlass(frame: base.bounds.insetBy(dx: m, dy: m))
+        glass.cornerRadius = PreviewMetrics.corner
+        glass.autoresizingMask = [.width, .height]
+        host.frame = base.bounds
+        host.autoresizingMask = [.width, .height]
+        base.addSubview(glass)
+        base.addSubview(host)
+        panel.contentView = base
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+    }
+
+    /// 面板出来时调：把这些 App 排进队里先截着
+    func warm(_ items: [SwitchItem]) {
+        guard CGPreflightScreenCaptureAccess() else { return }
+        Self.lock.lock()
+        let queued = Set(Self.todo.map { $0.processIdentifier })
+        Self.todo += items.filter { cache[$0.id] == nil && !queued.contains($0.id) }.map { $0.app }
+        let start = !Self.working && !Self.todo.isEmpty
+        if start { Self.working = true }
+        Self.lock.unlock()
+        guard start else { return }
+        Self.queue.async { [weak self] in
+            while true {
+                Self.lock.lock()
+                guard !Self.todo.isEmpty else { Self.working = false; Self.lock.unlock(); return }
+                let session = Self.session   // 截的这会儿松手了（又按下一次）：这份结果不要
+                let i = Self.todo.firstIndex { $0.processIdentifier == Self.want } ?? 0
+                let app = Self.todo.remove(at: i)
+                Self.lock.unlock()
+                let wins = Switcher.thumbs(of: app), id = app.processIdentifier
+                DispatchQueue.main.async {
+                    Self.lock.lock(); let live = Self.session == session; Self.lock.unlock()
+                    guard let self, live else { return }
+                    self.cache[id] = wins
+                    if self.pid == id { self.present(wins) }
+                }
+            }
+        }
+    }
+
+    /// 选中的换了、面板挪了才动；没给「录屏与系统录音」权限就不出预览（不弹提示）
+    func show(_ it: SwitchItem, under g: NSRect, centerX x: CGFloat, screen s: NSScreen) {
+        if it.id == pid, g == anchor, x == centerX { return }
+        pid = it.id; anchor = g; centerX = x; screen = s
+        Self.lock.lock(); Self.want = it.id; Self.lock.unlock()
+        guard CGPreflightScreenCaptureAccess() else { return }
+        if let wins = cache[it.id] { present(wins); return }
+        conceal()      // 还没截到它：先收起，截好了自己会摆
+        warm([it])     // 不在队里（刚打开的 App）就补进去
+    }
+
+    private func present(_ all: [WinThumb]) {
+        guard !all.isEmpty, let s = screen else { conceal(); return }
+        if panel == nil { makePanel() }
+        let f = s.frame, maxW = f.width * 0.9
+        var wins = Array(all.prefix(PreviewMetrics.most))
+        let label: CGFloat = 0   // 不写窗口名字：上面图标下已经有 App 名字，这里只看画面（2026-12-15 我定的）
+        var h = min(180, max(110, (f.height * 0.17).rounded()))
+        // 一排放不下：先整体缩小，缩到头还放不下就少摆几个
+        while true {
+            let w = PreviewMetrics.size(wins, h, label).width
+            if w <= maxW { break }
+            if h > 84 { h = max(84, (h * maxW / w).rounded(.down) - 1) } else if wins.count > 1 { wins.removeLast() } else { break }
+        }
+        let size = PreviewMetrics.size(wins, h, label)
+        model.height = h
+        model.wins = wins
+        model.hover = nil
+        let x = min(max(centerX - size.width / 2, f.minX + 12), f.maxX - 12 - size.width)
+        let r = NSRect(x: x.rounded(), y: anchor.minY - PreviewMetrics.space - size.height, width: size.width, height: size.height)
+        panel.setFrame(r.insetBy(dx: -SwitcherMetrics.margin, dy: -SwitcherMetrics.margin), display: true)
+        visible = true
+        panel.ignoresMouseEvents = false
+        panel.orderFrontRegardless()
+        fader.fade(to: 1, spring: 0.08)
+    }
+
+    /// 先收起来（换了个 App、还没截好）
+    private func conceal() {
+        guard visible else { return }
+        visible = false
+        model.hover = nil
+        panel.ignoresMouseEvents = true
+        fader.fade(to: 0, spring: 0.07) { [weak self] in
+            guard let self, !self.visible else { return }
+            self.panel.orderOut(nil)
+        }
+    }
+
+    /// 松手、取消：收起来，截的图都扔掉
+    func hide() {
+        guard pid != 0 || visible else { return }
+        pid = 0
+        Self.lock.lock(); Self.want = 0; Self.todo = []; Self.session += 1; Self.lock.unlock()
+        cache = [:]
+        conceal()
+    }
+
+    /// 鼠标在预览里的第几个窗口上
+    func hit(_ p: CGPoint) -> Int? {
+        guard visible else { return nil }
+        let g = panel.frame.insetBy(dx: SwitcherMetrics.margin, dy: SwitcherMetrics.margin)
+        guard g.contains(p) else { return nil }
+        var x = g.minX + PreviewMetrics.pad - PreviewMetrics.gap / 2
+        for (i, w) in model.wins.enumerated() {
+            let bw = PreviewMetrics.width(w, model.height) + PreviewMetrics.gap
+            if p.x >= x && p.x < x + bw { return i }
+            x += bw
+        }
+        return nil
+    }
+}
+
+extension Switcher {
+    private typealias HWCapture = @convention(c) (Int32, UnsafeMutablePointer<UInt32>, UInt32, UInt32) -> Unmanaged<CFArray>?
+    private typealias AXGetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    /// 系统自己截单个窗口的办法（调度中心、程序坞缩略图用的）：别的桌面上的、缩到程序坞里的、隐藏起来的窗口都截得到
+    private static let hwCapture: HWCapture? = sky.flatMap { dlsym($0, "SLSHWCaptureWindowList") ?? dlsym($0, "CGSHWCaptureWindowList") }
+        .map { unsafeBitCast($0, to: HWCapture.self) }
+    private static let axGetWindow: AXGetWindow? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
+        .map { unsafeBitCast($0, to: AXGetWindow.self) }
+
+    /// 这个 App 的 AX 窗口和各自的窗口编号
+    private static func axWindows(_ pid: pid_t, timeout: Float) -> [(AXUIElement, CGWindowID)] {
+        guard AXIsProcessTrusted(), let axGetWindow else { return [] }
+        let ax = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(ax, timeout)
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(ax, kAXWindowsAttribute as CFString, &v) == .success, let wins = v as? [AXUIElement] else { return [] }
+        return wins.compactMap { w in
+            var id: CGWindowID = 0
+            return axGetWindow(w, &id) == .success && id != 0 ? (w, id) : nil
+        }
+    }
+
+    /// 这个 App 的窗口缩略图，从前到后；缩到程序坞里的、隐藏起来的排后面。在后台线程调
+    fileprivate static func thumbs(of app: NSRunningApplication) -> [WinThumb] {
+        let pid = app.processIdentifier
+        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var info: [CGWindowID: String] = [:]   // 像样的窗口和它的名字
+        var ids: [CGWindowID] = []
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0, (w[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  let n = w[kCGWindowNumber as String] as? Int,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd),
+                  r.width >= 100, r.height >= 50, (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { continue }
+            let id = CGWindowID(n)
+            info[id] = w[kCGWindowName as String] as? String ?? ""
+            if (w[kCGWindowIsOnscreen as String] as? Bool) == true { ids.append(id); continue }
+            guard let conn, let spaces, let orderedIn else { continue }
+            let c = conn()
+            var placed: UInt8 = 0
+            if orderedIn(c, UInt32(id), &placed) == 0, placed != 0,
+               let s = spaces(c, 7, [n] as CFArray)?.takeRetainedValue() as? [Any], !s.isEmpty { ids.append(id) }
+        }
+        // 缩到程序坞里的、整个 App 隐藏起来的：问 App 自己
+        for (w, id) in axWindows(pid, timeout: 0.15) where info[id] != nil && !ids.contains(id) {
+            var sub: CFTypeRef?, mini: CFTypeRef?
+            AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &mini)
+            AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &sub)
+            let normal = [kAXStandardWindowSubrole as String, kAXDialogSubrole as String].contains(sub as? String ?? "")
+            if (mini as? Bool) == true || (app.isHidden && normal) { ids.append(id) }
+        }
+        ids = Array(ids.prefix(PreviewMetrics.most))
+        guard !ids.isEmpty else { return [] }
+        let maxH = 360   // 缩略图最高 180 点，两倍屏正好
+        var shots: [CGWindowID: CGImage] = [:]
+        if let hwCapture, let conn {
+            let c = conn()
+            for id in ids {
+                var w = UInt32(id)
+                // 0x800 不按屏幕形状裁，0x200 按点截（缩略图用不着两倍）
+                guard let a = hwCapture(c, &w, 1, 0x800 | 0x200)?.takeRetainedValue() as? [AnyObject], let f = a.first,
+                      CFGetTypeID(f) == CGImage.typeID else { continue }
+                shots[id] = (f as! CGImage)
+            }
+        }
+        if shots.isEmpty { shots = sckShots(ids, maxH: maxH) }   // 系统那个办法用不了时走公开的截图接口
+        return ids.compactMap { id in
+            guard let img = shots[id], img.width > 8, img.height > 8 else { return nil }
+            return WinThumb(id: id, image: shrink(img, maxH: maxH), title: info[id] ?? "")
+        }
+    }
+
+    private static func sckShots(_ ids: [CGWindowID], maxH: Int) -> [CGWindowID: CGImage] {
+        var out: [CGWindowID: CGImage] = [:]
+        let lock = NSLock(), done = DispatchSemaphore(value: 0)
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { list, _ in
+            let wins = (list?.windows ?? []).filter { ids.contains($0.windowID) }
+            guard !wins.isEmpty else { done.signal(); return }
+            let group = DispatchGroup()
+            for w in wins {
+                let c = SCStreamConfiguration()
+                let k = min(1, CGFloat(maxH) / max(1, w.frame.height))
+                c.width = max(1, Int(w.frame.width * k))
+                c.height = max(1, Int(w.frame.height * k))
+                c.showsCursor = false
+                c.ignoreShadowsSingleWindow = true
+                group.enter()
+                SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: c) { img, _ in
+                    if let img { lock.lock(); out[w.windowID] = img; lock.unlock() }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .global()) { done.signal() }
+        }
+        _ = done.wait(timeout: .now() + 1)
+        lock.lock(); defer { lock.unlock() }
+        return out
+    }
+
+    private static func shrink(_ img: CGImage, maxH: Int) -> CGImage {
+        guard img.height > maxH else { return img }
+        let w = max(1, img.width * maxH / img.height)
+        guard let ctx = CGContext(data: nil, width: w, height: maxH, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: img.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return img }
+        ctx.interpolationQuality = .high
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: maxH))
+        return ctx.makeImage() ?? img
+    }
+
+    /// 把这个 App 的某一个窗口拿到最前面（在预览里点了它）；缩在程序坞里的先放出来
+    static func raise(_ wid: CGWindowID, of app: NSRunningApplication) {
+        let pid = app.processIdentifier
+        let go = {
+            guard let w = axWindows(pid, timeout: 0.2).first(where: { $0.1 == wid })?.0 else { return }
+            var mini: CFTypeRef?
+            AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &mini)
+            if (mini as? Bool) == true { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+            AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        go()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: go)   // App 到前台后会把自己原来的主窗口提上来：再提一次
+    }
 }
 
 // MARK: - 底层按键：在系统最底层接住 ⌘Tab / ⌘空格（要「辅助功能」权限）
@@ -1065,7 +1440,7 @@ final class KeyTap {
             if !repeated { perform { KeyTap.shared.onClip?() } }
             return nil
         }
-        if type == .keyDown, isShot, !switching {   // 截图的快捷键（可以自己设）
+        if type == .keyDown, isShot {   // 截图的快捷键（可以自己设）；⌘Tab 面板开着时也认：能把面板截下来
             // 主程序卡住、守护进程已经把系统截屏还回去了：交给系统
             if let id = s.shotSystem, Switcher.systemHas(id) { return pass }
             swallowUp.insert(code)

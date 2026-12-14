@@ -9,6 +9,7 @@ struct SettingsData: Codable, Equatable {
     var replaceSystem = true     // 代替系统启动台：程序坞图标换成自己，接管捏合 / 张开手势
     var didTakeOver = false      // 第一次运行时已经问过、替换过
     var switcherOn = true        // 代替系统的 ⌘Tab
+    var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口
     var spotlightOn = true       // 快捷键打开启动台+ 搜索（默认 ⌘空格，代替系统聚焦）
     var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
@@ -51,6 +52,7 @@ struct SettingsData: Codable, Equatable {
         replaceSystem = try c.decodeIfPresent(Bool.self, forKey: .replaceSystem) ?? def.replaceSystem
         didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
         switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
+        switcherPreview = try c.decodeIfPresent(Bool.self, forKey: .switcherPreview) ?? def.switcherPreview
         spotlightOn = try c.decodeIfPresent(Bool.self, forKey: .spotlightOn) ?? def.spotlightOn
         keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
         keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
@@ -723,6 +725,18 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                if settings.data.switcherOn {
+                    Toggle(isOn: $settings.data.switcherPreview) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("窗口预览", "Window previews", "Vista previa de ventanas", "معاينة النوافذ"))
+                            Text(L("选到哪个 App，下面就显示它的窗口，点一下直接切到那个窗口；要「录屏与系统录音」权限",
+                                   "Shows the selected app's windows below; click one to switch straight to it. Needs Screen & System Audio Recording",
+                                   "Muestra debajo las ventanas de la app seleccionada; haz clic en una para ir directamente a ella. Requiere Grabación de pantalla y audio del sistema",
+                                   "تعرض نوافذ التطبيق المحدد في الأسفل؛ انقر إحداها للانتقال إليها مباشرة. تتطلب إذن تسجيل الشاشة وصوت النظام"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 // 没有开关：一条「换成它自己」就是不改
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
@@ -872,8 +886,8 @@ enum Permissions {
         list.append(Item(name: L("从其他 App 粘贴", "Paste from Other Apps", "Pegar desde otras apps", "اللصق من تطبيقات أخرى"), why: L("「最近拷贝」要记住拷贝过的内容", "Lets Recent Copies remember what you copy", "Permite que Copias recientes recuerde lo que copias", "يتيح للنسخ الأخيرة تذكّر ما تنسخه"),
                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
                          fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
-        list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图」要截下你框选的那一块屏幕、点选的窗口", "Lets Screenshot capture the area or window you pick", "Permite que Captura capture la zona o ventana que elijas", "يتيح للقطة الشاشة التقاط المنطقة أو النافذة التي تختارها"),
-                         ok: { AppSettings.shared.data.shotOn ? CGPreflightScreenCaptureAccess() : nil },
+        list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("「截图」要截下你框选的那一块屏幕、点选的窗口；⌘Tab 的窗口预览也靠它", "Lets Screenshot capture the area or window you pick, and ⌘Tab show window previews", "Permite que Captura capture la zona o ventana que elijas, y que ⌘Tab muestre las ventanas", "يتيح للقطة الشاشة التقاط المنطقة أو النافذة التي تختارها، ولـ \u{2066}⌘Tab\u{2069} عرض معاينة النوافذ"),
+                         ok: { AppSettings.shared.data.shotOn || (AppSettings.shared.data.switcherOn && AppSettings.shared.data.switcherPreview) ? CGPreflightScreenCaptureAccess() : nil },
                          fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }))
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {

@@ -33,7 +33,7 @@ enum ShotKey {
 final class Shot: NSObject {
     static let shared = Shot()
     /// 从按快捷键框选，到编辑完收起：这一段 ⌘Tab、打开搜索、最近拷贝、捏合开启动台都不理（截图是前台的事，还没做完）
-    private var busy = false { didSet { if busy != oldValue { KeyTap.shared.shotBusy = busy } } }
+    private var busy = false { didSet { if busy != oldValue { KeyTap.shared.shotBusy = busy; if !busy { Switcher.shared.thawAfterShot() } } } }
     var isBusy: Bool { busy }
     private var panel: ShotPanel?
     private var pendingEdit: (() -> Void)?   // 等启动台+ 自己的菜单收好再出的编辑界面
@@ -60,6 +60,7 @@ final class Shot: NSObject {
         if ask, !AskAI.shared.quickReady() { return }
         TwoFinger.reloadCurves()   // 系统设置里改了触控板速度：下一笔就跟上
         DispatchQueue.main.async { [weak self] in self?.prewarm() }   // 一般早备好了，这里只是补（比如鼠标换了块屏幕）
+        if !ask { Switcher.shared.freezeForShot() }   // ⌘Tab 面板开着：原样定住，能截进去
         busy = true   // 先记上：框选层出来之前就按了 Esc 的，回调在 run 里面当场就来，后记会把「截图中」盖回去
         let ok = AreaPicker.run { [weak self] p, screen in
             guard let self else { AreaPicker.releaseHold(); NSCursor.arrow.set(); return }
@@ -134,6 +135,7 @@ final class Shot: NSObject {
             self.afterMenus {
                 let t2 = CACurrentMediaTime()
                 self.edit(image, rect: rect, isWindow: window != nil, screen: screen)
+                Switcher.shared.thawAfterShot()   // ⌘Tab 面板已经截进图里、编辑界面也盖上来了：把它收起（不切 App）
                 let t3 = CACurrentMediaTime()
                 let ms = Int((t3 - t0) * 1000)
                 // 慢了才记（平时 0.1 秒以内），分开记慢在哪一段

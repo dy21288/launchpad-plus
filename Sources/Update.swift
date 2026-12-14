@@ -87,6 +87,19 @@ enum Updater {
         }.resume()
     }
 
+    /// 发布页说明里带的那张图（写在「本次更新」前面的 ![..](网址)）：只认 GitHub 上的，拿不到、4 秒没回来就算没有
+    static func newsImage(_ body: String, _ done: @escaping (NSImage?) -> Void) {
+        guard let m = body.range(of: #"!\[[^\]]*\]\((https://[^)\s]+)\)"#, options: .regularExpression),
+              let s = body[m].split(separator: "(").last?.dropLast(), let u = URL(string: String(s)),
+              let host = u.host, host == "github.com" || host.hasSuffix(".githubusercontent.com") else { done(nil); return }
+        var r = URLRequest(url: u, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 4)
+        r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: r) { data, resp, _ in
+            let img = (resp as? HTTPURLResponse)?.statusCode == 200 ? data.flatMap { NSImage(data: $0) } : nil
+            DispatchQueue.main.async { done(img.flatMap { $0.size.width > 1 && $0.size.height > 1 ? $0 : nil }) }
+        }.resume()
+    }
+
     /// 自动检查：一天最多查一次；同一个新版本只提醒一次；查不到什么都不说
     static func autoCheck(found: @escaping (Release) -> Void) {
         let d = UserDefaults.standard
@@ -128,8 +141,13 @@ enum Updater {
 
     static func offer(_ r: Release) {
         guard job == nil else { return }
+        newsImage(r.notes) { offer(r, image: $0) }   // 说明里带图的先把图拿下来，再弹提示
+    }
+
+    private static func offer(_ r: Release, image: NSImage?) {
+        guard job == nil else { return }
         let auto = r.package != nil && canInstall
-        let a = prompt(r, current: Controller.version, auto: auto)
+        let a = prompt(r, current: Controller.version, auto: auto, image: image)
         #if UPDATE_TEST
         let shown = ((a.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string
         Store.log("测试：本次更新 " + (shown?.replacingOccurrences(of: "\n", with: " / ") ?? "没有"))
@@ -142,7 +160,7 @@ enum Updater {
     }
 
     /// 「有新版本」的提示：新版本号、现在用的是哪一版、本次更新改了什么（按钮上面那一块），「更新」或「去下载」、「以后再说」
-    private static func prompt(_ r: Release, current: String, auto: Bool) -> NSAlert {
+    private static func prompt(_ r: Release, current: String, auto: Bool, image: NSImage? = nil) -> NSAlert {
         let v = r.version
         let a = NSAlert()
         a.messageText = L("启动台+ 有新版本 \(v)", "Launchpad+ \(v) is available", "Launchpad+ \(v) está disponible", "يتوفر \u{2066}Launchpad+\u{2069} \(v)")
@@ -156,7 +174,23 @@ enum Updater {
             a.addButton(withTitle: L("去下载", "Download", "Descargar", "تنزيل"))
         }
         a.addButton(withTitle: L("以后再说", "Later", "Más tarde", "لاحقًا"))
-        a.accessoryView = notesView(whatsNew(r.notes, after: current, zh: Lang.zh))
+        let notes = notesView(whatsNew(r.notes, after: current, zh: Lang.zh))
+        if let image, let notes {   // 带图：图在上、说明在下
+            let w = notes.frame.width, h = min(240, (w * image.size.height / image.size.width).rounded())
+            let box = NSView(frame: NSRect(x: 0, y: 0, width: w, height: notes.frame.height + 10 + h))
+            let iv = NSImageView(frame: NSRect(x: 0, y: notes.frame.height + 10, width: w, height: h))
+            iv.image = image
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.wantsLayer = true
+            iv.layer?.cornerRadius = 8
+            iv.layer?.cornerCurve = .continuous
+            iv.layer?.masksToBounds = true
+            box.addSubview(notes)
+            box.addSubview(iv)
+            a.accessoryView = box
+        } else {
+            a.accessoryView = notes
+        }
         return a
     }
 
@@ -242,7 +276,8 @@ enum Updater {
         let back = NSWorkspace.shared.frontmostApplication
         latest { r in
             guard let r else { NSSound.beep(); return }
-            let a = prompt(r, current: current, auto: true)
+            newsImage(r.notes) { image in
+            let a = prompt(r, current: current, auto: true, image: image)
             RunLoop.main.add(Timer(timeInterval: 0.8, repeats: false) { _ in
                 // a.window 的编号截出来是一片白（屏幕上显示的是另一个窗口）：找本程序在屏幕上浮着的那个窗口
                 // （平时在浮动那一层；向导这些窗口开着时，系统把它放在更高的模态那一层）
@@ -256,6 +291,7 @@ enum Updater {
             }, forMode: .common)
             RunLoop.main.add(Timer(timeInterval: 8, repeats: false) { _ in a.buttons.last?.performClick(nil) }, forMode: .common)
             show(a) { _ in if let back, back != NSRunningApplication.current { back.activate(options: []) } }
+            }
         }
     }
     #endif

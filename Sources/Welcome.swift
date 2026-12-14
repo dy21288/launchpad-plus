@@ -311,10 +311,11 @@ enum Tour {
     // switcher
     static var switcher: (title: String, pitch: String, groups: [TourGroup], tips: [String]) {
         (L("⌘Tab 切换 App 和键盘映射", "⌘Tab App Switcher & Key Mapping", "Selector de apps ⌘Tab y asignación de teclas", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069} وتعيين المفاتيح"),
-         L("⌘Tab 只列有窗口的 App；还能让一个键当另一个键用，比如让大写锁定当回车", "⌘Tab shows only apps with windows, and you can make one key act as another, for example Caps Lock as Return", "⌘Tab solo muestra apps con ventanas, y puedes hacer que una tecla funcione como otra, por ejemplo Bloq Mayús como Retorno", "يعرض \u{2066}⌘Tab\u{2069} التطبيقات ذات النوافذ فقط، ويمكنك جعل مفتاح يعمل كمفتاح آخر، مثل \u{2066}Caps Lock\u{2069} كمفتاح الإدخال"),
+         L("⌘Tab 只列有窗口的 App，选到哪个就预览它的窗口；还能让一个键当另一个键用，比如让大写锁定当回车", "⌘Tab shows only apps with windows and previews the selected app’s windows, and you can make one key act as another, for example Caps Lock as Return", "⌘Tab solo muestra apps con ventanas y previsualiza las de la app elegida, y puedes hacer que una tecla funcione como otra, por ejemplo Bloq Mayús como Retorno", "يعرض \u{2066}⌘Tab\u{2069} التطبيقات ذات النوافذ فقط مع معاينة نوافذ التطبيق المحدد، ويمكنك جعل مفتاح يعمل كمفتاح آخر، مثل \u{2066}Caps Lock\u{2069} كمفتاح الإدخال"),
          [
             TourGroup(L("⌘Tab 切换 App", "⌘Tab app switcher", "Selector de apps ⌘Tab", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069}"), [
                 TourRow([.key("⌘Tab")], L("按住 ⌘ 连按 Tab 选 App，松开 ⌘ 就切过去", "Hold ⌘ and press Tab to pick an app; release ⌘ to switch to it", "Mantén ⌘ y pulsa Tab para elegir una app; suelta ⌘ para cambiar a ella", "اضغط \u{2066}⌘\u{2069} مع الاستمرار واضغط \u{2066}Tab\u{2069} لاختيار تطبيق، ثم أفلت \u{2066}⌘\u{2069} للانتقال إليه")),
+                TourRow([], L("选到哪个 App，面板下面就显示它的窗口；点其中一个，直接切到那个窗口（可以在设置里关掉）", "The selected app’s windows appear below the switcher; click one to go straight to that window (you can turn this off in Settings)", "Las ventanas de la app elegida aparecen debajo del selector; haz clic en una para ir directamente a ella (puedes desactivarlo en Ajustes)", "تظهر نوافذ التطبيق المحدد أسفل المبدّل؛ انقر إحداها للانتقال إليها مباشرة (يمكن إيقاف ذلك من الإعدادات)")),
                 TourRow([], L("窗口全最小化的 App，切过去会自动放出一个", "If all of an app’s windows are minimized, switching to it brings one back", "Si todas las ventanas de una app están minimizadas, al cambiar a ella se restaura una", "إذا كانت كل نوافذ التطبيق مصغّرة، فإن التبديل إليه يعيد إحداها")),
             ]),
             TourGroup(L("⌘ 还按着时", "While still holding ⌘", "Sin soltar ⌘", "دون إفلات \u{2066}⌘\u{2069}"), [
@@ -331,6 +332,7 @@ enum Tour {
          ],
          [
             L("远程控制、虚拟机全屏时（或在它的窗口里点一下），⌘Tab 和快捷键交给那台电脑", "When a remote-control or VM app is full screen (or after you click in its window), ⌘Tab and the shortcuts go to that computer", "Cuando una app de control remoto o máquina virtual está a pantalla completa (o tras hacer clic en su ventana), ⌘Tab y los atajos van a ese ordenador", "عندما يكون تطبيق تحكم عن بُعد أو جهاز افتراضي بملء الشاشة (أو بعد النقر في نافذته)، يذهب \u{2066}⌘Tab\u{2069} والاختصارات إلى ذلك الكمبيوتر"),
+              L("面板开着时也能按截图快捷键，把面板截下来", "The screenshot shortcut still works while the switcher is showing, so you can capture it", "El atajo de captura sigue funcionando con el selector abierto, así puedes capturarlo", "يعمل اختصار لقطة الشاشة أثناء ظهور المبدّل، فيمكنك التقاطه"),
               L("按 Q 只关这个 App 自己的进程，终端里正在跑的命令不受影响", "Q only ends the app’s own processes; commands running in Terminal are left alone", "Q solo termina los procesos de la propia app; los comandos que se ejecutan en Terminal no se tocan", "\u{2066}Q\u{2069} ينهي عمليات التطبيق نفسه فقط، ولا يمسّ الأوامر الجارية في الطرفية"),
          ])
     }
@@ -344,6 +346,7 @@ struct WelcomeView: View {
     let firstRun: Bool      // 第一次打开：翻到权限页时才按开关接管；再看一次：开关马上生效（和设置里一样）
     var updated: String? = nil   // 换了新版后打开：更新到的版本
     var news: [(title: String, items: [String])] = []   // 本次更新：发布页上比原来那版新的几版各改了什么
+    var newsImage: NSImage? = nil   // 发布页说明里带的图
     @ObservedObject private var status = SettingsStatus.shared
     @ObservedObject private var askStore = AskStore.shared
     @State private var page: Int
@@ -353,12 +356,13 @@ struct WelcomeView: View {
     @State private var hoverTile: Int?
 
     init(settings: AppSettings, controller: Controller, firstRun: Bool,
-         updated: String? = nil, news: [(title: String, items: [String])] = [], startPage: Int = 0) {
+         updated: String? = nil, news: [(title: String, items: [String])] = [], newsImage: NSImage? = nil, startPage: Int = 0) {
         self.settings = settings
         self.controller = controller
         self.firstRun = firstRun
         self.updated = updated
         self.news = news
+        self.newsImage = newsImage
         _page = State(initialValue: max(0, min(startPage, Self.steps(updated).count - 1)))
     }
 
@@ -682,6 +686,11 @@ struct WelcomeView: View {
                          : L("排列和设置都还在。这次更新了这些：", "Your layout and settings are unchanged. Here’s what’s new:", "Tu disposición y tus ajustes no han cambiado. Esto es lo nuevo:", "لم يتغيّر ترتيبك ولا إعداداتك. إليك الجديد:"))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            if let img = newsImage {
+                Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: 250)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             if news.isEmpty {   // 没联网、发布页上还没写说明：给个链接
                 Button(L("在 GitHub 上看这次更新了什么", "See What’s New on GitHub", "Ver las novedades en GitHub", "عرض الجديد على GitHub")) {
