@@ -661,15 +661,48 @@ final class LauncherState: ObservableObject {
 
     func bootstrap() {
         let list = AppScanner.scan()
-        if let saved = LayoutStore.load() {
+        let old = LayoutStore.load()
+        if let saved = old {
             pages = saved.pages
             ghosts = saved.ghosts
             fresh = saved.fresh
             mtimes = saved.mtimes
         } else {
-            pages = firstPages(list)
+            pages = defaultPages(list)   // 新装一律默认布局；自适应布局由用户自己在设置里点
         }
         applyScan(list, forceSave: true)
+        if old == nil { settings.data.defaultLayoutDone = true } else { moveToDefaultOnce(list) }
+    }
+
+    /// 老用户更新后第一次打开（只做一次）：以前新装时会自动按使用情况排，很多 App 被收进「其他」。
+    /// 先把现在的排列和设置备份到「下载」文件夹，再换成默认布局；不满意可以在设置 →「从备份恢复…」选那份文件换回来。
+    /// 备份写不出去就不换（原来的排列不动），下次打开再试
+    private func moveToDefaultOnce(_ list: [AppInfo]) {
+        guard !settings.data.defaultLayoutDone, let data = backupData() else { return }
+        let name = L("启动台+ 更新前备份 ", "Launchpad+ Backup Before Update ", "Copia de Launchpad+ antes de actualizar ", "نسخة \u{2066}Launchpad+\u{2069} قبل التحديث ")
+        // 写文件放后台：第一次往「下载」里写，系统可能先问一次权限，等人点的时候启动台+ 不能卡着
+        DispatchQueue.global(qos: .userInitiated).async {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd HHmmss"
+            let file = name + f.string(from: Date()) + ".json"
+            var saved: URL?
+            // 「下载」不让写（没给权限）：退一步存到启动台+ 自己的数据文件夹
+            for dir in [FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first, Store.dir].compactMap({ $0 }) {
+                let url = dir.appendingPathComponent(file)
+                do {
+                    try data.write(to: url, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                    saved = url
+                    break
+                } catch { Store.log("更新前备份排列写不进 \(dir.path)：\(error.localizedDescription)") }
+            }
+            DispatchQueue.main.async {
+                guard let saved, !self.settings.data.defaultLayoutDone else { return }
+                self.settings.data.defaultLayoutDone = true
+                self.apply(self.defaultPages(list), list)
+                Store.log("更新后换成默认布局，原来的排列和设置备份在 \(saved.path)")
+            }
+        }
     }
 
     func rescan() {
@@ -762,7 +795,7 @@ final class LauncherState: ObservableObject {
     // 只有手动备份：用户自己点「备份排列和设置…」存到想放的地方；恢复时按 App 的身份认，还没装的装好后回原位
 
     /// 写一份备份：每个 App 记路径、身份（Bundle ID）和名字，换电脑、App 挪了位置也认得出来；设置一起写进去
-    func exportLayout(to url: URL) throws {
+    func backupData() -> Data? {
         func app(_ id: String) -> [String: Any] {
             var d: [String: Any] = ["path": (id as NSString).abbreviatingWithTildeInPath]
             if let a = apps[id] {
@@ -783,7 +816,11 @@ final class LauncherState: ObservableObject {
         }
         let obj: [String: Any] = ["format": "launchpad-plus-layout", "version": 2,
                                   "created": ISO8601DateFormatter().string(from: Date()), "pages": raw, "settings": Self.backupSettings()]
-        let data = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    func exportLayout(to url: URL) throws {
+        guard let data = backupData() else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)   // 里面有问 AI 的密钥：只有自己能读
     }
@@ -841,7 +878,7 @@ final class LauncherState: ObservableObject {
     }
 
     /// 只是程序自己记的状态（问过没有、接管过没有），不跟着备份走
-    private static let internalKeys: Set<String> = ["didTakeOver", "askedPermissions", "askedLogin", "guideDismissed"]
+    private static let internalKeys: Set<String> = ["didTakeOver", "askedPermissions", "askedLogin", "guideDismissed", "defaultLayoutDone"]
 
     /// 设置里所有由人决定的项；新加的设置自动跟着备份。没有身份的 App 路径写成 ~ 开头，换电脑也对得上
     static func backupSettings() -> [String: Any] {
@@ -985,12 +1022,6 @@ final class LauncherState: ObservableObject {
 
     /// 常用的不到这么多个，就算使用记录太少（新电脑、刚装的系统），不按使用情况排
     static let minUsedApps = 3
-
-    /// 第一次打开（没有排列文件）：电脑用了一阵、读得到使用记录就用自适应布局，新电脑用默认布局
-    func firstPages(_ list: [AppInfo]) -> [[Item]] {
-        let r = usagePages(list)
-        return r.shown >= Self.minUsedApps ? r.pages : defaultPages(list)
-    }
 
     /// 自适应布局（给用了一阵的电脑、老用户）：第一个是「其他」文件夹（不怎么用的），后面按用得多少排（最常用的在最前面），最多两页；
     /// 两页放不下的、最近一个月几乎没用过的、搜索里屏蔽的（不喜欢的）都进「其他」。

@@ -454,11 +454,8 @@ final class Switcher {
         switch id {
         case 110, 119:
             // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
-            // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）。启动台+ 自己照常退出：要先把程序坞、手势还给系统
-            if let it = current {
-                if it.app == NSRunningApplication.current { NSApp.terminate(nil) }
-                else { Self.forceQuit(it.app) }
-            }
+            // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）。启动台+ 自己不理（2026-12-14 我定的：只从菜单里点、或在设置窗口按 ⌘Q 退）
+            if let it = current, it.app != NSRunningApplication.current { Self.forceQuit(it.app) }
         case 112, 121: finish()
         case 113, 117: move(-1)
         case 114, 118: move(1)

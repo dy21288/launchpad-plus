@@ -16,6 +16,7 @@ struct SettingsData: Codable, Equatable {
     var hotKeyMods = 256         // 快捷键：修饰键（Carbon 写法，256 = ⌘）
     var askedPermissions = false // 已经统一请求过权限
     var askedLogin = false       // 已经问过要不要登录时自动打开
+    var defaultLayoutDone = false // 排列已经是「新装用默认布局」这一版之后的了（新装时记下；老用户更新后先备份、换成默认布局再记下，只做一次）
     var guideDismissed = ""      // 在哪个版本点过权限引导的「以后再说」（这个版本里不再自动弹）
     var seenVersion = ""         // 看过向导的版本（新装打开欢迎页、更新后打开向导时记下）；和现在的版本不一样 = 刚换了新版，打开时弹一次向导
     var showMenuBar = false      // 默认关：启动台一打开就让系统把菜单栏藏起来（全屏）；打开后让系统显示菜单栏
@@ -66,6 +67,7 @@ struct SettingsData: Codable, Equatable {
         hotKeyMods = try c.decodeIfPresent(Int.self, forKey: .hotKeyMods) ?? def.hotKeyMods
         askedPermissions = try c.decodeIfPresent(Bool.self, forKey: .askedPermissions) ?? def.askedPermissions
         askedLogin = try c.decodeIfPresent(Bool.self, forKey: .askedLogin) ?? def.askedLogin
+        defaultLayoutDone = try c.decodeIfPresent(Bool.self, forKey: .defaultLayoutDone) ?? def.defaultLayoutDone
         guideDismissed = try c.decodeIfPresent(String.self, forKey: .guideDismissed) ?? def.guideDismissed
         seenVersion = try c.decodeIfPresent(String.self, forKey: .seenVersion) ?? def.seenVersion
         showMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showMenuBar) ?? def.showMenuBar

@@ -971,6 +971,30 @@ final class Controller: NSObject, NSApplicationDelegate {
             guard let self else { return }
             switch n.object as? String {
             case "show": self.show()
+            case let t? where t.hasPrefix("showon:"):   // showon:1 = 在第几块屏幕上打开启动台（从 0 数，0 是主屏幕），不用挪鼠标
+                let arg = String(t.dropFirst(7)), all = NSScreen.screens
+                if let i = Int(arg), all.indices.contains(i) { self.show(on: all[i]) }
+            case let t? where t.hasPrefix("launchon:"):   // launchon:1:/路径/某.app = 像在第几块屏幕的启动台里点开这个 App（窗口要跟到那块屏幕）
+                let parts = t.dropFirst(9).split(separator: ":", maxSplits: 1).map(String.init)
+                if parts.count == 2, let i = Int(parts[0]), NSScreen.screens.indices.contains(i) {
+                    LaunchFollow.arm(NSScreen.screens[i])
+                    NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: parts[1]), configuration: NSWorkspace.OpenConfiguration())
+                }
+            case let t? where t.hasPrefix("restore:"):   // restore:/路径/备份.json = 和设置里「从备份恢复…」选这份文件一样（不弹确认框）
+                Store.log("测试：从备份恢复 " + (self.state.importLayout(from: URL(fileURLWithPath: String(t.dropFirst(8)))) ? "成功" : "失败"))
+            case "layoutdump":   // 现在的排列（每页几格、文件夹里几个）和新装会排成什么样：写进临时文件夹的 qdt-layout.txt
+                func brief(_ ps: [[Item]]) -> String {
+                    ps.enumerated().map { i, page in "第\(i + 1)页 \(page.count)格：" + page.map { item in item.folder.map { "[\($0.name) \($0.apps.count)]" } ?? "·" }.joined() }.joined(separator: "\n")
+                }
+                let fresh = self.state.defaultPages(AppScanner.scan())
+                try? "defaultLayoutDone=\(self.settings.data.defaultLayoutDone)\n现在：\n\(brief(self.state.pages))\n新装会排成：\n\(brief(fresh))".write(toFile: NSTemporaryDirectory() + "qdt-layout.txt", atomically: true, encoding: .utf8)
+            case "geo":   // 现在有哪几块屏幕、启动台开在哪块、图标多大：写进临时文件夹的 qdt-geo.txt
+                let g = self.state.geo
+                var rows = NSScreen.screens.enumerated().map { "屏幕\($0.offset) \($0.element.localizedName) \($0.element.frame) 可用 \($0.element.visibleFrame) 倍数 \($0.element.backingScaleFactor)" }
+                rows.append("单独空间 \(NSScreen.screensHaveSeparateSpaces) 鼠标 \(NSEvent.mouseLocation)")
+                rows.append("启动台 visible=\(self.visible) 窗口 \(self.win.frame) 在 \(self.win.screen?.localizedName ?? "无") 玻璃 \(self.glassWin.frame)")
+                rows.append("geo size=\(g.size) top=\(g.top) left=\(g.left) right=\(g.right) bottom=\(g.bottom) \(g.cols)x\(g.rows) 图标=\(g.iconSize) 名字=\(g.labelFont) 网格=\(g.gridRect) 搜索框=\(g.searchRect) 页数=\(self.state.pages.count)")
+                try? rows.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-geo.txt", atomically: true, encoding: .utf8)
             case "hide": self.hide()
             case "search": self.show(search: true)
             case "folder":
@@ -1151,8 +1175,12 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 退出时把接管的都还给系统：程序坞图标、捏合 / 张开手势、⌘Tab、⌘空格
     /// 谁让我们退出：系统设置开了权限后点的「退出并重新打开」，守护进程马上把它重新打开
     @objc func quitAction() {
-        // 启动台开着、问 AI 小窗口开着时按 ⌘Q 不退（免得一按把整个启动台+ 关掉）；从菜单里点「退出启动台+」照常退
-        if visible || AskAI.shared.hasWindows, NSApp.currentEvent?.type == .keyDown { return }
+        // ⌘Q 只有设置窗口在最前面时才退（2026-12-14 我定的）：从启动台+ 打开的 App 一退，系统会把前台还给没有窗口的启动台+，
+        // 手快多按一下就把它带走了；向导、提示框、启动台、问 AI 小窗口开着时也不退。从菜单里点「退出启动台+」照常退
+        if NSApp.currentEvent?.type == .keyDown {
+            guard !visible, !AskAI.shared.hasWindows, let key = NSApp.keyWindow, let settingsWindow,
+                  key === settingsWindow || key.sheetParent === settingsWindow else { return }
+        }
         Controller.quit()
     }
 
@@ -1421,8 +1449,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             default: DockControl.remember(b)
             }
         }
-        if dockReserve && screen == NSScreen.screens.first {
-            // 程序坞浮在上面、不占可用区域：按它的厚度预留好，图标不被挡住
+        if dockReserve {
+            // 程序坞浮在上面、不占可用区域：按它的厚度预留好，图标不被挡住。
+            // 外接屏也一样：程序坞能在这块屏幕上浮出来（dockReserve 是按这块屏幕问的）就要留，以前只给主屏幕留，外接屏上图标被程序坞盖住
             let t = DockControl.thickness
             switch DockControl.orientation {
             case "left": l = max(l, t)
@@ -1517,29 +1546,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? AnyScreen.get
     }
 
-    /// 焦点显示器：菜单栏亮着的那块（正在用的那块，和系统的聚焦搜索出现在同一块）。问不到就用鼠标所在的
-    private func focusedScreen() -> NSScreen {
-        if let conn = Self.skyConn, let active = Self.activeDisplay,
-           let id = active(conn())?.takeRetainedValue() as String?,
-           let s = NSScreen.screens.first(where: { Self.displayUUID($0)?.caseInsensitiveCompare(id) == .orderedSame }) {
-            return s
-        }
-        return screenUnderMouse()
-    }
-    private typealias ConnFn = @convention(c) () -> Int32
-    private typealias ActiveDisplayFn = @convention(c) (Int32) -> Unmanaged<CFString>?
-    private static let sky = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW)
-    private static let skyConn: ConnFn? = sky.flatMap { dlsym($0, "SLSMainConnectionID") }.map { unsafeBitCast($0, to: ConnFn.self) }
-    private static let activeDisplay: ActiveDisplayFn? = sky.flatMap { dlsym($0, "SLSCopyActiveMenuBarDisplayIdentifier") }.map { unsafeBitCast($0, to: ActiveDisplayFn.self) }
-    private static func displayUUID(_ s: NSScreen) -> String? {
-        guard let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-              let u = CGDisplayCreateUUIDFromDisplayID(n.uint32Value)?.takeRetainedValue() else { return nil }
-        return CFUUIDCreateString(nil, u) as String
-    }
-
     // MARK: 显示 / 隐藏
 
-    /// ⌘空格：按一下打开启动台，再按一下关掉（和其他打开方式一样，先是方向键选 App）。开在焦点显示器上
+    /// ⌘空格：按一下打开启动台，再按一下关掉（和其他打开方式一样，先是方向键选 App）。和别的打开方式一样开在鼠标所在的屏幕
     func showSpotlight() {
         // 刚替你按的系统 ⌘空格（交给 Siri AI）被自己的备用快捷键接住了（系统那边的开关还没生效）：
         // 不当成开关启动台（不然启动台自己关了、Siri AI 也没出来），过一会儿再替你按一次（只补一次）
@@ -1554,7 +1563,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         // ⌘空格 开启动台 → 双指下拉切到 Siri AI → ⌘空格 收起 Siri AI → ⌘空格 再开启动台
         if !visible, SiriAI.isUp { closeSiri(); return }
         if visible && interactive == nil { hide(); return }
-        show(on: focusedScreen())
+        show()
     }
 
     /// 收起浮着的 Siri AI / Siri：Siri AI 和系统一样用 ⌘空格 开关；普通 Siri 把焦点还给原来的 App 它就收起来
@@ -1584,7 +1593,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if visible && interactive == nil && state.clipOpen { hide(); return }
         let fresh = !visible
         let icons = !gridBox.isHidden   // 收到一半时图标还看得见（上次也是快捷键开的就没有图标）
-        show(search: true, on: focusedScreen(), clips: true) { [self] in
+        show(search: true, clips: true) { [self] in
             if fresh {
                 // 收到一半又按：屏幕上还看得见图标、页码点，淡掉，和面板淡入对着走，不一下子没了；别的时候还没淡入，直接藏，图标一帧也不会露出来
                 if resumedShow { withAnimation(.smooth(duration: 0.16)) { state.openedForClips = true } } else { state.openedForClips = true }
@@ -1916,7 +1925,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private var resumedShow = false   // 这次打开是收到一半、从看到的样子接着出来的（beginShow 里定）
     /// 准备好、摆到最前面，但还是透明的（进度 0）。手势会接着一点点把它拉出来。
-    /// 开在哪块屏幕：⌘空格 给的是焦点显示器；点程序坞、手势打开的用鼠标所在的那块
+    /// 开在哪块屏幕：一律鼠标所在的那块（2026-12-15 我定的：鼠标在哪边就在哪边出来；以前 ⌘空格 开在焦点显示器，多屏时看着像随机）
     private func beginShow(on target: NSScreen? = nil, clips: Bool = false) {
         visible = true
         state.listDX = 0   // 上次带着预览收起来的：列表摆回搜索框正下面
@@ -2149,6 +2158,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     func hide(_ style: HideStyle, deactivate: Bool = true) {
         guard visible else { return }
+        if style == .launch { LaunchFollow.arm(win.screen) }   // 接下来新打开的 App：窗口跟到启动台这块屏幕上
         closePreview(refocus: false)
         visible = false
         // 开着时新拷的，等收起来以后再排到最前面（和点了一条拷走时一样晚 0.5 秒，免得收的那一下看到列表跳）
@@ -4813,6 +4823,70 @@ app.run()
 
 /// 系统提示框：Esc 也能关（2026-12-12 我说「已经是最新版本」按 Esc 关不掉）。
 /// 系统只认英文叫「Cancel」的按钮接 Esc：有好几个按钮的，最后那个（「取消」「以后再说」「不用」）接 Esc；
+/// 多屏：在启动台里打开的 App，窗口跟到启动台所在的那块屏幕（2026-12-15 我定的：鼠标在哪边，启动台和它打开的 App 就在哪边）。
+/// 只管这一下新打开的 App：已经开着的 App 窗口摆在哪是用户自己放的，不动；全屏的、最小化的也不动。
+/// 挪窗口用「辅助功能」（启动台+ 本来就要）；窗口比那块屏幕大就缩到放得下，位置按原来在屏幕里的比例摆
+enum LaunchFollow {
+    private static var target: CGRect?     // 要跟到的那块屏幕（左下角为原点）
+    private static var armedAt = Date.distantPast
+    private static let queue = DispatchQueue(label: "qdt.launchfollow", qos: .userInitiated)
+    private static let watch: Void = {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { n in
+            guard let t = target, Date().timeIntervalSince(armedAt) < 5,
+                  let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app != NSRunningApplication.current, app.activationPolicy != .prohibited else { return }
+            target = nil
+            let screens = NSScreen.screens.map { (frame: $0.frame, vis: $0.visibleFrame) }
+            guard let dst = screens.first(where: { $0.frame == t }), let primaryH = screens.first?.frame.height else { return }
+            queue.async { follow(app, to: dst.vis, screens: screens, primaryH: primaryH) }
+        }
+    }()
+
+    /// 启动台为了打开东西收起来时叫一下：5 秒内新打开的 App 跟到这块屏幕
+    static func arm(_ screen: NSScreen?) {
+        guard NSScreen.screens.count > 1, AXIsProcessTrusted(), let screen else { target = nil; return }
+        _ = watch
+        target = screen.frame
+        armedAt = Date()
+    }
+
+    /// 等它的窗口出来（最多 8 秒），不在目标屏幕上的挪过去；第一个窗口出来后再多看 1.5 秒（有的 App 先出启动画面再出主窗口）
+    private static func follow(_ app: NSRunningApplication, to dst: CGRect, screens: [(frame: CGRect, vis: CGRect)], primaryH: CGFloat) {
+        let ax = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(ax, 0.3)
+        func attr(_ e: AXUIElement, _ a: String) -> AnyObject? {
+            var v: AnyObject?
+            return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+        }
+        var done: [AXUIElement] = [], firstAt: Date?
+        let start = Date()
+        while !app.isTerminated, Date().timeIntervalSince(start) < 8, firstAt.map({ Date().timeIntervalSince($0) < 1.5 }) ?? true {
+            for w in attr(ax, kAXWindowsAttribute) as? [AXUIElement] ?? [] where !done.contains(where: { CFEqual($0, w) }) {
+                guard (attr(w, kAXSubroleAttribute) as? String) == (kAXStandardWindowSubrole as String),
+                      (attr(w, "AXFullScreen") as? Bool) != true, (attr(w, kAXMinimizedAttribute) as? Bool) != true,
+                      let pv = attr(w, kAXPositionAttribute), let sv = attr(w, kAXSizeAttribute) else { continue }
+                var pos = CGPoint.zero, size = CGSize.zero
+                guard AXValueGetValue(pv as! AXValue, .cgPoint, &pos), AXValueGetValue(sv as! AXValue, .cgSize, &size), size.width > 1, size.height > 1 else { continue }
+                done.append(w)
+                if firstAt == nil { firstAt = Date() }
+                // 辅助功能的坐标是左上角为原点：换成和屏幕一样的左下角为原点
+                let r = CGRect(x: pos.x, y: primaryH - pos.y - size.height, width: size.width, height: size.height)
+                func overlap(_ f: CGRect) -> CGFloat { let i = f.intersection(r); return i.isNull ? 0 : i.width * i.height }
+                guard let src = screens.max(by: { overlap($0.frame) < overlap($1.frame) }), src.vis != dst, overlap(dst) < overlap(src.frame) else { continue }
+                let w2 = min(size.width, dst.width), h2 = min(size.height, dst.height)
+                func ratio(_ v: CGFloat, _ room: CGFloat) -> CGFloat { room > 1 ? min(1, max(0, v / room)) : 0.5 }
+                let x = dst.minX + ratio(r.minX - src.vis.minX, src.vis.width - size.width) * (dst.width - w2)
+                let y = dst.minY + ratio(r.minY - src.vis.minY, src.vis.height - size.height) * (dst.height - h2)
+                var np = CGPoint(x: x.rounded(), y: (primaryH - y - h2).rounded()), ns = CGSize(width: w2, height: h2)
+                func put() { if let v = AXValueCreate(.cgPoint, &np) { AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v) } }
+                put()
+                if ns != size, let v = AXValueCreate(.cgSize, &ns) { AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v); put() }
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+}
+
 /// 随便一块能用的屏幕：主屏幕，没有就第一块；运行中显示器全拔了，用上次那块的尺寸顶着（不崩，接回来就正常）
 enum AnyScreen {
     private static var last: NSScreen?
