@@ -18,6 +18,7 @@ struct SettingsData: Codable, Equatable {
     var askedLogin = false       // 已经问过要不要登录时自动打开
     var guideDismissed = ""      // 在哪个版本点过权限引导的「以后再说」（这个版本里不再自动弹）
     var seenVersion = ""         // 看过向导的版本（新装打开欢迎页、更新后打开向导时记下）；和现在的版本不一样 = 刚换了新版，打开时弹一次向导
+    var defaultLayoutDone = false // 第一次打开已经用上默认布局了（新装直接是 true）；老版本装过的还是 false：更新后第一次打开先把排列和设置备份到「下载」，再换成默认布局，只做这一次
     var showMenuBar = false      // 默认关：启动台一打开就让系统把菜单栏藏起来（全屏）；打开后让系统显示菜单栏
     var searchOff: [String] = [] // ⌘空格 搜索里关掉的种类（SpotKind），新加的种类默认打开
     var searchHiddenApps: [String] = []   // 搜索时不显示的 App（按 App 身份记，没有身份的记路径）
@@ -49,6 +50,7 @@ struct SettingsData: Codable, Equatable {
         let def = SettingsData()
         replaceSystem = try c.decodeIfPresent(Bool.self, forKey: .replaceSystem) ?? def.replaceSystem
         didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
+        defaultLayoutDone = try c.decodeIfPresent(Bool.self, forKey: .defaultLayoutDone) ?? def.defaultLayoutDone
         switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
         spotlightOn = try c.decodeIfPresent(Bool.self, forKey: .spotlightOn) ?? def.spotlightOn
         keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
