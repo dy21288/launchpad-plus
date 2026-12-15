@@ -177,7 +177,7 @@ else
 fi
 # 只放源代码和说明；排列、设置、日志、签名证书这些个人文件不上传
 find "$SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-cp -R Sources preview Info.plist AppIcon.icns icon.png alipay.png make_icon.swift README.md 编译安装.sh 打包分享.sh "$SRC/"
+cp -R Sources preview Info.plist AppIcon.icns icon.png alipay.png make_icon.swift README.md LICENSE 编译安装.sh 打包分享.sh "$SRC/"
 printf '.DS_Store\nDownloads/\n.layout.json\n.settings.json\n.search_memory.json\n.askai.json\n.signing/\n*.zip\n*.dmg\n' > "$SRC/.gitignore"
 cd "$SRC"
 git add -A
