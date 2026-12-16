@@ -11,7 +11,7 @@
 
 <p align="center">
   <img src="preview/launchpad.webp" width="100%" alt="启动台 · Launchpad"><br>
-  <sub><b>启动台 · Launchpad</b>：拇指和三指在触控板上合拢，或点程序坞图标</sub>
+  <sub><b>启动台 · Launchpad</b>：按 ⌘空格，或拇指和三四指在触控板上合拢，或点程序坞图标</sub>
 </p>
 
 <p align="center">
@@ -28,8 +28,8 @@
 
 把熟悉的「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI 和 ⌘Tab。
 
-- **启动台**：拇指和三指合拢打开，拖动排序、建文件夹
-- **搜索**：按 ⌘空格，找 App、文件、设置，也能计算、换算、查词典
+- **启动台**：按 ⌘空格，或拇指和三四指合拢打开；拖动排序、建文件夹
+- **搜索**：打开启动台直接打字，找 App、文件、设置，也能计算、换算、查词典
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
 - **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
 - **问 AI**：截图、打字都能问，自动用电脑上的 AI App（豆包、ChatGPT 等），也可以填自己的密钥
@@ -46,8 +46,8 @@
 
 Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab.
 
-- **Launchpad**: pinch with thumb and three fingers to open; drag to arrange and make folders
-- **Search**: press ⌘Space for apps, files, settings, maths, conversions and the dictionary
+- **Launchpad**: press ⌘Space, or pinch with your thumb and three or four fingers; drag to arrange and make folders
+- **Search**: just start typing in Launchpad to find apps, files and settings, do maths, convert units or look up words
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
 - **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
 - **Ask AI**: ask with a screenshot or text, using an AI app on your Mac (ChatGPT, Gemini, Claude and more) or your own API key
