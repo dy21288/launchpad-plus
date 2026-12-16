@@ -1018,6 +1018,21 @@ final class Controller: NSObject, NSApplicationDelegate {
             case let t? where t.hasPrefix("askapp:"):   // askapp:打的字 = 和在搜索框里问一样（设置里选了 App 就交给它）；askapp: 后面空着 = 把剪贴板里的图当截图问
                 let q = String(t.dropFirst(7))
                 if q.isEmpty { if let d = NSPasteboard.general.data(forType: .png) { AskAI.shared.ask(png: d) } } else { AskAI.shared.ask(q) }
+            case let t? where t.hasPrefix("asksend:"):   // asksend:App身份|/路径/图.png 或 asksend:App身份|text:要发的字 = 交给那个 App，每一步用了多久写进临时文件夹的 qdt-asksend.txt
+                let parts = String(t.dropFirst(8)).split(separator: "|", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let app = AskApp.find(parts[0]) else { break }
+                let out = FileManager.default.temporaryDirectory.appendingPathComponent("qdt-asksend.txt")
+                try? "".write(to: out, atomically: true, encoding: .utf8)
+                AskApp.trace = { line in
+                    if let h = try? FileHandle(forWritingTo: out) { h.seekToEndOfFile(); h.write((line + "\n").data(using: .utf8)!); try? h.close() }
+                }
+                NSApp.activate(ignoringOtherApps: true)   // 像人刚在启动台+ 里点了「问 AI」：前台在启动台+ 手里，才能交给 AI App
+                AskApp.dryRun = parts[1].hasPrefix("dry:")   // asksend:App身份|dry:/路径/图.png = 走到要贴就停
+                let arg = AskApp.dryRun ? String(parts[1].dropFirst(4)) : parts[1]
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    if arg.hasPrefix("text:") { AskApp.send(app, png: nil, text: String(arg.dropFirst(5))) }
+                    else if let d = try? Data(contentsOf: URL(fileURLWithPath: arg)) { AskApp.send(app, png: d, text: nil) }
+                }
             case "ask": AskAI.shared.openTest(files: [], question: "")   // 开一个空白的问 AI 小窗口（每发一次多开一个）
             case let t? where t.hasPrefix("key:"):   // key:49 = 在启动台+ 里按一下这个键（只排进启动台+ 自己的事件队列，不动真的键盘）
                 let code = UInt16(t.dropFirst(4)) ?? 0
@@ -1059,6 +1074,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             case "askclose": AskAI.shared.closeAll()
             case "askpaste": AskAI.shared.pasteTest()   // 和在最近那个问 AI 小窗口里按 ⌘V 一样
             case "asktestclose": AskAI.shared.closeTests()
+            case let t? where t.hasPrefix("asknotext:"): AskAI.shared.openTestImage(URL(fileURLWithPath: String(t.dropFirst(10))))   // asknotext:/路径/图.png = 开个小窗，只放这张图不打字就发
             case let t? where t.hasPrefix("askfiles:"):   // askfiles:要问的话|文件1|文件2…
                 let parts = t.dropFirst(9).components(separatedBy: "|")
                 AskAI.shared.openTest(files: parts.dropFirst().map { URL(fileURLWithPath: $0) }, question: parts.first ?? "")

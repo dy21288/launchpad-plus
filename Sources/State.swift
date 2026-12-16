@@ -2310,13 +2310,20 @@ final class LauncherState: ObservableObject {
     }
 
     func refreshAskChoices() {
+        // API 小窗：接口填好了、或者设置里指定用它（点了会去设置）才列；没填又没指定的不列，免得点了跳设置（2026-12-16）
+        let api = AskStore.shared.config.ready || settings.data.askApp == AskApp.apiID
+        let cur = AskApp.current
         DispatchQueue.global(qos: .userInitiated).async {
-            var apps = AskApp.installed()
-            if let cur = AskApp.current, !apps.contains(cur) { apps.append(cur) }
+            let found = AskApp.installed()
+            var apps = found
+            if let cur, !apps.contains(where: { $0.id == cur.id }) { apps.append(cur) }
             // API 小窗排第一个（2026-12-13 我定的：它是启动台+ 自带的，别的 AI App 每个人装的不一样），和设置里「用什么问」的顺序一样
-            let list = [AskChoice(id: "", name: L("API 小窗", "API window", "Ventana de API", "نافذة API"), url: nil)]
+            let list = (api ? [AskChoice(id: AskApp.apiID, name: L("API 小窗", "API window", "Ventana de API", "نافذة API"), url: nil)] : [])
                 + apps.map { AskChoice(id: $0.id, name: $0.name, url: $0.url) }
-            DispatchQueue.main.async { if self.askChoices != list { self.askChoices = list; self.askPick = nil } }
+            DispatchQueue.main.async {
+                AskApp.remember(found)
+                if self.askChoices != list { self.askChoices = list; self.askPick = nil }
+            }
         }
     }
 
@@ -2326,10 +2333,10 @@ final class LauncherState: ObservableObject {
         return spotLayout.rows.firstIndex { if case .ask = $0.0 { return true }; return false }
     }
     var askCanPick: Bool { askRowIndex != nil }
-    /// 现在默认用哪个问（设置里选的；选的那个卸载了就是 API 小窗）
+    /// 现在默认用哪个问（设置里挑的；没挑过：接口填好了是 API 小窗，没填是自动用的本机 AI App）
     var askDefaultIndex: Int {
-        let id = AskApp.current?.id ?? ""
-        return askChoices.firstIndex { $0.id == id } ?? 0   // 找不到就是第一个：API 小窗
+        let id = AskApp.effective?.id ?? AskApp.apiID
+        return askChoices.firstIndex { $0.id == id } ?? 0
     }
 
     /// 右边列表摆哪：贴着结果列表右边、和「问 AI」那一行对齐；右边放不下就放左边。选着「问 AI」或者正在里面选时才有

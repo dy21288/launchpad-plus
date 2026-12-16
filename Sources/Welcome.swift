@@ -291,8 +291,8 @@ enum Tour {
                 TourRow([.search], L("选到「问 AI」右边会列出本机能用的 AI：鼠标移过去或按 → 挑一个问，⌘↩ 把它设为默认", "With Ask AI selected, the AIs on this Mac are listed on the right: move the pointer over or press → to pick one, ⌘↩ makes it the default", "Con Preguntar a la IA seleccionado, a la derecha aparecen las IA de este Mac: mueve el puntero o pulsa → para elegir una; ⌘↩ la deja como predeterminada", "عند تحديد «اسأل الذكاء الاصطناعي» تظهر على اليمين تطبيقات الذكاء المتاحة على هذا الـ \u{2066}Mac\u{2069}: حرّك المؤشر إليها أو اضغط → لاختيار أحدها، و\u{2066}⌘↩\u{2069} يجعله الافتراضي")),
             ]),
             TourGroup(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"), [
-                TourRow([], L("本机装的 AI App（Claude、ChatGPT、豆包等）：截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去", "An AI app on this Mac (Claude, ChatGPT and others): the screenshot is pasted into its chat for you to type your question; text from the search field is sent right away", "Una app de IA de este Mac (Claude, ChatGPT y otras): la captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento", "تطبيق ذكاء اصطناعي على هذا الـ \u{2066}Mac\u{2069} (مثل \u{2066}Claude\u{2069} و\u{2066}ChatGPT\u{2069}): تُلصق لقطة الشاشة في محادثته لتكتب سؤالك، والنص من حقل البحث يُرسل فورًا")),
-                TourRow([], L("API 小窗：到 设置 →「问 AI」填自己的 AI 接口，Claude、ChatGPT、Gemini、DeepSeek 这类都行，选能看图的模型", "API window: add your own AI service in Settings → Ask AI. Claude, ChatGPT, Gemini, DeepSeek and similar all work; pick a model that accepts images", "Ventana de API: añade tu propio servicio de IA en Ajustes → Preguntar a la IA. Sirven Claude, ChatGPT, Gemini, DeepSeek y similares; elige un modelo que acepte imágenes", "نافذة API: أضف خدمة الذكاء الاصطناعي الخاصة بك في الإعدادات ← اسأل الذكاء الاصطناعي. تعمل \u{2066}Claude\u{2069} و\u{2066}ChatGPT\u{2069} و\u{2066}Gemini\u{2069} و\u{2066}DeepSeek\u{2069} وما شابهها؛ اختر نموذجًا يقبل الصور")),
+                TourRow([], L("本机装的 AI App（Claude、ChatGPT、豆包等）：没填 API 时自动用它。截图贴进它的对话框，你接着打字问；打的字直接发出去", "An AI app on this Mac (Claude, ChatGPT and others), used automatically until you set up an API: the screenshot is pasted into its chat for you to type your question; typed text is sent right away", "Una app de IA de este Mac (Claude, ChatGPT y otras), que se usa sola mientras no configures una API: la captura se pega en su chat para que escribas la pregunta; el texto escrito se envía al momento", "تطبيق ذكاء اصطناعي على هذا الـ \u{2066}Mac\u{2069} (مثل \u{2066}Claude\u{2069} و\u{2066}ChatGPT\u{2069})، ويُستخدم تلقائيًا ما دمت لم تضبط واجهة API: تُلصق لقطة الشاشة في محادثته لتكتب سؤالك، والنص المكتوب يُرسل فورًا")),
+                TourRow([], L("API 小窗：到 设置 →「问 AI」选 Claude、ChatGPT 或 Gemini，贴上密钥就能用", "API window: in Settings → Ask AI, pick Claude, ChatGPT or Gemini and paste your API key", "Ventana de API: en Ajustes → Preguntar a la IA, elige Claude, ChatGPT o Gemini y pega tu clave", "نافذة API: في الإعدادات ← اسأل الذكاء الاصطناعي اختر \u{2066}Claude\u{2069} أو \u{2066}ChatGPT\u{2069} أو \u{2066}Gemini\u{2069} والصق مفتاحك")),
             ]),
             TourGroup(L("API 小窗里", "In the API window", "En la ventana de API", "في نافذة API"), [
                 TourRow([.key("↩")], L("发出去；答完还能接着问", "Sends your question; after the answer, keep asking", "Envía la pregunta; tras la respuesta, puedes seguir preguntando", "يرسل السؤال؛ وبعد الإجابة يمكنك متابعة السؤال")),
@@ -326,7 +326,7 @@ enum Tour {
             ]),
             TourGroup(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"), [
                 TourRow([], L("点右边那个键，再按想换成的键，比如大写锁定换成回车；点「添加…」改别的键", "Click the key on the right, then press what it should become, such as Caps Lock into Return; click Add… to change another key", "Haz clic en la tecla de la derecha y pulsa en qué se convierte, por ejemplo Bloq Mayús en Retorno; con Añadir… cambias otra tecla", "انقر المفتاح على اليمين ثم اضغط ما يصبح عليه، مثل Caps Lock إلى Return؛ وانقر «إضافة…» لتغيير مفتاح آخر")),
-                TourRow([], L("所有键盘、所有 App 都有效，输密码时也一样", "Works on every keyboard and in every app, even in password fields", "Funciona en todos los teclados y apps, incluso al escribir contraseñas", "يعمل على كل لوحات المفاتيح وفي كل التطبيقات، حتى عند كتابة كلمات المرور")),
+                TourRow([], L("全局生效", "Works everywhere", "Funciona en todo el sistema", "يعمل في كل مكان")),
                 TourRow([], L("换成它自己就是不改；退出启动台+，键盘就还原", "A key set to itself is left unchanged; quit Launchpad+ and your keys go back to normal", "Una tecla asignada a sí misma no cambia; sal de Launchpad+ y las teclas vuelven a ser como antes", "المفتاح المعيَّن إلى نفسه لا يتغير؛ وأنهِ \u{2066}Launchpad+\u{2069} لتعود المفاتيح كما كانت")),
             ]),
          ],
@@ -539,16 +539,16 @@ struct WelcomeView: View {
                 HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
             }
             setupRow(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام")) {
-                Picker("", selection: askChoice) {
-                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag("")
+                Picker("", selection: AskApp.choice(settings)) {
+                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag(AskApp.apiID)
                     ForEach(askApps) { Text($0.name).tag($0.id) }
-                    if let a = AskApp.find(d.askApp), !askApps.contains(a) { Text(a.name).tag(a.id) }
+                    if let a = AskApp.effective, !askApps.contains(where: { $0.id == a.id }) { Text(a.name).tag(a.id) }
                     Divider()
                     Text(L("其他 App…", "Other App…", "Otra app…", "تطبيق آخر…")).tag("?")
                 }
                 .labelsHidden().fixedSize()
-                .onAppear { askApps = AskApp.installed() }
-                if AskApp.find(d.askApp) == nil && !askStore.config.ready {
+                .onAppear { askApps = AskApp.installed(); AskApp.remember(askApps) }
+                if AskApp.effective == nil && !askStore.config.ready {
                     Button(L("填 AI 接口…", "Set Up AI Service…", "Configurar servicio de IA…", "إعداد خدمة الذكاء الاصطناعي…")) {
                         SettingsNav.shared.pane = .ask
                         controller.openSettings()
@@ -569,13 +569,6 @@ struct WelcomeView: View {
         .padding(.leading, 70)   // 和标题对齐（图标 56 + 间距 14）
     }
 
-    /// 「用什么问」：空 = API 小窗；"?" = 其他 App…（弹出来挑，挑好才换）。和 设置 →「问 AI」里那个一样
-    private var askChoice: Binding<String> {
-        Binding(get: { AskApp.find(settings.data.askApp) == nil ? "" : settings.data.askApp },
-                set: { v in
-                    if v == "?" { AskApp.pick { settings.data.askApp = $0 } } else { settings.data.askApp = v }
-                })
-    }
 
     /// 一页的说明：一组一个小标题，每行左边键帽、右边做什么。左边那列跟着这页最宽的一排键帽走（最宽 230 点，放不下就折行），右边的字都从同一条线开始
     private func guideCard(_ p: TourPage) -> some View {

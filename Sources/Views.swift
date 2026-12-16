@@ -978,7 +978,7 @@ struct SpotRowView: View {
             let e = WebSearch.current
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
         case .ask:
-            if let a = AskApp.current { return L("在 \(a.name) 里问", "Ask in \(a.name)", "Preguntar en \(a.name)", "اسأل في \(a.name)") }
+            if let a = AskApp.effective { return L("在 \(a.name) 里问", "Ask in \(a.name)", "Preguntar en \(a.name)", "اسأل في \(a.name)") }
             let c = AskStore.shared.config
             guard c.ready else { return L("还没填 AI 接口，回车去设置", "No AI service set up yet. Press Return to set one up", "Aún no hay servicio de IA. Pulsa Retorno para configurarlo", "لم تُضبط خدمة الذكاء الاصطناعي بعد. اضغط الرجوع لضبطها") }
             return L("用 \(c.useModel) 回答", "Answered by \(c.useModel)", "Responde \(c.useModel)", "يجيب \(c.useModel)")

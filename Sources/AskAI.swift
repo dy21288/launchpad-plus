@@ -12,36 +12,100 @@ import UniformTypeIdentifiers
 
 // MARK: - 接口的设置（单独一个文件，只有自己能读；不进排列和设置的备份）
 
+/// API 小窗用哪家（2026-12-16 加的）：选了 Claude、ChatGPT、Gemini，地址和推荐的模型自己带上，一般只要贴密钥；其他的自己填地址
+enum AskService: String, CaseIterable, Identifiable {
+    case claude, openai, gemini, custom
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .claude: return "Claude"
+        case .openai: return "ChatGPT"
+        case .gemini: return "Gemini"
+        case .custom: return L("其他", "Other", "Otro", "أخرى")
+        }
+    }
+    /// 接口地址（其他 = 自己填）
+    var url: String? {
+        switch self {
+        case .claude: return "https://api.anthropic.com"
+        case .openai: return "https://api.openai.com/v1"
+        case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
+        case .custom: return nil
+        }
+    }
+    /// 模型不填就用这个（都能看图）。各家常换新模型：Gemini 用官方一直指向最新 Flash 的别名，另两家用 2026-12 的旗舰，过时了改这里
+    var model: String {
+        switch self {
+        case .claude: return "claude-opus-5-5"
+        case .openai: return "gpt-6.3-astra"
+        case .gemini: return "gemini-flash-latest"
+        case .custom: return ""
+        }
+    }
+    /// 去哪申请密钥
+    var keyPage: URL? {
+        switch self {
+        case .claude: return URL(string: "https://platform.claude.com/settings/keys")
+        case .openai: return URL(string: "https://platform.openai.com/api-keys")
+        case .gemini: return URL(string: "https://aistudio.google.com/apikey")
+        case .custom: return nil
+        }
+    }
+    /// 以前的设置没记服务：按填的地址认（没填过的新用户 = Claude）
+    static func guess(_ url: String) -> AskService {
+        let u = url.trimmingCharacters(in: .whitespaces).lowercased()
+        if u.isEmpty || u.contains("anthropic") { return .claude }
+        if u.contains("api.openai.com") { return .openai }
+        if u.contains("generativelanguage.googleapis.com") { return .gemini }
+        return .custom
+    }
+}
+
 struct AskConfig: Codable, Equatable {
-    var baseURL = ""             // 接口地址（自己填，没有默认的）
-    var apiKey = ""
+    var service = AskService.claude.rawValue   // 用哪家（AskService）；存成字，认不出来的当「其他」
+    var baseURL = ""             // 接口地址：只有「其他」用（自己填）
+    var apiKey = ""              // 现在这家的密钥
     var login = false            // Claude 用 ant 登录代替密钥（登录一次，之后自己续期）
-    var model = ""               // 模型名（自己填）
-    var question = ""            // 不打字直接回车时问的那句，不填用默认的
+    var model = ""               // 模型名：不填用这家推荐的
+    var keys: [String: String] = [:]     // 换到别家时，原来那家的密钥、模型先记着，换回来还在
+    var models: [String: String] = [:]
 
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         let def = AskConfig()
         baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? def.baseURL
+        service = try c.decodeIfPresent(String.self, forKey: .service) ?? AskService.guess(baseURL).rawValue
         apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? def.apiKey
         login = try c.decodeIfPresent(Bool.self, forKey: .login) ?? def.login
         model = try c.decodeIfPresent(String.self, forKey: .model) ?? def.model
-        question = try c.decodeIfPresent(String.self, forKey: .question) ?? def.question
+        keys = (try? c.decodeIfPresent([String: String].self, forKey: .keys)) ?? [:]
+        models = (try? c.decodeIfPresent([String: String].self, forKey: .models)) ?? [:]
     }
 
-    static var defaultQuestion: String { L("认真分析回答", "Analyze this carefully and answer", "Analiza esto con cuidado y responde", "حلّل هذا بعناية وأجب") }
+    var kind: AskService { AskService(rawValue: service) ?? .custom }
+    /// 换一家：这家的密钥、模型记下来，那家以前记着的拿回来
+    mutating func switchTo(_ s: AskService) {
+        guard s != kind else { return }
+        keys[service] = apiKey
+        models[service] = model
+        service = s.rawValue
+        apiKey = keys[service] ?? ""
+        model = models[service] ?? ""
+        if s == .custom, AskService.allCases.contains(where: { $0.url != nil && baseURL.lowercased().hasPrefix($0.url!.lowercased()) }) { baseURL = "" }
+    }
+    /// 真正发到哪
+    var url: String { kind.url ?? baseURL.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// 地址是 Anthropic 的（或用 Claude 登录）就按 Claude 的写法发，其他都按 OpenAI 兼容的写法发（ChatGPT、Gemini、DeepSeek 等都支持）
-    /// 选了 Claude 登录、这台电脑也装了 ant 才算用登录；没装 ant 就照常用地址和密钥
-    var useLogin: Bool { login && ClaudeLogin.antPath != nil }
-    var isClaude: Bool { useLogin || baseURL.lowercased().contains("anthropic") }
-    var useModel: String { model.trimmingCharacters(in: .whitespaces) }
-    var useQuestion: String { let q = question.trimmingCharacters(in: .whitespaces); return q.isEmpty ? Self.defaultQuestion : q }
-    /// 地址、密钥、模型三样都填了才能问；用 Claude 登录的只要填模型（登没登录问的时候再说）
+    /// Claude（或用 Claude 登录）按 Claude 的写法发，其他都按 OpenAI 兼容的写法发（ChatGPT、Gemini、DeepSeek 等都支持）
+    /// 服务选的是 Claude、选了 Claude 登录、这台电脑也装了 ant 才算用登录；没装 ant 就照常用密钥
+    var useLogin: Bool { login && kind == .claude && ClaudeLogin.antPath != nil }
+    var isClaude: Bool { useLogin || kind == .claude || (kind == .custom && baseURL.lowercased().contains("anthropic")) }
+    var useModel: String { let m = model.trimmingCharacters(in: .whitespaces); return m.isEmpty ? kind.model : m }
+    /// 能问了：用 Claude 登录的有模型就行（登没登录问的时候再说）；其他要地址、密钥、模型都有（三家自带的地址和模型不用填）
     var ready: Bool {
         if useLogin { return !useModel.isEmpty }
-        return !baseURL.trimmingCharacters(in: .whitespaces).isEmpty && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !useModel.isEmpty
+        return !url.isEmpty && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !useModel.isEmpty
     }
 }
 
@@ -451,7 +515,7 @@ enum AskAPI {
     /// token：Claude 登录拿到的令牌；nil = 用自己填的密钥
     private static func send(_ cfg: AskConfig, turns: [Turn], token: String?, done: @escaping (Result<String, Failure>) -> Void) {
         let key = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = token != nil ? "https://api.anthropic.com" : cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        var base = token != nil ? "https://api.anthropic.com" : cfg.url
         while base.hasSuffix("/") { base.removeLast() }
         var req: URLRequest
         var body: [String: Any]
@@ -473,7 +537,8 @@ enum AskAPI {
                 parts += docs.map {
                     ["type": "document", "title": $0.name, "source": ["type": "base64", "media_type": "application/pdf", "data": $0.pdf!.base64EncodedString()]]
                 }
-                parts.append(["type": "text", "text": words(t) { $0.pdf != nil }])
+                let w = words(t) { $0.pdf != nil }
+                if !w.isEmpty { parts.append(["type": "text", "text": w]) }   // 只发图没打字：不带空的文字（Claude 不收）
                 return ["role": "user", "content": parts]
             }
             body = ["model": cfg.useModel, "max_tokens": 16000, "system": system, "messages": msgs]
@@ -493,7 +558,8 @@ enum AskAPI {
                 var parts: [[String: Any]] = imgs.map {
                     ["type": "image_url", "image_url": ["url": "data:\($0.mediaType);base64,\($0.data.base64EncodedString())"]]
                 }
-                parts.append(["type": "text", "text": words(t, skip: scan)])
+                let w = words(t, skip: scan)
+                if !w.isEmpty { parts.append(["type": "text", "text": w]) }
                 msgs.append(["role": "user", "content": parts])
             }
             body = ["model": cfg.useModel, "messages": msgs]
@@ -676,8 +742,7 @@ final class AskSession: ObservableObject {
         let imgs = pending, fs = files
         let typed = !q.isEmpty
         if !typed {
-            guard !imgs.isEmpty || !fs.isEmpty else { return }   // 没写字也没有图、文件：不发
-            q = cfg.useQuestion                                 // 只有图、文件：问默认那句
+            guard !imgs.isEmpty || !fs.isEmpty else { return }   // 没写字也没有图、文件：不发；只有图、文件就只发它们，不替人加提问（2026-12-16 我定的）
         }
         input = ""
         error = ""
@@ -845,7 +910,7 @@ struct AskView: View {
                     if let a = session.pending.first { thumb(a).frame(maxHeight: 120) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(L("还没填 AI 接口", "No AI service set up yet", "Aún no hay servicio de IA configurado", "لم تُضبط خدمة الذكاء الاصطناعي بعد")).font(.headline)
-                        Text(L("到 设置 →「问 AI」填上自己的接口地址、密钥和模型", "In Settings → Ask AI, enter your own API address, key and model", "En Ajustes → Preguntar a la IA, introduce tu dirección, clave y modelo", "في الإعدادات ← اسأل الذكاء الاصطناعي أدخل العنوان والمفتاح والنموذج"))
+                        Text(L("到 设置 →「问 AI」选好服务、贴上密钥", "In Settings → Ask AI, pick a service and paste your API key", "En Ajustes → Preguntar a la IA, elige un servicio y pega tu clave", "في الإعدادات ← اسأل الذكاء الاصطناعي اختر خدمة والصق مفتاحك"))
                             .font(.callout).foregroundStyle(.secondary)
                         Button(L("打开设置…", "Open Settings…", "Abrir Ajustes…", "فتح الإعدادات…"), action: openSettings)
                     }
@@ -859,9 +924,9 @@ struct AskView: View {
                                 if t.mine {
                                     if !t.images.isEmpty { images(t.images, height: 70) }
                                     if !t.files.isEmpty { chips(t.files) }
-                                    Text(t.text).font(.callout).foregroundStyle(.secondary)
+                                    if !t.text.isEmpty { Text(t.text).font(.callout).foregroundStyle(.secondary)
                                         .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07))) }
                                 } else {
                                     if !t.shown.isEmpty {
                                         Text(t.shown).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -2163,7 +2228,7 @@ final class AskAI: NSObject {
 
     /// 截图编辑界面里点「问 AI」：画好的图带进一个新的小窗口（开满了就提示先关一个）
     func ask(png: Data) {
-        if let app = AskApp.current { AskApp.send(app, png: png, text: nil); return }
+        if let app = AskApp.effective { AskApp.send(app, png: png, text: nil); return }
         guard windows.count < Self.maxWindows else {
             // 开满了：画好的截图别丢，放进剪贴板，关掉一个再 ⌘V 就能接着问
             let pb = NSPasteboard.general
@@ -2179,7 +2244,7 @@ final class AskAI: NSObject {
     /// ⇧⌘2 按下时：能不能开始框（没填 AI 接口也没选 AI App 就去设置；小窗开满了就说一声）
     func quickReady() -> Bool {
         if !AskStore.shared.config.ready {
-            if AskApp.current != nil { return true }
+            if AskApp.effective != nil { return true }
             openSettings?()
             return false
         }
@@ -2190,7 +2255,7 @@ final class AskAI: NSObject {
     /// ⇧⌘2 框好了（png 没有 = 没框，直接按的回车 / 空格）：填了 AI 接口就进 API 小窗（老用户的习惯），没填、选的是本机 AI App 就交给它
     func quick(png: Data?) {
         guard AskStore.shared.config.ready else {
-            guard let app = AskApp.current else { openSettings?(); return }
+            guard let app = AskApp.effective else { openSettings?(); return }
             if let png { AskApp.send(app, png: png, text: nil) } else {
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = true
@@ -2228,6 +2293,14 @@ final class AskAI: NSObject {
         if !question.isEmpty { s.input = question; s.send() }
     }
 
+    /// 带一张图、不打字直接发（测试通知 asknotext）
+    func openTestImage(_ url: URL) {
+        let s = AskSession()
+        open(s)
+        windows.last?.test = true
+        if let d = try? Data(contentsOf: url), let img = AskImage.make(d) { s.pending = [img]; s.send() }
+    }
+
     /// 只关测试开的小窗口
     func closeTests() { for w in windows where w.test { w.panel.close() } }
 
@@ -2241,11 +2314,11 @@ final class AskAI: NSObject {
     }
 
     /// 搜索框里打的字直接问（没有截图）：弹小窗口马上发出去；没填接口就直接打开设置的「问 AI」一页
-    /// via：这一次指定用哪个问（搜索结果里「问 AI」右边列表里挑的）：空 = API 小窗，App 的身份 = 那个 App；不给就用设置里默认的
+    /// via：这一次指定用哪个问（搜索结果里「问 AI」右边列表里挑的）：AskApp.apiID = API 小窗，App 的身份 = 那个 App；不给就用现在默认的
     func ask(_ text: String, via: String? = nil) {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        if let app = via.map({ AskApp.find($0) }) ?? AskApp.current { AskApp.send(app, png: nil, text: q); return }
+        if let app = via.map({ AskApp.find($0) }) ?? AskApp.effective { AskApp.send(app, png: nil, text: q); return }
         guard AskStore.shared.config.ready else { openSettings?(); return }
         guard windows.count < Self.maxWindows else { full(); return }
         let s = AskSession()
@@ -2314,10 +2387,31 @@ enum AskApp {
         return n.hasSuffix(".app") ? String(n.dropLast(4)) : n
     }
 
-    /// 设置里选的那个 App（没选、或者已经卸载了就是 nil，照旧用API 小窗）
+    /// 设置里「用什么问」记的：apiID = 指定用 API 小窗；空 = 没挑过（自动：接口填好了用 API 小窗，没填就交给本机装的 AI App）；别的是 App 的身份
+    static let apiID = "api"
+
+    /// 设置里挑定的那个 App（没挑、挑的是 API 小窗、或者已经卸载了就是 nil）
     static var current: Found? { find(AppSettings.shared.data.askApp) }
+
+    /// 现在实际交给哪个 App 问（nil = API 小窗）。没挑过、接口也没填好时自动用本机装的第一个常见 AI App（2026-12-16 定的：没有密钥的人不用先去设置）
+    static var effective: Found? {
+        let id = AppSettings.shared.data.askApp
+        if let a = find(id) { return a }
+        if id == apiID || AskStore.shared.config.ready { return nil }
+        if seen == nil { seen = installed() }
+        return seen?.first { FileManager.default.fileExists(atPath: $0.url.path) }
+    }
+    /// 本机装的常见 AI App 记一份（扫「应用程序」要几十毫秒）：打开启动台、打开设置里这一页时跟着更新。只在主线程用
+    private static var seen: [Found]?
+    static func remember(_ list: [Found]) { seen = list }
+
+    /// 设置、向导里「用什么问」那个选择框：显示现在实际用的（没挑过时是自动用的那个）；"?" = 其他 App…（弹出来挑，挑好才换）
+    static func choice(_ settings: AppSettings) -> Binding<String> {
+        Binding(get: { effective?.id ?? apiID },
+                set: { v in if v == "?" { pick { settings.data.askApp = $0 } } else { settings.data.askApp = v } })
+    }
     static func find(_ id: String) -> Found? {
-        guard !id.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        guard !id.isEmpty, id != apiID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
         return Found(id: id, name: name(url), url: url)
     }
 
@@ -2333,7 +2427,7 @@ enum AskApp {
         }
     }
 
-    private static var job = 0   // 连着问两次，前一次还没贴的不贴了
+    fileprivate static var job = 0   // 连着问两次，前一次还没贴的不贴了
 
     /// 图（或字）放进剪贴板 → 打开 App → 等它到最前面 → ⌘V；字再回车发出去
     static func send(_ app: Found, png: Data?, text: String?) {
@@ -2347,37 +2441,192 @@ enum AskApp {
         }
         job += 1
         let mine = job
-        let stamp = pb.changeCount   // 等 App 出来的这一两秒里人又拷了别的：不贴了，免得把别的东西发给 AI
-        let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: app.id).isEmpty
+        let stamp = pb.changeCount   // 等 App 出来的这一会儿里人又拷了别的：不贴了，免得把别的东西发给 AI
+        let t0 = Date()
+        trace?("开始 \(app.id)")
+        NSApp.yieldActivation(toApplicationWithBundleIdentifier: app.id)   // 让它能到最前面（截图编辑界面收起后启动台+ 自己不在前台）
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
         NSWorkspace.shared.openApplication(at: app.url, configuration: cfg) { _, err in
             DispatchQueue.main.async {
+                trace?("打开完成")
                 if err != nil { NSSound.beep(); return }
                 guard AXIsProcessTrusted() else { return }
-                waitFront(app.id, tries: 80) {
-                    // 刚打开的 App 窗口出来了输入框还要一会儿才能用
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (wasRunning ? 0.45 : 2.0)) {
-                        guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id else { return }
-                        guard NSPasteboard.general.changeCount == stamp else { Store.log("问 AI：等 App 出来时剪贴板换了内容，没有替人粘贴"); return }
-                        key(9, .maskCommand)   // ⌘V
-                        guard png == nil else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id,
-                                  NSPasteboard.general.changeCount == stamp else { return }
-                            key(36, [])        // 回车
-                        }
-                    }
+                let w = Waiter(id: app.id, job: mine, t0: t0) {
+                    guard NSPasteboard.general.changeCount == stamp else { Store.log("问 AI：等 App 出来时剪贴板换了内容，没有替人粘贴"); return }
+                    if dryRun { trace?(String(format: "该贴了（试跑，没按 ⌘V）%.2f 秒", Date().timeIntervalSince(t0))); return }
+                    key(9, .maskCommand)   // ⌘V
+                    trace?(String(format: "粘贴 %.2f 秒", Date().timeIntervalSince(t0)))
+                    guard png == nil, let text else { return }
+                    // 打的字：等字真的进了输入框再回车（最多 1.5 秒）
+                    enterWhenIn(app.id, text: text, job: mine, stamp: stamp, until: Date().addingTimeInterval(1.5))
                 }
+                waitQueue.async { w.tick() }
             }
         }
     }
 
-    /// 等这个 App 到最前面（每 0.1 秒看一次）
-    private static func waitFront(_ id: String, tries: Int, _ then: @escaping () -> Void) {
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id { then(); return }
-        guard tries > 0 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { waitFront(id, tries: tries - 1, then) }
+    /// 测试用：每一步写一行（测试通知 asksend）；dryRun = 走到要贴那一步就停，不按 ⌘V
+    static var trace: ((String) -> Void)?
+    static var dryRun = false
+    /// 看 App 界面要跨进程问，App 刚启动时一问要等好一会儿：放后台，不卡启动台+
+    private static let waitQueue = DispatchQueue(label: "qidongtai.askapp.wait", qos: .userInitiated)
+
+    /// 等 App 的输入框能用了就粘贴，不死等（2026-12-16 我定的）：每 0.05 秒看一次——
+    /// 到了最前面、窗口出来了、输入框里有光标就贴（豆包、千问、Claude 这类网页做的 App 要先打开它的无障碍信息才看得到输入框）；
+    /// 光标不在输入框里（Gemini 打开时就这样）就在窗口里找输入框，把光标放进去；实在认不出输入框，窗口出来 4 秒后照样贴；
+    /// 窗口 30 秒还没出来、出来 10 秒还没好、或者人切走了，就不贴，图留在剪贴板里
+    private final class Waiter {
+        let id: String, job: Int, t0: Date
+        let fire: () -> Void
+        var ax: AXUIElement?
+        var winAt: Date?
+        var nudged = false
+        var lastLook = Date.distantPast
+        var lastAX = Date.distantPast
+        var wasFront = false
+        var lastRole = ""
+        var turnedOn = false   // 这次替它打开了「增强的无障碍界面」，贴完要关回去
+        init(id: String, job: Int, t0: Date, fire: @escaping () -> Void) { self.id = id; self.job = job; self.t0 = t0; self.fire = fire }
+
+        /// 在 waitQueue 上跑
+        func tick() {
+            guard job == AskApp.job else { done(); return }
+            let now = Date()
+            // App 启动慢的（电脑忙时网页做的 App 要十来秒）等窗口最多 30 秒；窗口出来以后等输入框最多 10 秒
+            if now.timeIntervalSince(t0) > 30 || winAt.map({ now.timeIntervalSince($0) > 10 }) == true {
+                DispatchQueue.main.async { Store.log("问 AI：等 \(self.id) 的输入框没等到，没有替人粘贴（截图还在剪贴板里，可以自己 ⌘V）") }
+                AskApp.trace?("超时")
+                done()
+                return
+            }
+            if step(now) {
+                DispatchQueue.main.async { self.fire() }
+                // 贴完、回车完再把「增强的无障碍界面」关回去（一直开着，有的 App 拖窗口、动画会变慢）
+                AskApp.waitQueue.asyncAfter(deadline: .now() + 2.5) { self.done() }
+                return
+            }
+            AskApp.waitQueue.asyncAfter(deadline: .now() + 0.05) { self.tick() }
+        }
+
+        private func done() {
+            guard turnedOn, let ax else { return }
+            turnedOn = false
+            AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
+
+        /// true = 可以贴了（由 tick 回主线程贴）
+        private func step(_ now: Date) -> Bool {
+            guard let ra = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return false }
+            let pid = ra.processIdentifier
+            if ax == nil {
+                let e = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(e, 0.25)
+                ax = e
+            }
+            guard let ax else { return false }
+            // 窗口出来之前什么都不碰：这时打开下面的开关，网页做的 App 启动要慢好几秒
+            guard AskApp.hasWindow(pid) else { return false }
+            if winAt == nil { winAt = now; AskApp.trace?(String(format: "窗口 %.2f 秒", now.timeIntervalSince(t0))) }
+            // 网页做的 App（Electron、Chromium 这类）平时不把界面告诉系统，打开以后才认得出输入框；刚启动时打开会没生效，每半秒再开一次。
+            // 「增强的无障碍界面」是读屏软件用的开关：本来就开着（用读屏的人）就不动它，是这里开的贴完关回去
+            if now.timeIntervalSince(lastAX) > 0.5 {
+                lastAX = now
+                AXUIElementSetAttributeValue(ax, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                if !turnedOn, (AskApp.attr(ax, "AXEnhancedUserInterface") as? Bool) != true {
+                    if AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue) == .success { turnedOn = true }
+                } else if turnedOn {
+                    AXUIElementSetAttributeValue(ax, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+                }
+            }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                // 窗口出来了还没到前面：叫它一次（人自己切走了就不再抢）
+                if !nudged, now.timeIntervalSince(winAt!) > 0.3 { nudged = true; ra.activate() }
+                return false
+            }
+            if !wasFront { wasFront = true; AskApp.trace?(String(format: "到最前面 %.2f 秒", now.timeIntervalSince(t0))) }
+            let f = AskApp.focused(ax)
+            if AskApp.trace != nil {
+                let r = f.map { (AskApp.attr($0, kAXRoleAttribute) as? String ?? "?") + "/" + (AskApp.attr($0, kAXSubroleAttribute) as? String ?? "") } ?? "无"
+                if r != lastRole { lastRole = r; AskApp.trace?(String(format: "光标在 %@ %.2f 秒", r, now.timeIntervalSince(t0))) }
+            }
+            if let f, AskApp.isInput(f) {
+                AskApp.trace?(String(format: "输入框有光标 %.2f 秒", now.timeIntervalSince(t0)))
+                return true
+            }
+            // 光标不在输入框里：隔一会儿在窗口里找输入框，把光标放进去
+            if now.timeIntervalSince(lastLook) > 0.5 {
+                lastLook = now
+                let w = AskApp.attr(ax, kAXFocusedWindowAttribute) ?? AskApp.attr(ax, kAXMainWindowAttribute)
+                if let w, CFGetTypeID(w) == AXUIElementGetTypeID(), let box = AskApp.findInput(w as! AXUIElement) {
+                    AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    AskApp.trace?(String(format: "把光标放进输入框 %.2f 秒", now.timeIntervalSince(t0)))
+                }
+            }
+            if now.timeIntervalSince(winAt!) > 4 {
+                AskApp.trace?("认不出输入框，照样贴")
+                return true
+            }
+            return false
+        }
+    }
+
+    /// 打的字进了输入框（输入框里的字有它）就回车；认不出就到点回车
+    private static func enterWhenIn(_ id: String, text: String, job mine: Int, stamp: Int, until: Date) {
+        waitQueue.asyncAfter(deadline: .now() + 0.05) {
+            guard mine == job, NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id,
+                  NSPasteboard.general.changeCount == stamp else { return }
+            var inBox = false
+            if let ra = NSRunningApplication.runningApplications(withBundleIdentifier: id).first,
+               let f = focused(AXUIElementCreateApplication(ra.processIdentifier)),
+               let v = attr(f, kAXValueAttribute) as? String {
+                inBox = v.contains(String(text.prefix(12)))
+            }
+            if inBox || Date() > until {
+                key(36, [])   // 回车
+                trace?(inBox ? "字进去了，回车" : "认不出字进没进去，到点回车")
+            } else {
+                enterWhenIn(id, text: text, job: mine, stamp: stamp, until: until)
+            }
+        }
+    }
+
+    fileprivate static func attr(_ e: AXUIElement, _ a: String) -> AnyObject? {
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+    }
+    fileprivate static func focused(_ app: AXUIElement) -> AXUIElement? {
+        guard let f = attr(app, kAXFocusedUIElementAttribute), CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
+        return (f as! AXUIElement)
+    }
+    /// 能打字的地方：文本框、多行文本、带输入的下拉框
+    fileprivate static func isInput(_ e: AXUIElement) -> Bool {
+        let role = attr(e, kAXRoleAttribute) as? String ?? ""
+        guard role == kAXTextAreaRole || role == kAXTextFieldRole || role == kAXComboBoxRole else { return false }
+        var ok: DarwinBoolean = false
+        AXUIElementIsAttributeSettable(e, kAXValueAttribute as CFString, &ok)
+        return ok.boolValue || role == kAXTextAreaRole
+    }
+    /// 窗口里第一个能打字的地方：最多看 1200 个元素、花 0.15 秒（App 刚启动时很忙，一个个问很慢，别把等它的整个过程拖住）
+    fileprivate static func findInput(_ root: AXUIElement) -> AXUIElement? {
+        var queue = [root], i = 0
+        let end = Date().addingTimeInterval(0.15)
+        while i < queue.count, i < 1200, Date() < end {
+            let e = queue[i]
+            i += 1
+            if isInput(e) { return e }
+            if let kids = attr(e, kAXChildrenAttribute) as? [AXUIElement] { queue += kids }
+        }
+        return nil
+    }
+    /// 这个进程有没有摆在屏幕上的普通窗口（不算菜单栏图标、小浮窗）
+    fileprivate static func hasWindow(_ pid: pid_t) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains {
+            guard ($0[kCGWindowOwnerPID as String] as? pid_t) == pid, ($0[kCGWindowLayer as String] as? Int) == 0,
+                  let b = $0[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+            return (b["Width"] ?? 0) > 200 && (b["Height"] ?? 0) > 150
+        }
     }
 
     private static func key(_ code: CGKeyCode, _ flags: CGEventFlags) {
@@ -2393,32 +2642,35 @@ enum AskApp {
 
 // MARK: - 设置 →「问 AI」一页
 
-/// 设置 →「问 AI」一页（2026-12-12 从「搜索」里分出来单独一页）：开关、搜索框里排谁在前，下面是接口（地址、密钥、模型、默认提问；Claude 一直联网搜索，不给开关）。
-/// 没有单独的快捷键（2026-12-12 并进截图）
+/// 设置 →「问 AI」一页（2026-12-12 从「搜索」里分出来单独一页）：开关、⇧⌘2、用什么问；用 API 小窗时下面是服务、密钥、模型（Claude 一直联网搜索，不给开关）
 struct AskSettings: View {
     @ObservedObject var settings: AppSettings
     let controller: Controller
     @ObservedObject private var store = AskStore.shared
     @State private var apps: [AskApp.Found] = []
 
-    /// 「用什么问」：空 = API 小窗；"?" = 其他 App…（弹出来挑，挑好才换）
-    private var appChoice: Binding<String> {
-        Binding(get: { AskApp.find(settings.data.askApp) == nil ? "" : settings.data.askApp },
-                set: { v in
-                    if v == "?" { AskApp.pick { settings.data.askApp = $0 } } else { settings.data.askApp = v }
-                })
+    private var useApp: Bool { AskApp.effective != nil }
+    /// 没挑过，是自动用的本机 App（接口还没填）
+    private var auto: Bool { useApp && AskApp.current == nil }
+    /// 动过下面 API 小窗的设置 = 就是要用它：「用什么问」定成 API 小窗，不然换服务、清掉密钥重贴的半路接口一时没配好，
+    /// 自动换成本机 App，填的地方跟着不见了
+    private func pin() { if settings.data.askApp.isEmpty { settings.data.askApp = AskApp.apiID } }
+    private func edit<T>(_ k: WritableKeyPath<AskConfig, T>) -> Binding<T> {
+        Binding(get: { store.config[keyPath: k] }, set: { pin(); store.config[keyPath: k] = $0 })
     }
-    private var useApp: Bool { AskApp.find(settings.data.askApp) != nil }
+    private var service: Binding<AskService> {
+        Binding(get: { store.config.kind }, set: { pin(); store.config.switchTo($0) })
+    }
 
     var body: some View {
         Section {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
-                    Text(L("截图后点「问 ✦ AI」（⌘1），或在搜索框里打字后选「问 AI」。可以交给本机装的 AI App，也可以用 API 小窗（AI 服务自己填）。搜索结果里对「问 AI」按 ⌘↩，以后它就排在「在网上搜索」前面",
-                           "After a screenshot, click Ask ✦ AI (⌘1), or type in the search field and choose Ask AI. Hand it to an AI app on this Mac, or use the API window with your own AI service. Press ⌘↩ on Ask AI in the results to list it above Search the Web from then on.",
-                           "Tras una captura, haz clic en Pregunta ✦ IA (⌘1), o escribe en la búsqueda y elige Preguntar a la IA. Pásalo a una app de IA de este Mac o usa la ventana de API con tu propio servicio de IA. Pulsa ⌘↩ sobre Preguntar a la IA en los resultados para que quede por encima de Buscar en la web.",
-                           "بعد لقطة الشاشة انقر «اسأل ✦ الذكاء» (\u{2066}⌘1\u{2069})، أو اكتب في حقل البحث واختر «اسأل الذكاء الاصطناعي». أرسله إلى تطبيق ذكاء اصطناعي على هذا الـ Mac، أو استخدم نافذة API مع خدمتك الخاصة. اضغط \u{2066}⌘↩\u{2069} على «اسأل الذكاء الاصطناعي» في النتائج ليظهر فوق «البحث في الويب» من الآن فصاعدًا."))
+                    Text(L("截图后点「问 ✦ AI」（⌘1），或在搜索框里打字后选「问 AI」",
+                           "After a screenshot, click Ask ✦ AI (⌘1), or type in the search field and choose Ask AI",
+                           "Tras una captura, haz clic en Pregunta ✦ IA (⌘1), o escribe en la búsqueda y elige Preguntar a la IA",
+                           "بعد لقطة الشاشة انقر «اسأل ✦ الذكاء» (\u{2066}⌘1\u{2069})، أو اكتب في حقل البحث واختر «اسأل الذكاء الاصطناعي»"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -2427,58 +2679,73 @@ struct AskSettings: View {
                     HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
                 } label: {
                     Text(L("快捷键", "Shortcut", "Atajo", "الاختصار"))
-                    Text(L("框一块屏幕直接进 API 小窗问，不经过截图编辑", "Drag a box on the screen and ask in the API window right away, skipping the screenshot editor", "Arrastra un recuadro y pregunta directamente en la ventana de API, sin pasar por el editor", "اسحب مربعًا على الشاشة واسأل مباشرة في نافذة API دون المرور بمحرّر اللقطة"))
+                    Text(L("框一块屏幕直接问，不经过截图编辑；填好 API 时进 API 小窗", "Drag a box on the screen and ask right away, skipping the screenshot editor; uses the API window once it’s set up", "Arrastra un recuadro y pregunta directamente, sin pasar por el editor; usa la ventana de API si está configurada", "اسحب مربعًا على الشاشة واسأل مباشرة دون المرور بمحرّر اللقطة؛ ويستخدم نافذة API عند إعدادها"))
                 }
-                Picker(selection: appChoice) {
-                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag("")
+                Picker(selection: AskApp.choice(settings)) {
+                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag(AskApp.apiID)
                     ForEach(apps) { Text($0.name).tag($0.id) }
-                    if let a = AskApp.find(settings.data.askApp), !apps.contains(a) { Text(a.name).tag(a.id) }
+                    if let a = AskApp.effective, !apps.contains(where: { $0.id == a.id }) { Text(a.name).tag(a.id) }
                     Divider()
                     Text(L("其他 App…", "Other App…", "Otra app…", "تطبيق آخر…")).tag("?")
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"))
                         if useApp {
-                            Text(L("截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去。会占用剪贴板",
-                                   "The screenshot is pasted into its chat for you to type your question; text from the search field is sent right away. Uses the clipboard",
-                                   "La captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento. Usa el portapapeles",
-                                   "تُلصق لقطة الشاشة في محادثته لتكتب سؤالك؛ والنص من حقل البحث يُرسل فورًا. يستخدم الحافظة"))
+                            Text(auto ? L("还没填 API，先用它。截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去。会占用剪贴板",
+                                          "No API set up yet, so this app is used. The screenshot is pasted into its chat for you to type your question; text from the search field is sent right away. Uses the clipboard",
+                                          "Aún no hay API configurada, así que se usa esta app. La captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento. Usa el portapapeles",
+                                          "لم تُضبط واجهة API بعد، لذا يُستخدم هذا التطبيق. تُلصق لقطة الشاشة في محادثته لتكتب سؤالك؛ والنص من حقل البحث يُرسل فورًا. يستخدم الحافظة")
+                                      : L("截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去。会占用剪贴板",
+                                          "The screenshot is pasted into its chat for you to type your question; text from the search field is sent right away. Uses the clipboard",
+                                          "La captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento. Usa el portapapeles",
+                                          "تُلصق لقطة الشاشة في محادثته لتكتب سؤالك؛ والنص من حقل البحث يُرسل فورًا. يستخدم الحافظة"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                 }
-                .onAppear { apps = AskApp.installed() }
+                .onAppear { apps = AskApp.installed(); AskApp.remember(apps) }
                 if !useApp {
-                    if ClaudeLogin.antPath != nil {   // 没装 ant 的电脑不出现「用什么连」，只有地址和密钥
-                        Picker(L("用什么连", "Connect with", "Conectar con", "الاتصال عبر"), selection: $store.config.login) {
-                            Text(L("接口地址和密钥", "API address and key", "Dirección y clave de API", "عنوان الواجهة والمفتاح")).tag(false)
+                    Picker(L("服务", "Service", "Servicio", "الخدمة"), selection: service) {
+                        ForEach(AskService.allCases) { Text($0.name).tag($0) }
+                    }
+                    if store.config.kind == .claude, ClaudeLogin.antPath != nil {   // 没装 ant 的电脑不出现「用什么连」，只有密钥
+                        Picker(L("用什么连", "Connect with", "Conectar con", "الاتصال عبر"), selection: edit(\.login)) {
+                            Text(L("密钥", "API key", "Clave de API", "مفتاح الواجهة")).tag(false)
                             Text(L("Claude 登录（不用密钥）", "Claude sign-in (no key)", "Inicio de sesión de Claude (sin clave)", "تسجيل الدخول إلى Claude (بلا مفتاح)")).tag(true)
                         }
                     }
                     if store.config.useLogin {
                         ClaudeLoginRow()
                     } else {
-                        TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: $store.config.baseURL, prompt: Text(""))
-                        SecureField(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"), text: $store.config.apiKey, prompt: Text(""))
+                        if store.config.kind == .custom {
+                            TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: edit(\.baseURL), prompt: Text(verbatim: "https://…/v1"))
+                        }
+                        LabeledContent {
+                            HStack(spacing: 8) {
+                                SecureField("", text: edit(\.apiKey), prompt: Text("")).labelsHidden()
+                                if let page = store.config.kind.keyPage {
+                                    Button(L("去申请…", "Get a Key…", "Obtener clave…", "الحصول على مفتاح…")) { NSWorkspace.shared.open(page) }
+                                }
+                            }
+                        } label: {
+                            Text(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"))
+                        }
                     }
-                    TextField(L("模型", "Model", "Modelo", "النموذج"), text: $store.config.model, prompt: Text(""))
-                    TextField(L("默认提问", "Default question", "Pregunta predeterminada", "السؤال الافتراضي"), text: $store.config.question, prompt: Text(AskConfig.defaultQuestion))
+                    TextField(L("模型", "Model", "Modelo", "النموذج"), text: edit(\.model), prompt: Text(verbatim: store.config.kind.model))
                 }
             }
         } footer: {
-            if useApp {
-                EmptyView()
-            } else if settings.data.askOn && store.config.useLogin {
-                Text(L("用 ant 在浏览器里授权一次，之后自己续期。模型填 Claude 的模型名",
-                       "Authorize once in the browser with ant; it renews itself. Enter a Claude model name",
-                       "Autoriza una vez en el navegador con ant y la sesión se renueva sola. Introduce un nombre de modelo de Claude",
-                       "امنح الإذن مرة واحدة في المتصفح عبر ant، ويتجدد تسجيل الدخول تلقائيًا. أدخل اسم نموذج Claude"))
+            if settings.data.askOn && !useApp && store.config.useLogin {
+                Text(L("用 ant 在浏览器里授权一次，之后自己续期",
+                       "Authorize once in the browser with ant; it renews itself",
+                       "Autoriza una vez en el navegador con ant y la sesión se renueva sola",
+                       "امنح الإذن مرة واحدة في المتصفح عبر ant، ويتجدد تسجيل الدخول تلقائيًا"))
                     .font(.footnote).foregroundStyle(.secondary)
-            } else if settings.data.askOn {
-                Text(L("模型要能看图。ChatGPT、DeepSeek 这类地址填到 /v1，Gemini 填 https://generativelanguage.googleapis.com/v1beta/openai，Claude 填 https://api.anthropic.com。Claude 会自己联网搜索，其他要选自带联网的模型",
-                       "The model must accept images. For ChatGPT, DeepSeek and similar, use the address up to /v1; for Gemini use https://generativelanguage.googleapis.com/v1beta/openai; for Claude use https://api.anthropic.com. Claude searches the web on its own; with other services, pick a model that searches the web itself",
-                       "El modelo debe aceptar imágenes. Para ChatGPT, DeepSeek y similares, la dirección hasta /v1; para Gemini, https://generativelanguage.googleapis.com/v1beta/openai; para Claude, https://api.anthropic.com. Claude busca en la web por sí solo; con otros servicios, elige un modelo que busque en la web",
-                       "يجب أن يقبل النموذج الصور. لـ ChatGPT و DeepSeek وما شابه اكتب العنوان حتى ‎/v1؛ ولـ Gemini اكتب https://generativelanguage.googleapis.com/v1beta/openai؛ ولـ Claude اكتب https://api.anthropic.com. يبحث Claude في الويب تلقائيًا؛ ومع الخدمات الأخرى اختر نموذجًا يبحث في الويب بنفسه"))
+            } else if settings.data.askOn && !useApp && store.config.kind == .custom {
+                Text(L("填兼容 OpenAI 的接口地址（一般到 /v1），模型要能看图",
+                       "Use an OpenAI-compatible address (usually ending in /v1) and a model that accepts images",
+                       "Usa una dirección compatible con OpenAI (normalmente termina en /v1) y un modelo que acepte imágenes",
+                       "استخدم عنوانًا متوافقًا مع OpenAI (ينتهي عادةً بـ ‎/v1) ونموذجًا يقبل الصور"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

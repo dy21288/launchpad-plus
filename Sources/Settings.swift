@@ -740,7 +740,11 @@ struct SettingsPaneView: View {
                 // 没有开关：一条「换成它自己」就是不改
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
-                    Text(L("把一个键换成别的键，比如大写锁定换成回车；所有键盘、输密码时都有效", "Turn a key into another key, such as Caps Lock into Return; works on every keyboard and even in password fields", "Convierte una tecla en otra, por ejemplo Bloq Mayús en Retorno; funciona en todos los teclados e incluso en contraseñas", "حوّل مفتاحًا إلى مفتاح آخر، مثل Caps Lock إلى Return؛ يعمل على كل لوحات المفاتيح وحتى عند كتابة كلمات المرور"))
+                    // 推荐的用法：🌐 和 Control 互换交给系统设置的「修饰键」（系统按键盘分开记，地球键那一层功能也跟着走），不放进这里的列表
+                    Text(L("把一个键换成别的键，全局生效。推荐：大写锁定换成回车，再到系统设置的「修饰键」里把 🌐\u{00A0}键和 Control 互换，让 Control 在左下角。这样右手一直放在触控板上，回车和组合键都交给左手",
+                           "Turn a key into another key, everywhere. Tip: make Caps Lock Return, then swap 🌐 and Control in System Settings › Modifier Keys so Control sits in the bottom-left corner. Your right hand stays on the trackpad while your left hand handles Return and shortcuts",
+                           "Convierte una tecla en otra en todo el sistema. Consejo: convierte Bloq Mayús en Retorno y, en Teclas de modificación de Ajustes del Sistema, intercambia 🌐 y Control para dejar Control en la esquina inferior izquierda. Así la mano derecha se queda en el trackpad y la izquierda se encarga de Retorno y los atajos",
+                           "حوّل مفتاحًا إلى مفتاح آخر في كل مكان. نصيحة: اجعل \u{2066}Caps Lock\u{2069} مفتاح الإدخال، ثم بدّل بين 🌐 و\u{2066}Control\u{2069} من «مفاتيح التعديل» في إعدادات النظام ليصبح \u{2066}Control\u{2069} في الزاوية السفلية اليسرى. هكذا تبقى يدك اليمنى على لوحة التعقب، وتتولى اليسرى الإدخال والاختصارات"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 KeyMapEditor(settings: settings)
