@@ -11,17 +11,17 @@
 
 <p align="center">
   <img src="preview/launchpad.webp" width="100%" alt="启动台 · Launchpad"><br>
-  <sub><b>启动台 · Launchpad</b></sub>
+  <sub><b>启动台 · Launchpad</b>：拇指和三指在触控板上合拢，或点程序坞图标</sub>
 </p>
 
 <p align="center">
   <img src="preview/screenshot.webp" width="100%" alt="截图 · Screenshot"><br>
-  <sub><b>截图</b>：按 ⇧⌘4，直接在上面画 · <b>Screenshot</b>: press ⇧⌘4 and draw on it</sub>
+  <sub><b>截图 · Screenshot</b>：按 ⇧⌘4，直接在上面画</sub>
 </p>
 
 <p align="center">
   <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
-  <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
+  <sub><b>最近拷贝 · Recent Copies</b>：按 ⌥V 打开</sub>
 </p>
 
 ---
@@ -45,7 +45,7 @@
 
 Launchpad is back on your Mac, with ⌘Tab switching, ⌘Space search and screenshots.
 
-- **Launchpad**: pinch to open; drag to arrange and make folders
+- **Launchpad**: pinch with thumb and three fingers, or click the Dock icon, to open; drag to arrange and make folders
 - **⌘Space**: apps, files, settings, maths, the web; pick a file with ↑↓ or point at it, then Space to preview it, Return to copy it (like Recent Copies), ⌘Return to show it in Finder
 - **Recent Copies**: ⌥V; Space to preview it alongside, Return or ⌘C to copy, 1–9 to copy that one right away; several files copied at once open on the right with →, to look at and copy one by one
 - **Screenshot**: ⇧⌘4, drag over an area (or slide two fingers on the trackpad), or click or press Return to capture the window under the pointer, and draw on it: drag down-right for a box, any other way for an arrow; with two fingers on the trackpad or touchscreen, draw arrows and circles, and scrub to pixelate. The buttons below are Ask AI, Pin, Color and Done, or ⌘1–⌘4 (rest the pointer on one to see); Return, ✓ or a double-click outside the shot copies it and saves a copy to the Screenshots folder in Downloads
