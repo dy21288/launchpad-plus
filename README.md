@@ -20,11 +20,6 @@
 </p>
 
 <p align="center">
-  <img src="preview/cmdtab-preview.webp" width="100%" alt="⌘Tab 窗口预览 · ⌘Tab Window Previews"><br>
-  <sub><b>⌘Tab 窗口预览</b>：选到哪个 App，下面就显示它的窗口 · <b>⌘Tab window previews</b>: see the selected app's windows</sub>
-</p>
-
-<p align="center">
   <img src="preview/recent-copies.webp" width="100%" alt="最近拷贝 · Recent Copies"><br>
   <sub><b>最近拷贝</b>：按 ⌥V 打开 · <b>Recent Copies</b>: press ⌥V</sub>
 </p>
