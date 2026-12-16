@@ -198,15 +198,15 @@ if gh release view "$TAG" >/dev/null 2>&1; then
     gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --clobber
 else
     gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
-把「启动台」带回 Mac，另带 ⌘Tab 切换、⌘空格 搜索、最近拷贝（⌥V）和截图问 AI。
+把「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI 和 ⌘Tab。
 
-**安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。以后有新版本，点一下「更新」就自动装好。退出就全部还给系统，不收集数据。
+**安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ---
 
-Launchpad is back on your Mac, with ⌘Tab, ⌘Space search, Recent Copies (⌥V) and Ask AI.
+Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab.
 
-**Install:** download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. Later versions install with one click. Quit to undo everything. No data collection.
+**Install:** download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway.
 
 [README](https://github.com/$LOGIN/$REPO#readme) · vrv@live.com · [小红书 RedNote](https://xhslink.com/o/tfHVjSbABg)
 NOTES

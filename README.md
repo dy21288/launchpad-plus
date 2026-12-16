@@ -26,37 +26,39 @@
 
 ---
 
-把熟悉的「启动台」带回 Mac，另带 ⌘Tab 切换 App、⌘空格 全能搜索、最近拷贝和截图。
+把熟悉的「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI 和 ⌘Tab。
 
-- **启动台**：拇指和三指合拢打开；拖动排序、建文件夹，可一键按使用情况自动排列
-- **⌘空格 搜索**：找 App、文件、系统设置，还能算式、换算、查词典、搜网页，打「锁屏」「关机」这类词回车执行（关机这类会先问）；↑↓ 选到或鼠标指到文件按空格预览，回车拷贝（和最近拷贝一样），⌘↩ 在访达中显示
-- **最近拷贝**：按 ⌥V 打开，空格在右边预览，回车或 ⌘C 拷贝选中的那一条，按 1～9 直接拷第几条；一次拷的好几个文件按 → 在右边拆开，一个个看、单独拷
-- **截图**：按 ⇧⌘4 框一块（触控板也能双指滑着框，不用按），或者点一下、直接回车截鼠标所在的窗口，在图上画：往右下拖是框，往别的方向拖是箭头，拐弯是弯箭头；触控板、触摸屏双指画箭头、画圈，来回搓打马赛克。右下角下面一排按钮从左往右是问 AI、置顶、换颜色（红、绿、蓝）、完成，也能按 ⌘1～⌘4（鼠标停在按钮上能看到）；回车、点 ✓ 或者在截图外面双击就拷贝好，也存一份进「下载」里的「截图」文件夹；编辑时双指轻点两下放大到 2 倍，细处好画，再点两下还原。
-- **问 AI**：截图后点「问 ✦ AI」把画好的图带进来问，也能在搜索框里直接问，或者按 ⇧⌘2 框一块屏幕直接进小窗口问；拷了文件、图片，在启动台里按 ⌘V，选一个 AI 打开，再按 ⌘V 贴进去；没填 API 时自动交给本机装的 AI App（Claude、ChatGPT、Gemini、豆包、千问等，也能自己挑任意一个）：截图自动贴进它的对话框；想用自带的 API 小窗，在设置里选 Claude、ChatGPT 或 Gemini，贴上密钥就行。搜索结果里选到「问 AI」，右边会列出本机能用的 AI，鼠标移过去或按 → 挑一个问（按 ← 回来），⌘↩ 设为默认
-- **⌘Tab**：只列有窗口的 App，选到哪个就在下面预览它的窗口
-- **键盘映射**：任意键换成别的键
-- **随时还原**：退出启动台+ 就全部还给系统；不收集任何数据
+- **启动台**：拇指和三指合拢打开，拖动排序、建文件夹
+- **搜索**：按 ⌘空格，找 App、文件、设置，也能计算、换算、查词典
+- **最近拷贝**：按 ⌥V，回车拷贝，空格预览
+- **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
+- **问 AI**：截图、打字都能问，自动用电脑上的 AI App（豆包、ChatGPT 等），也可以填自己的密钥
+- **⌘Tab**：只列有窗口的 App，下面能预览窗口
+- **键盘映射**：把一个键换成另一个键
 
-交互的每个细节我都琢磨过，不是一味地加功能；样子和手感尽量和系统一致。建议花几分钟看看上面的功能介绍，希望每个功能你都用得上。我在 MacBook Air（M1，8GB）上开发测试，其他机型遇到问题，欢迎反馈。
+退出就全部还给系统，不收集任何数据。
 
-**安装**：下载 `.dmg`，把「启动台+」拖进「应用程序」。提示「无法验证开发者」时，到「系统设置 → 隐私与安全」点「仍要打开」。第一次打开有新手引导，一个功能一页，配图讲怎么用。以后有新版本会提醒，点一下「更新」就自动装好。
+**安装**：下载 `.dmg`，把「启动台+」拖进「应用程序」。提示「无法验证开发者」时，到「系统设置 → 隐私与安全性」点「仍要打开」。第一次打开有新手引导，以后点一下「更新」就自动装好。
+
+我在 MacBook Air（M1，8GB）上开发测试，其他机型遇到问题，欢迎反馈。
 
 ---
 
-Launchpad is back on your Mac, with ⌘Tab switching, ⌘Space search and screenshots.
+Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab.
 
-- **Launchpad**: pinch with thumb and three fingers, or click the Dock icon, to open; drag to arrange and make folders
-- **⌘Space**: apps, files, settings, maths, the web; pick a file with ↑↓ or point at it, then Space to preview it, Return to copy it (like Recent Copies), ⌘Return to show it in Finder
-- **Recent Copies**: ⌥V; Space to preview it alongside, Return or ⌘C to copy, 1–9 to copy that one right away; several files copied at once open on the right with →, to look at and copy one by one
-- **Screenshot**: ⇧⌘4, drag over an area (or slide two fingers on the trackpad), or click or press Return to capture the window under the pointer, and draw on it: drag down-right for a box, any other way for an arrow; with two fingers on the trackpad or touchscreen, draw arrows and circles, and scrub to pixelate. The buttons below are Ask AI, Pin, Color and Done, or ⌘1–⌘4 (rest the pointer on one to see); Return, ✓ or a double-click outside the shot copies it and saves a copy to the Screenshots folder in Downloads
-- **Ask AI**: after a screenshot, click Ask ✦ AI to ask about it; or ask right from the search field. Copied a file or image? Press ⌘V in Launchpad, pick an AI to open, then ⌘V again to paste it there. Until you set up an API, it uses an AI app on your Mac (Claude, ChatGPT, Gemini, Doubao and others, or any app you choose), pasting the screenshot straight into its chat; for the built-in API window, pick Claude, ChatGPT or Gemini in Settings and paste your API key
-- **⌘Tab**: only apps with windows, with previews of the selected app's windows
-- **Key mapping**: turn any key into another
-- Quit to undo everything. No data collection.
+- **Launchpad**: pinch with thumb and three fingers to open; drag to arrange and make folders
+- **Search**: press ⌘Space for apps, files, settings, maths, conversions and the dictionary
+- **Recent Copies**: press ⌥V; Return to copy, Space to preview
+- **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
+- **Ask AI**: ask with a screenshot or text, using an AI app on your Mac (ChatGPT, Gemini, Claude and more) or your own API key
+- **⌘Tab**: only apps with windows, with window previews
+- **Key mapping**: turn one key into another
 
-I’ve thought through every detail of how it works instead of just piling on features, and made it look and feel as close to macOS as possible. Take a few minutes to read the list above; I hope you’ll find every feature useful. I develop and test it on a MacBook Air (M1, 8 GB); if something doesn’t work right on your Mac, please let me know.
+Quit to undo everything. No data collection.
 
-**Install:** download the `.dmg` and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. The first launch walks you through each feature, one page apiece. New versions install with one click.
+**Install:** download the `.dmg` and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway. A short guide opens on first launch, and later versions install with one click.
+
+Developed and tested on a MacBook Air (M1, 8 GB). If something doesn’t work on your Mac, please let me know.
 
 ---
 
