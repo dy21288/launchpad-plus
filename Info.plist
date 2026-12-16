@@ -24,7 +24,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>3.0</string>
 	<key>CFBundleVersion</key>
-	<string>71</string>
+	<string>72</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSHasLocalizedDisplayName</key>
@@ -42,7 +42,7 @@
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>Used to show and open files from Documents in search results.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Saves files the AI writes in the Ask AI window to Downloads.</string>
+	<string>Saves your screenshots to the Screenshots folder in Downloads.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

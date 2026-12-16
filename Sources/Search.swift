@@ -1217,10 +1217,7 @@ struct SearchSettingsSections: View {
         } header: {
             Text(L("App 里的内容", "Inside Apps", "Dentro de las apps", "داخل التطبيقات"))
         } footer: {
-            Text(L("备忘录、信息、邮件、Safari 要「完全磁盘访问权限」：点「去允许」，打开「启动台+」的开关（没有就点 ＋ 加进去）。只在本机读取。",
-                   "Notes, Messages, Mail and Safari need Full Disk Access: click “Allow” and turn on Launchpad+ (if it isn’t listed, add it with +). Read on this Mac only.",
-                   "Notas, Mensajes, Mail y Safari necesitan Acceso total al disco: haz clic en “Permitir” y activa Launchpad+ (si no aparece, añádelo con +). Solo se lee en este Mac.",
-                   "تحتاج الملاحظات والرسائل والبريد وSafari إلى الوصول الكامل إلى القرص: انقر «السماح» وفعّل \u{2066}Launchpad+\u{2069} (إن لم يكن في القائمة فأضفه بـ +). يُقرأ على هذا الـ Mac فقط."))
+            Text(L("只在本机读取，不会传出去", "Read on this Mac only; nothing is sent anywhere", "Solo se lee en este Mac; no se envía nada", "يُقرأ على هذا الجهاز فقط ولا يُرسل شيء"))
                 .font(.footnote).foregroundStyle(.secondary)
         }
         Section {

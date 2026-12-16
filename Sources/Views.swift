@@ -842,9 +842,9 @@ struct SpotlightLayer: View {
                 side.fill(Color.clear).glassEffect(SiriGlass.panel, in: side)
                     .frame(width: ask.panel.width, height: ask.panel.height)
                     .position(x: ask.panel.midX, y: ask.panel.midY)
-                ForEach(Array(s.askChoices.enumerated()), id: \.element.id) { i, c in
+                ForEach(Array(s.askList.enumerated()), id: \.element.id) { i, c in
                     if ask.rows.indices.contains(i) {
-                        AskChoiceView(choice: c, selected: i == s.askPick, isDefault: i == s.askDefaultIndex)
+                        AskChoiceView(choice: c, selected: i == s.askPick, isDefault: c.id == s.askDefaultID)
                             .frame(width: ask.rows[i].width, height: ask.rows[i].height)
                             .position(x: ask.rows[i].midX, y: ask.rows[i].midY)
                     }
@@ -901,6 +901,7 @@ struct SpotRowView: View {
                 case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .web: Image(systemName: "globe").font(.system(size: 23)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .ask: Image(systemName: "sparkles").font(.system(size: 23)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                case .paste(let p): Image(nsImage: p.icon).resizable().interpolation(.high).aspectRatio(contentMode: .fit).frame(width: 36, height: 36)
                 case .content(let h):
                     if let img = h.image {   // 联系人头像：圆的
                         Image(nsImage: img).resizable().interpolation(.high).aspectRatio(contentMode: .fill).frame(width: 34, height: 34).clipShape(Circle())
@@ -956,6 +957,7 @@ struct SpotRowView: View {
         case .file(let f): return f.name
         case .web(let q): return L("在网上搜索「\(q)」", "Search the web for “\(q)”", "Buscar “\(q)” en la web", "البحث في الويب عن «\(q)»")
         case .ask(let q): return L("问 AI「\(q)」", "Ask AI “\(q)”", "Preguntar a la IA “\(q)”", "اسأل الذكاء الاصطناعي «\(q)»")
+        case .paste(let p): return p.title
         case .content(let h): return h.title
         }
     }
@@ -982,6 +984,7 @@ struct SpotRowView: View {
             let c = AskStore.shared.config
             guard c.ready else { return L("还没填 AI 接口，回车去设置", "No AI service set up yet. Press Return to set one up", "Aún no hay servicio de IA. Pulsa Retorno para configurarlo", "لم تُضبط خدمة الذكاء الاصطناعي بعد. اضغط الرجوع لضبطها") }
             return L("用 \(c.useModel) 回答", "Answered by \(c.useModel)", "Responde \(c.useModel)", "يجيب \(c.useModel)")
+        case .paste: return L("打开 AI 后，按 ⌘V 粘贴进去", "Open an AI, then press ⌘V to paste", "Abre una IA y pulsa ⌘V para pegar", "افتح ذكاءً ثم اضغط \u{2066}⌘V\u{2069} للصق")
         case .content(let h): return h.sub
         }
     }
@@ -1008,6 +1011,7 @@ struct SpotRowView: View {
         case .setting: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .define: return L("↩ 在词典中查看", "↩ Open in Dictionary", "↩ Abrir en Diccionario", "↩ فتح في القاموس")
         case .web: return L("↩ 搜索", "↩ Search", "↩ Buscar", "↩ بحث") + (canMakeDefault ? "   " + Self.makeDefault : "")
+        case .paste: return L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")
         case .ask: return L("↩ 问", "↩ Ask", "↩ Preguntar", "↩ اسأل") + (canMakeDefault ? "   " + Self.makeDefault : "")
         case .content(let h):
             let open = L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح")

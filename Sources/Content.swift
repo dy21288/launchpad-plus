@@ -42,7 +42,11 @@ enum ContentPermission: String, CaseIterable {
     }
     var why: String {
         switch self {
-        case .fullDisk: return L("搜索备忘录、信息、邮件、Safari 书签（只在本机读取）。列表里没有「启动台+」就点 ＋ 加进去", "Search Notes, Messages, Mail and Safari bookmarks (read on this Mac only). If Launchpad+ isn’t in the list, add it with +", "Buscar en Notas, Mensajes, Mail y marcadores de Safari (solo se lee en este Mac). Si Launchpad+ no está en la lista, añádelo con +", "البحث في الملاحظات والرسائل والبريد وإشارات Safari (يُقرأ على هذا الـ Mac فقط). إن لم يكن \u{2066}Launchpad+\u{2069} في القائمة فأضفه بـ +")
+        // macOS 27.3 起不会直接跳到那一页，App 也不一定自己出现在列表里，还会劝人改成只选几个文件夹：照现在的点法写，按钮名字和系统一样
+        case .fullDisk: return L("搜索备忘录、信息、邮件、Safari 书签要用它，只在本机读取。在「隐私与安全性」里点「完全磁盘访问权限」，打开启动台+；列表里没有就点 ＋ 加进去。系统问要不要选取文件夹时，点「绕过系统保护」",
+                                 "Used to search Notes, Messages, Mail and Safari bookmarks, read on this Mac only. In Privacy & Security, click Full Disk Access and turn on Launchpad+; if it isn’t listed, add it with +. If macOS suggests choosing folders, click Bypass System Protections",
+                                 "Para buscar en Notas, Mensajes, Mail y marcadores de Safari; solo se lee en este Mac. En Privacidad y seguridad, haz clic en Acceso total al disco y activa Launchpad+; si no aparece, añádelo con +. Si macOS propone seleccionar carpetas, haz clic en Eludir protecciones del sistema",
+                                 "للبحث في الملاحظات والرسائل والبريد وإشارات \u{2066}Safari\u{2069}، ويُقرأ على هذا الجهاز فقط. في «الخصوصية والأمن» انقر «الوصول الكامل إلى القرص» وشغّل \u{2066}Launchpad+\u{2069}؛ وإن لم يكن في القائمة فأضفه بـ +. وإذا اقترح النظام اختيار مجلدات فانقر «تجاوز حمايات النظام»")
         case .contacts: return L("搜索联系人；信息里显示对方名字", "Search contacts and show names in Messages results", "Buscar contactos y mostrar nombres en los resultados de Mensajes", "البحث في جهات الاتصال وإظهار الأسماء في نتائج الرسائل")
         case .calendar: return L("搜索日历里的日程", "Search calendar events", "Buscar eventos del calendario", "البحث في أحداث التقويم")
         case .reminders: return L("搜索提醒事项", "Search reminders", "Buscar recordatorios", "البحث في التذكيرات")

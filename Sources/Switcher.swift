@@ -167,22 +167,59 @@ final class Switcher {
     /// 现在被启动台+ 关着的系统快捷键
     private(set) static var held = Set<Int32>()
 
-    /// 系统快捷键开关：1 ⌘Tab，2 ⌘⇧Tab，64 聚焦搜索 ⌘空格。
-    /// on = 还给系统：按用户在「系统设置 → 键盘 → 键盘快捷键」里自己选的开或关（没改过就是开）
-    static func symbolic(_ id: Int32, _ on: Bool) {
-        if on { held.remove(id) } else { held.insert(id) }
-        _ = setSymbolic?(id, on ? userWants(id) : false)
+    /// 接管前系统快捷键原来是开还是关，自己记一份（主程序、守护进程共用），还的时候照这份还，还完就删。
+    /// 不能到时候再看系统的设置文件：我们临时关掉时，系统会把「关」也写进那个文件（2026-12-16 查出来的：
+    /// 照它还就永远是关着的，退出启动台+ 后 ⇧⌘4 没反应）
+    private static let wantKey = "sys.hotkeys.before" as CFString, wantApp = "com.py.qidongtai" as CFString
+    private static var before: [String: Bool] {
+        get {
+            CFPreferencesAppSynchronize(wantApp)
+            return CFPreferencesCopyAppValue(wantKey, wantApp) as? [String: Bool] ?? [:]
+        }
+        set {
+            CFPreferencesSetAppValue(wantKey, newValue as CFDictionary, wantApp)
+            CFPreferencesAppSynchronize(wantApp)
+        }
+    }
+    /// 记下原来是开还是关；已经记着的不动（现在是关着的，多半是我们自己关的）
+    private static func remember(_ id: Int32) {
+        var b = before
+        guard b[String(id)] == nil else { return }
+        var on = isSymbolic?(id) ?? true
+        // 从以前的版本换过来、第一次记：截屏快捷键关着的，是以前的版本没还回去，当作原来开着
+        let doneKey = "sys.hotkeys.fixed.\(id)"
+        if !on, ShotKey.systemIDs.contains(id), AppSettings.shared.data.didTakeOver, !UserDefaults.standard.bool(forKey: doneKey) { on = true }
+        UserDefaults.standard.set(true, forKey: doneKey)
+        b[String(id)] = on
+        before = b
+    }
+
+    /// 系统快捷键开关：1 ⌘Tab，2 ⌘⇧Tab，64 聚焦搜索 ⌘空格，截屏的看 ShotKey。
+    /// on = 还给系统：恢复成接管前的样子（没接管过的不动）；keep = 只是先还着（主程序卡住时守护进程还的），记的那份留着
+    static func symbolic(_ id: Int32, _ on: Bool, keep: Bool = false) {
+        if on {
+            held.remove(id)
+            var b = before
+            guard let was = b[String(id)] else { return }
+            _ = setSymbolic?(id, was)
+            if !keep { b[String(id)] = nil; before = b }
+        } else {
+            if !held.contains(id) { remember(id) }
+            held.insert(id)
+            _ = setSymbolic?(id, false)
+        }
+    }
+
+    /// 临时打开一下系统的快捷键（替你按 ⌘空格 叫 Siri AI）：不管原来开没开都打开；用完由 applySpotlight 接回或还原
+    static func lend(_ id: Int32) {
+        remember(id)
+        held.remove(id)
+        _ = setSymbolic?(id, true)
     }
 
     static func systemSwitcher(_ on: Bool) {
         symbolic(1, on)   // ⌘Tab
         symbolic(2, on)   // ⌘⇧Tab
-    }
-
-    /// 用户在系统设置里给这个快捷键选的：开 / 关（没设过算开）
-    static func userWants(_ id: Int32) -> Bool {
-        let all = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any]
-        return ((all?[String(id)] as? [String: Any])?["enabled"] as? NSNumber)?.boolValue ?? true
     }
 
     /// 系统现在自己管着这个快捷键（启动台+ 卡住时守护进程还回去了）；钩子线程也要用
@@ -197,7 +234,14 @@ final class Switcher {
         checkQueue.async {
             let back = ids.filter { isSymbolic($0) }
             guard !back.isEmpty else { return }
-            DispatchQueue.main.async { for id in back where held.contains(id) { _ = setSymbolic?(id, false) } }
+            DispatchQueue.main.async {
+                var b = before
+                for id in back where held.contains(id) {
+                    b[String(id)] = true   // 在系统设置里自己打开的：启动台+ 开着时照样接管，退出后就是开着的
+                    _ = setSymbolic?(id, false)
+                }
+                if b != before { before = b }
+            }
         }
     }
 

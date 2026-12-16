@@ -890,7 +890,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         makeWindows()
         NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                     .scrollWheel, .keyDown, .flagsChanged, .mouseMoved]) { [weak self] e in
-            self?.handle(e) ?? e
+            let r = self?.handle(e)
+            if self?.eatKey == true { self?.eatKey = false; return nil }
+            return r ?? e
         }
         settings.onChange = { [weak self] in self?.settingsChanged() }
         PinchGesture.onUpdate = { [weak self] v in self?.gestureUpdate(v) }
@@ -1033,11 +1035,24 @@ final class Controller: NSObject, NSApplicationDelegate {
                     if arg.hasPrefix("text:") { AskApp.send(app, png: nil, text: String(arg.dropFirst(5))) }
                     else if let d = try? Data(contentsOf: URL(fileURLWithPath: arg)) { AskApp.send(app, png: d, text: nil) }
                 }
-            case "ask": AskAI.shared.openTest(files: [], question: "")   // 开一个空白的问 AI 小窗口（每发一次多开一个）
+            case "ask": AskAI.shared.openTest(question: "")   // 开一个空白的问 AI 小窗口（每发一次多开一个）
             case let t? where t.hasPrefix("key:"):   // key:49 = 在启动台+ 里按一下这个键（只排进启动台+ 自己的事件队列，不动真的键盘）
                 let code = UInt16(t.dropFirst(4)) ?? 0
                 let ch = [49: " ", 36: "\r", 53: "\u{1b}"][Int(code)] ?? ""
                 Self.testKey(code, ch, to: NSApp.keyWindow ?? self.win)
+            case let t? where t.hasPrefix("pbfiles:"):   // pbfiles:/路径/a|/路径/b = 像在访达里拷这几个文件（会换掉剪贴板，测完放回去；标了「临时」，不进最近拷贝）
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.writeObjects(t.dropFirst(8).split(separator: "|").map { p in
+                    let i = NSPasteboardItem(), u = URL(fileURLWithPath: String(p))
+                    i.setString(u.absoluteString, forType: .fileURL)
+                    i.setString(u.lastPathComponent, forType: .string)
+                    i.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+                    return i
+                })
+            case let t? where t.hasPrefix("cmdkey:"):   // cmdkey:9 = 在启动台+ 里按 ⌘V（只排进启动台+ 自己的事件队列）
+                let w = NSApp.keyWindow ?? self.win
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w?.windowNumber ?? 0,
+                                            context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: UInt16(t.dropFirst(7)) ?? 9) { NSApp.postEvent(e, atStart: false) }
             case let t? where t.hasPrefix("query:"):   // query:要搜的字 = 打开启动台的搜索，把这几个字放进搜索框
                 self.show(search: true)
                 let q = String(t.dropFirst(6))
@@ -1053,10 +1068,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.rootFader.set(v) }
             case let t? where t.hasPrefix("shotdeep:"): AreaPicker.testDeep(String(t.dropFirst(9)))   // shotdeep:/路径/a.png = 不开界面，10 位、8 位各截一张存下来比
             case "shotlog": Shot.slowMs = 0   // 之后每次截图都把各段用时记进日志（重开启动台+ 恢复成慢了才记）
+            case "perms":   // 每项权限给了没有：写进临时文件夹的 qdt-perms.txt
+                try? Permissions.items.map { "\($0.ok().map { $0 ? "✅" : "❌" } ?? "用不到") \($0.name)" }.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-perms.txt", atomically: true, encoding: .utf8)
             case "askstate":   // 「问 AI」右边的列表现在什么样：写进临时文件夹的 qdt-ask.txt
                 let st = self.state
-                let names = st.askChoices.enumerated().map { "\($0.offset == st.askDefaultIndex ? "✓" : " ") \($0.element.name)" }.joined(separator: "\n")
-                try? "pick=\(st.askPick.map(String.init) ?? "nil") selected=\(st.spotSelected) shown=\(st.askLayout != nil) default=\(self.settings.data.askApp)\n\(names)".write(toFile: NSTemporaryDirectory() + "qdt-ask.txt", atomically: true, encoding: .utf8)
+                let names = st.askList.enumerated().map { "\($0.element.id == st.askDefaultID ? "✓" : " ") \($0.element.name)" }.joined(separator: "\n")
+                try? "visible=\(self.visible) pick=\(st.askPick.map(String.init) ?? "nil") selected=\(st.spotSelected) shown=\(st.askLayout != nil) pasted=\(st.pasted?.title ?? "nil") query=\(st.query) default=\(self.settings.data.askApp)\n\(names)".write(toFile: NSTemporaryDirectory() + "qdt-ask.txt", atomically: true, encoding: .utf8)
             case let t? where t.hasPrefix("pane:"):   // pane:donate = 打开设置的这一页
                 SettingsNav.shared.pane = SettingsPane(rawValue: String(t.dropFirst(5))) ?? .general
                 self.openSettings()
@@ -1075,9 +1092,6 @@ final class Controller: NSObject, NSApplicationDelegate {
             case "askpaste": AskAI.shared.pasteTest()   // 和在最近那个问 AI 小窗口里按 ⌘V 一样
             case "asktestclose": AskAI.shared.closeTests()
             case let t? where t.hasPrefix("asknotext:"): AskAI.shared.openTestImage(URL(fileURLWithPath: String(t.dropFirst(10))))   // asknotext:/路径/图.png = 开个小窗，只放这张图不打字就发
-            case let t? where t.hasPrefix("askfiles:"):   // askfiles:要问的话|文件1|文件2…
-                let parts = t.dropFirst(9).components(separatedBy: "|")
-                AskAI.shared.openTest(files: parts.dropFirst().map { URL(fileURLWithPath: $0) }, question: parts.first ?? "")
             case "select": Shot.shared.start()   // 和按截图快捷键一样出框选的十字线
             case let t? where t.hasPrefix("welcomepng:"):   // welcomepng:3:dark = 把介绍页第 4 页画成图片（不开窗口、不动屏幕），存进临时文件夹的 qdt-welcome-3.png
                 let parts = t.dropFirst(11).split(separator: ":")
@@ -1597,7 +1611,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 27.2 起 Siri AI 只认系统「聚焦搜索」这个快捷键开关（平时被启动台+ 关着）：按的这一下临时打开，0.6 秒后关回去、备用快捷键装回
     private func pressSystemCmdSpace() {
         HotKeys.unregister(130)
-        Switcher.symbolic(64, true)
+        Switcher.lend(64)
         SiriAI.pressCmdSpace()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.applySpotlight() }
     }
@@ -1616,6 +1630,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if resumedShow && icons { fadeLayer(gridBox, to: 0, spring: 0.16) } else { gridBox.isHidden = true }
             }
             state.query = ""
+            state.pasted = nil
             state.searchField?.stringValue = ""
             state.openClips(animated: !fresh || resumedShow)   // 刚打开：跟启动台一起淡入，不再自己另外动一遍；收到一半接着出来的，面板自己淡入
         }
@@ -1624,7 +1639,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 下拉算数：交给 Siri AI
     private func pullDone() {
         ScrollEater.start()   // 叫出来这一下就结束了：手指没抬时接着滑、松手后的惯性都不让别的窗口滚
-        askSiri(state.searching ? state.query : nil)   // 搜索框里有字：直接拿去问 Siri AI
+        askSiri(state.query.isEmpty ? nil : state.query)   // 搜索框里有字：直接拿去问 Siri AI
     }
 
     /// 下拉的半路：手指往下走了 y（往上滑不算）。触控板双指、妙控鼠标、触控屏手指同一套。
@@ -1659,7 +1674,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         siriWarm = true
         warmChat = nil
         HotKeys.unregister(130)
-        Switcher.symbolic(64, true)
+        Switcher.lend(64)
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             let chat = SiriAI.shown && SiriAI.chatting
             SiriAI.poke()
@@ -1933,6 +1948,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 退出搜索框，回到图标里选
     private func exitSearch() {
         state.query = ""
+        state.pasted = nil
         state.searchField?.stringValue = ""
         state.clipOpen = false
         state.searchActive = false
@@ -2518,6 +2534,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         CGPoint(x: e.locationInWindow.x, y: win.frame.height - e.locationInWindow.y)
     }
 
+    /// 上面的监听里，handle 返回 nil 时事件其实还会接着传下去（现在的手感都是照这样调的，不改）；
+    /// 个别真的不能再传的键（粘贴文件的 ⌘V：传下去文件名会贴进搜索框）设一下这个
+    private var eatKey = false
     private func handle(_ e: NSEvent) -> NSEvent? {
         guard visible else { return e }
         let mine = e.window === win
@@ -2570,6 +2589,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             if e.window === win, state.searching, !previewOpen, let i = state.askHit(point(e)) {
                 if i != state.askPick { state.askPick = i }   // 鼠标在右边的 AI 列表上：移到哪个选哪个
             } else if e.window === win, state.searching, !previewOpen, let i = state.spotHit(point(e)) {
+                if state.pasted != nil { state.pastePick(); return e }   // 粘贴的文件：指着左边那一行就是用默认的
                 if i != state.spotSelected || state.askPick != nil {
                     state.askPick = nil
                     state.spotSelected = i
@@ -2663,7 +2683,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             if s.spotLayout.panel.contains(p) {
                 if let i = s.spotHit(p) {
-                    s.askPick = nil
+                    if s.pasted == nil { s.askPick = nil }
                     s.spotSelected = i
                     if previewOpen && e.clickCount < 2 { s.spotKeyed = true; previewFollow() }   // 预览开着：单击只换预览（和访达一样），双击才打开
                     else { press = Press(point: p, hit: .spotRow(i)) }
@@ -2671,6 +2691,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             } else {
                 closePreview()
                 s.query = ""
+                s.pasted = nil
             }
             return nil
         }
@@ -3129,7 +3150,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                     closePreview(refocus: false); s.spotCopy(); return nil
                 }
                 return e
-            case 9 where !s.searchActive: enterSearch(); return e   // ⌘V：直接粘贴进搜索框
+            case 9 where f.isDisjoint(with: [.shift, .option, .control]) && s.draggingID == nil && s.pasteForAI():
+                closePreview(refocus: false); enterSearch(); eatKey = true; return nil   // ⌘V 拷的文件、图片：列出来挑一个 AI 打开
+            case 9 where !s.searchActive: enterSearch(); return e   // ⌘V 文字：直接粘贴进搜索框
             case 0 where !s.searchActive && s.draggingID == nil && !f.contains(.shift) && !f.contains(.option) && !(e.window is QLPreviewPanel):
                 s.pickAll(); return nil   // ⌘A：全选这一页（打开的文件夹里就是文件夹里的全部），接着拖就是一起拖；点进预览里时是全选预览里的字
             default: return e
@@ -3140,10 +3163,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 搜索框里
         if s.searchActive {
             if s.searching {
-                // 「问 AI」右边的 AI 列表：← → 在两边来回（不用先选到「问 AI」），↑↓ 在里面选，回车 / 空格用它问，⌥↩（⌘↩ 也是）设为默认
+                // 「问 AI」右边的 AI 列表：→ 只往右进列表、← 只往左回来，多按几下也不来回跳（2026-12-16 我定的；列表摆在左边时反过来），↑↓ 在里面选，回车 / 空格用它问，⌥↩（⌘↩ 也是）设为默认
+                let into: UInt16 = s.askOnLeft ? 123 : 124, back: UInt16 = s.askOnLeft ? 124 : 123
+                if s.pasted != nil, e.keyCode == 53 || e.keyCode == 51 { s.pasted = nil; eatKey = true; return nil }   // 粘贴的文件：Esc、⌫ 不要了
                 if s.askPick != nil {
                     switch e.keyCode {
-                    case 123, 124, 53: s.askLeave(); return nil
+                    case into: return nil
+                    case back, 53: s.askLeave(); return nil
                     case 125: s.askMove(1); return nil
                     case 126: s.askMove(-1); return nil
                     case 36, 76: s.askActivate(makeDefault: f.contains(.option)); return nil
@@ -3151,11 +3177,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                     default: s.askLeave()   // 接着打字：回左边，字照常进搜索框
                     }
                 } else if f.isDisjoint(with: [.shift, .option, .control]), !previewOpen, s.askCanPick {
-                    // 用 ↑↓ 选过之后 ← → 都进右边；还没选过时 ← → 是在搜索框里挪光标，只有选着「问 AI」、光标又在最后面时 → 才进
+                    // 用 ↑↓ 选过之后 → 进右边、← 不动；还没选过时 ← → 是在搜索框里挪光标，只有选着「问 AI」、光标又在最后面时 → 才进
                     let tv = win.firstResponder as? NSTextView
                     let atEnd = tv.map { $0.selectedRange().length == 0 && $0.selectedRange().location == ($0.string as NSString).length } ?? true
-                    let enter = (e.keyCode == 123 || e.keyCode == 124) && s.spotKeyed || e.keyCode == 124 && atEnd && s.askLayout != nil
+                    let enter = e.keyCode == into && (s.spotKeyed || atEnd && s.askLayout != nil)
                     if enter, s.askEnter() { return nil }
+                    if e.keyCode == back, s.spotKeyed { return nil }
                 }
                 switch e.keyCode {
                 case 125: s.spotMove(1); previewFollow(); return nil
@@ -3252,6 +3279,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         else if s.openFolderID != nil { s.closeFolder() }
         else if s.editing { s.setEditing(false) }
         else if s.clipOpen { if s.openedForClips { hide() } else { exitSearch() } }
+        else if s.pasted != nil { s.pasted = nil }
         else if !s.query.isEmpty { s.query = "" }
         else if s.searchActive && !s.openedForSearch { exitSearch() }   // 回到图标里
         else { hide() }
@@ -4015,7 +4043,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let hc = NSHostingController(rootView: WelcomeView(settings: settings, controller: self, firstRun: !replay,
                                                            updated: updated, news: news, newsImage: newsImage, startPage: startPage))
         hc.sizingOptions = []
-        // 第一次打开没有关闭按钮：要选「继续」或「全都不用」；再看一次可以直接关
+        // 第一次打开没有关闭按钮，点「继续」一页页走完；再看一次可以直接关
         let w = WizardWindow(contentRect: NSRect(origin: .zero, size: size),
                              styleMask: replay ? [.titled, .closable, .fullSizeContentView] : [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         w.contentViewController = hc
@@ -4100,22 +4128,14 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 #endif
 
-    /// 欢迎页第 1 页选好了（第一次打开时）：按开关接管；skipAll =「全都不用」，什么都不接管、关掉欢迎页
-    func welcomeChose(skipAll: Bool, login: Bool) {
+    /// 欢迎页各功能选好了（第一次打开、翻到权限页时）：按开关接管
+    func welcomeChose(login: Bool) {
         var d = settings.data
         d.askedLogin = true
         d.didTakeOver = true
-        if skipAll {
-            d.replaceSystem = false
-            d.spotlightOn = false
-            d.askOn = false
-            d.shotOn = false
-            d.switcherOn = false
-        }
         let replace = d.replaceSystem
         settings.data = d
         if replace { takeOver(true) } else { lastReplace = false }
-        if skipAll { welcomeWindow?.close(); return }
         if login != LoginItem.isOn { LoginItem.set(login) }
         askPermissionsIfNeeded()   // 系统自己要确认的（读取剪贴板）这时弹，第 2 页的列表跟着打勾
     }
@@ -4620,7 +4640,7 @@ enum GuardDog {
         let quiet = Double(DispatchTime.now().uptimeNanoseconds &- lastBeat) / 1e9
         guard quiet > (quitting ? 2 : Stall.limit) else { return }
         gaveBack = true
-        giveBackKeys()
+        giveBackKeys(keep: true)
         giveBackGestures()
         if !quitting { snapshotStall() }
         if quitting { Store.log("启动台+ 退出时卡住了，守护进程先把 ⌘Tab、⌘空格、手势还给系统") }
@@ -4655,7 +4675,7 @@ enum GuardDog {
         reader?.cancel()
         // 新的启动台+ 已经起来接管了：别去动它的
         if newOneRunning() { exit(0) }
-        // 快捷键、滑动、捏合马上还给系统（按用户在系统设置里自己选的）
+        // 快捷键、滑动、捏合马上还给系统
         giveBackKeys()
         SwipeGuard.restoreIfNeeded()             // 开着启动台时临时关掉的滑动（按设置文件套回去）
         let marker = (try? relaunchMarker.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
@@ -4698,10 +4718,9 @@ enum GuardDog {
         }
     }
 
-    private static func giveBackKeys() {
-        Switcher.systemSwitcher(true)            // ⌘Tab
-        Switcher.symbolic(64, true)              // ⌘空格 还给聚焦
-        for id in ShotKey.systemIDs { Switcher.symbolic(id, true) }   // ⇧⌘4 这些还给系统截屏（按用户在系统设置里选的）
+    /// 恢复成接管前的样子；keep = 主程序只是卡住，缓过来还要接着用那份记录
+    private static func giveBackKeys(keep: Bool = false) {
+        for id in [1, 2, 64] + ShotKey.systemIDs { Switcher.symbolic(id, true, keep: keep) }   // ⌘Tab、⌘⇧Tab、⌘空格、截屏
     }
 
     /// 触控板四指 / 五指捏合、四指滑动：在系统输入服务里改回用户自己选的（马上生效，设置文件不动）

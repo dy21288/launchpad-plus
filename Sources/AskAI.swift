@@ -1,4 +1,4 @@
-// 问 AI：截图后点「问 ✦ AI」把画好的图带进来问，或在搜索框里打字直接问（小窗口里还能 ⌘V 贴图、拖文件进来一起问），
+// 问 AI：截图后点「问 ✦ AI」把画好的图带进来问，或在搜索框里打字直接问（小窗口里还能 ⌘V 贴图；只收图片和文字，不收文件），
 // 发给自己填的 AI 接口，答案显示在小窗口里；最多同时开 2 个。设置里也能选交给本机装的 AI App（AskApp）。这个文件里还有截图用的框选（AreaPicker）
 import AppKit
 import SwiftUI
@@ -6,7 +6,6 @@ import Carbon
 import ScreenCaptureKit
 import CoreImage
 import ImageIO
-import PDFKit
 import IOKit
 import UniformTypeIdentifiers
 
@@ -258,7 +257,8 @@ struct AskImage: Identifiable {
         var found = false
         var out: [AskImage] = []
         for item in pb.pasteboardItems ?? [] {
-            if let s = item.string(forType: .fileURL), let u = URL(string: s) {
+            if let s = item.string(forType: .fileURL), let ref = URL(string: s) {
+                let u = (ref as NSURL).filePathURL ?? ref   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有后缀名
                 // 拷的是文件：只看文件本身（访达还会附上文件图标，那个不算）
                 guard UTType(filenameExtension: u.pathExtension)?.conforms(to: .image) == true else { continue }
                 found = true
@@ -273,209 +273,9 @@ struct AskImage: Identifiable {
     }
 }
 
-// MARK: - 一起问的文件（图片以外的：文字、代码、PDF、Word 这类文档）
-
-/// 一起问的一个文件：文字、代码、网页源码、CSV 这类原样发；PDF、Word、RTF 取出里面的文字发（Claude 的接口直接看 PDF 原件）。
-/// 加了密码的、读不出文字的文件不收
-struct AskFile: Identifiable {
-    let id = UUID()
-    let name: String
-    let text: String      // 发给 AI 的文字
-    let pdf: Data?        // PDF 原件
-    let pages: Int        // PDF 有几页（不是 PDF 为 0）
-    let cut: Bool         // 太长，只发了前面 maxChars 个字
-    let icon: NSImage
-
-    static let maxChars = 200_000
-    static let maxFiles = 10
-
-    enum Loaded { case image(AskImage), file(AskFile) }
-
-    /// 文件名下面那行小字：几页 / 多少字
-    var detail: String {
-        if pdf != nil { return L("\(pages) 页", "\(pages) pages", "\(pages) páginas", "\(pages) صفحات") }
-        let n = NumberFormatter.localizedString(from: NSNumber(value: text.count), number: .decimal)
-        return cut ? L("太长，只发前 \(n) 字", "Too long: first \(n) characters", "Muy largo: primeros \(n) caracteres", "طويل جدًا: أول \(n) حرف")
-                   : L("\(n) 字", "\(n) characters", "\(n) caracteres", "\(n) حرف")
-    }
-
-    /// 发给 AI 的写法：标上文件名包起来
-    var block: String {
-        var s = "<file name=\"\(name)\">\n\(text)\n</file>"
-        if cut {
-            s += "\n" + L("（文件太长，只发了前 \(Self.maxChars) 个字）", "(The file is too long; only the first \(Self.maxChars) characters were sent.)",
-                          "(El archivo es demasiado largo; solo se enviaron los primeros \(Self.maxChars) caracteres.)", "(الملف طويل جدًا؛ أُرسل أول \(Self.maxChars) حرف فقط.)")
-        }
-        return s
-    }
-
-    /// PDF 读不出文字（扫描件）：前几页画成图（不是 Claude 的接口时用）
-    func pageImages(max n: Int = 8) -> [AskImage] {
-        guard let pdf, let doc = PDFDocument(data: pdf) else { return [] }
-        return (0..<min(n, doc.pageCount)).compactMap { i in
-            guard let page = doc.page(at: i) else { return nil }
-            let box = page.bounds(for: .mediaBox)
-            let k = 1600 / max(1, max(box.width, box.height))
-            let img = page.thumbnail(of: NSSize(width: box.width * k, height: box.height * k), for: .mediaBox)
-            return img.tiffRepresentation.flatMap { AskImage.make($0) }
-        }
-    }
-
-    /// Word、RTF、OpenDocument 文档：用系统自带的读法取出文字（RTFD 是个文件夹，也在这里读）
-    private static let docTypes: [UTType] = [.rtf, .rtfd, .flatRTFD] +
-        ["org.openxmlformats.wordprocessingml.document", "com.microsoft.word.doc", "com.microsoft.word.wordml", "org.oasis-open.opendocument.text"].compactMap { UTType($0) }
-
-    private static func fail(_ zh: String, _ en: String, _ es: String, _ ar: String) -> Result<Loaded, AskAPI.Failure> {
-        .failure(.init(text: L(zh, en, es, ar)))
-    }
-
-    /// 读一个文件（在后台线程上调）：图片按图发，文字、代码、PDF、Word 这类取出文字；读不了的说清楚为什么
-    static func load(_ ref: URL) -> Result<Loaded, AskAPI.Failure> {
-        let url = (ref as NSURL).filePathURL ?? ref   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有文件名
-        let name = url.lastPathComponent
-        let v = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentTypeKey])
-        let type = v?.contentType ?? UTType(filenameExtension: url.pathExtension) ?? .data
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
-        if docTypes.contains(where: { type.conforms(to: $0) }) {
-            guard let s = try? NSAttributedString(url: url, options: [:], documentAttributes: nil).string else {
-                return fail("这份文档打不开（可能加了密码）：\(name)", "Couldn’t open this document (it may be password-protected): \(name)",
-                            "No se pudo abrir este documento (puede tener contraseña): \(name)", "تعذّر فتح هذا المستند (قد يكون محميًا بكلمة سر): \(name)")
-            }
-            return text(s, name: name, icon: icon)
-        }
-        if v?.isDirectory == true {
-            return fail("文件夹不能直接发：\(name)", "Folders can’t be sent: \(name)", "No se pueden enviar carpetas: \(name)", "لا يمكن إرسال المجلدات: \(name)")
-        }
-        if (v?.fileSize ?? 0) > 100_000_000 {
-            return fail("文件太大（超过 100MB）：\(name)", "File is too large (over 100 MB): \(name)", "Archivo demasiado grande (más de 100 MB): \(name)", "الملف كبير جدًا (أكثر من 100 م.ب): \(name)")
-        }
-        guard let data = try? Data(contentsOf: url) else {
-            return fail("读不了这个文件：\(name)", "Couldn’t read this file: \(name)", "No se pudo leer este archivo: \(name)", "تعذّرت قراءة هذا الملف: \(name)")
-        }
-        if type.conforms(to: .pdf) {
-            guard let doc = PDFDocument(data: data) else {
-                return fail("这份 PDF 打不开：\(name)", "Couldn’t open this PDF: \(name)", "No se pudo abrir este PDF: \(name)", "تعذّر فتح ملف PDF هذا: \(name)")
-            }
-            if doc.isLocked {
-                return fail("加了密码的 PDF 读不了：\(name)", "Password-protected PDFs can’t be read: \(name)", "Los PDF con contraseña no se pueden leer: \(name)", "لا يمكن قراءة ملفات PDF المحمية بكلمة سر: \(name)")
-            }
-            let s = doc.string ?? ""
-            let keep = data.count <= 30_000_000 ? data : nil   // Claude 的接口一次最多收 32MB
-            if s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && keep == nil {
-                return fail("这份 PDF 读不出文字：\(name)", "No text could be read from this PDF: \(name)", "No se pudo leer texto de este PDF: \(name)", "تعذّرت قراءة نص من ملف PDF هذا: \(name)")
-            }
-            return .success(.file(AskFile(name: name, text: String(s.prefix(maxChars)), pdf: keep, pages: doc.pageCount, cut: s.count > maxChars, icon: icon)))
-        }
-        if type.conforms(to: .image), let a = AskImage.make(data) { return .success(.image(a)) }
-        if let s = decode(data) { return text(s, name: name, icon: icon) }   // SVG 这类读不成图的，是文字也行
-        if type.conforms(to: .image) {
-            return fail("这张图读不出来：\(name)", "Couldn’t read this image: \(name)", "No se pudo leer esta imagen: \(name)", "تعذّرت قراءة هذه الصورة: \(name)")
-        }
-        return fail("这种文件读不了：\(name)（能发图片、文字、代码、PDF、Word 这类）", "This kind of file can’t be read: \(name) (images, text, code, PDF and Word files work)",
-                    "Este tipo de archivo no se puede leer: \(name) (sirven imágenes, texto, código, PDF y Word)", "لا يمكن قراءة هذا النوع من الملفات: \(name) (تعمل الصور والنصوص والأكواد وملفات PDF و Word)")
-    }
-
-    private static func text(_ s: String, name: String, icon: NSImage) -> Result<Loaded, AskAPI.Failure> {
-        if s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return fail("文件是空的：\(name)", "The file is empty: \(name)", "El archivo está vacío: \(name)", "الملف فارغ: \(name)")
-        }
-        return .success(.file(AskFile(name: name, text: String(s.prefix(maxChars)), pdf: nil, pages: 0, cut: s.count > maxChars, icon: icon)))
-    }
-
-    /// 文字文件：UTF-8、带 BOM 的 UTF-16、中文常见的 GB18030（GBK）都认；有 0 字节、控制字符多的当成二进制，不收
-    private static func decode(_ d: Data) -> String? {
-        var s: String?
-        if d.starts(with: [0xFF, 0xFE]) || d.starts(with: [0xFE, 0xFF]) {
-            s = String(data: d, encoding: .utf16)
-        } else if !d.prefix(8192).contains(0) {
-            let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-            s = String(data: d, encoding: .utf8) ?? String(data: d, encoding: gb)
-        }
-        guard let s else { return nil }
-        let head = s.unicodeScalars.prefix(4000)
-        let odd = head.filter { $0.value < 32 && ![9, 10, 12, 13].contains($0.value) }.count
-        return odd * 100 > max(1, head.count) ? nil : s
-    }
-}
-
-// MARK: - AI 写出来的文件（可以存下来）
-
-struct AskOutFile: Identifiable {
-    let id = UUID()
-    let name: String
-    let content: String
-    var lines: Int { content.split(separator: "\n", omittingEmptySubsequences: false).count }
-    var icon: NSImage { NSWorkspace.shared.icon(for: UTType(filenameExtension: (name as NSString).pathExtension) ?? .plainText) }
-
-    /// 存进「下载」文件夹（同名的不覆盖，后面加 2、3……）
-    func saveToDownloads() throws -> URL {
-        let dir = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let base = (name as NSString).deletingPathExtension, ext = (name as NSString).pathExtension
-        var url = dir.appendingPathComponent(name)
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = dir.appendingPathComponent(ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)")
-            n += 1
-        }
-        try content.write(to: url, atomically: true, encoding: .utf8)
-        return url
-    }
-
-    /// 拖到访达、桌面：先在临时文件夹里写好，拖过去的是这份
-    func dragItem() -> NSItemProvider {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("askai-" + id.uuidString)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(name)
-        try? content.write(to: url, atomically: true, encoding: .utf8)
-        return NSItemProvider(contentsOf: url) ?? NSItemProvider()
-    }
-}
-
-/// 拆开 AI 的答案：「<<<FILE 文件名」到「>>>FILE」之间是一个文件；没按规矩、用 ``` 包着的代码也当成文件（按语言起名）。
-/// 剩下的是说明文字
-enum AskReply {
-    private static let fileRE = try! NSRegularExpression(pattern: #"^[ \t]*<<<FILE[ \t:：]*([^\n]*)\n([\s\S]*?)(?:^[ \t]*>>>FILE[ \t]*$|\z)"#, options: [.anchorsMatchLines])
-    private static let fenceRE = try! NSRegularExpression(pattern: #"^[ \t]*```[ \t]*([A-Za-z0-9_+#.-]*)[^\n]*\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|\z)"#, options: [.anchorsMatchLines])
-    private static let exts: [String: String] = [
-        "python": "py", "py": "py", "python3": "py", "swift": "swift", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
-        "json": "json", "html": "html", "css": "css", "bash": "sh", "sh": "sh", "shell": "sh", "zsh": "sh", "sql": "sql",
-        "yaml": "yaml", "yml": "yaml", "xml": "xml", "csv": "csv", "markdown": "md", "md": "md", "java": "java", "c": "c",
-        "cpp": "cpp", "c++": "cpp", "go": "go", "rust": "rs", "rs": "rs", "ruby": "rb", "rb": "rb", "php": "php",
-        "kotlin": "kt", "kt": "kt", "applescript": "applescript", "powershell": "ps1", "ini": "ini", "toml": "toml"]
-
-    static func parse(_ raw: String) -> (text: String, files: [AskOutFile]) {
-        var text = raw
-        var files: [AskOutFile] = []
-        var code = 0
-        for (re, fenced) in [(fileRE, false), (fenceRE, true)] {
-            let ns = text as NSString
-            let ms = re.matches(in: text, range: NSRange(location: 0, length: ns.length))
-            guard !ms.isEmpty else { continue }
-            for m in ms {
-                let head = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
-                var body = ns.substring(with: m.range(at: 2))
-                if body.hasSuffix("\n") { body.removeLast() }
-                var name: String
-                if fenced {
-                    code += 1
-                    name = L("代码", "Code", "Código", "كود") + " \(code)." + (exts[head.lowercased()] ?? "txt")
-                } else {
-                    name = head.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`「」 "))
-                        .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-                    if name.isEmpty || name.hasPrefix(".") { name = L("文件", "File", "Archivo", "ملف") + " \(files.count + 1).txt" }
-                }
-                files.append(AskOutFile(name: name, content: body))
-            }
-            for m in ms.reversed() { text = (text as NSString).replacingCharacters(in: m.range, with: "") }
-        }
-        text = text.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (text, files)
-    }
-}
-
 enum AskAPI {
     struct Failure: Error { let text: String }
-    typealias Turn = (mine: Bool, text: String, images: [AskImage], files: [AskFile])
+    typealias Turn = (mine: Bool, text: String, images: [AskImage])
 
     /// 现在几点：AI 自己不知道今天是哪天，问天气、新闻时会说错日子
     private static var now: String {
@@ -486,13 +286,13 @@ enum AskAPI {
     }
 
     private static var system: String {
-        L("现在是 \(now)。用户在电脑上提问，可能附上截图或图片：有图就认真看清图里的内容再回答。用中文回答，先说结论，再说理由或步骤。回答会按纯文本显示：不要用 Markdown 符号（不要 #、**、表格、代码块围栏），分点就用「1.」「2.」或「-」。用户发来的文件包在 <file name=\"…\"> 和 </file> 里。用户要你写出文件（脚本、代码、网页、文档、CSV 表格等）时，每个文件完整写成一段：单独一行写「<<<FILE 文件名.扩展名」，接着是文件的全部内容（原样，不加围栏），最后单独一行写「>>>FILE」；用户能直接把它存下来。同一份内容不要在文件外面再写一遍。",
-          "It is now \(now). The user is asking from their computer and may attach screenshots or images; if there are any, read them carefully before answering. Lead with the conclusion, then the reasoning or steps. The answer is shown as plain text: no Markdown symbols (no #, **, tables or code fences); use \"1.\", \"2.\" or \"-\" for lists. Files the user sends are wrapped in <file name=\"…\"> and </file>. When the user asks you to write a file (a script, code, a web page, a document, a CSV table…), write each file whole as one block: a line with just \"<<<FILE filename.ext\", then the full file content exactly as it is (no fences), then a line with just \">>>FILE\"; the user can save it directly. Don't repeat the same content outside the file.",
-          "Ahora es \(now). El usuario pregunta desde su ordenador y puede adjuntar capturas o imágenes; si las hay, léelas con atención antes de responder, en español. Empieza por la conclusión y luego explica. La respuesta se muestra como texto sin formato: no uses símbolos de Markdown (ni #, **, tablas ni bloques de código); para listas usa «1.», «2.» o «-». Los archivos que envía el usuario van entre <file name=\"…\"> y </file>. Cuando el usuario te pida escribir un archivo (un script, código, una página web, un documento, una tabla CSV…), escribe cada archivo completo en un bloque: una línea solo con «<<<FILE nombre.ext», luego todo el contenido tal cual (sin vallas) y una línea solo con «>>>FILE»; el usuario puede guardarlo directamente. No repitas ese contenido fuera del archivo.",
-          "الوقت الآن \(now). يسأل المستخدم من حاسوبه وقد يرفق لقطات شاشة أو صورًا؛ إن وُجدت فاقرأها بعناية قبل الإجابة، وأجب بالعربية. ابدأ بالخلاصة ثم الشرح. تُعرض الإجابة كنص عادي: لا تستخدم رموز Markdown (لا # ولا ** ولا جداول ولا كتل كود)؛ للقوائم استخدم «1.» و«2.» أو «-». الملفات التي يرسلها المستخدم تكون بين <file name=\"…\"> و </file>. عندما يطلب المستخدم كتابة ملف (سكربت، كود، صفحة ويب، مستند، جدول CSV…) فاكتب كل ملف كاملًا في كتلة واحدة: سطر فيه فقط «<<<FILE اسم_الملف.الامتداد» ثم محتوى الملف كله كما هو (بلا أسوار) ثم سطر فيه فقط «>>>FILE»؛ ويستطيع المستخدم حفظه مباشرة. لا تكرر المحتوى نفسه خارج الملف.")
+        L("现在是 \(now)。用户在电脑上提问，可能附上截图或图片：有图就认真看清图里的内容再回答。用中文回答，先说结论，再说理由或步骤。回答会按纯文本显示：不要用 Markdown 符号（不要 #、**、表格、代码块围栏），分点就用「1.」「2.」或「-」。",
+          "It is now \(now). The user is asking from their computer and may attach screenshots or images; if there are any, read them carefully before answering. Lead with the conclusion, then the reasoning or steps. The answer is shown as plain text: no Markdown symbols (no #, **, tables or code fences); use \"1.\", \"2.\" or \"-\" for lists.",
+          "Ahora es \(now). El usuario pregunta desde su ordenador y puede adjuntar capturas o imágenes; si las hay, léelas con atención antes de responder, en español. Empieza por la conclusión y luego explica. La respuesta se muestra como texto sin formato: no uses símbolos de Markdown (ni #, **, tablas ni bloques de código); para listas usa «1.», «2.» o «-».",
+          "الوقت الآن \(now). يسأل المستخدم من حاسوبه وقد يرفق لقطات شاشة أو صورًا؛ إن وُجدت فاقرأها بعناية قبل الإجابة، وأجب بالعربية. ابدأ بالخلاصة ثم الشرح. تُعرض الإجابة كنص عادي: لا تستخدم رموز Markdown (لا # ولا ** ولا جداول ولا كتل كود)؛ للقوائم استخدم «1.» و«2.» أو «-».")
     }
 
-    /// turns：一问一答轮流排，问的那句可以带几张图、几个文件。内容在后台拼（PDF 画图、转 base64 不卡界面），回调在主线程
+    /// turns：一问一答轮流排，问的那句可以带几张图。内容在后台拼（转 base64 不卡界面），回调在主线程
     static func ask(_ cfg: AskConfig, turns: [Turn], done: @escaping (Result<String, Failure>) -> Void) {
         let back: (Result<String, Failure>) -> Void = { r in DispatchQueue.main.async { done(r) } }
         guard cfg.useLogin else {
@@ -505,11 +305,6 @@ enum AskAPI {
             case .failure(let f): back(.failure(f))
             }
         }
-    }
-
-    /// 问的那句的文字：先是一起发的文件（skip 里的不算），最后是问的话
-    private static func words(_ t: Turn, skip: (AskFile) -> Bool = { _ in false }) -> String {
-        (t.files.filter { !skip($0) }.map(\.block) + [t.text]).joined(separator: "\n\n")
     }
 
     /// token：Claude 登录拿到的令牌；nil = 用自己填的密钥
@@ -528,17 +323,11 @@ enum AskAPI {
             else { req.setValue(key, forHTTPHeaderField: "x-api-key") }
             let msgs: [[String: Any]] = turns.map { t in
                 guard t.mine else { return ["role": "assistant", "content": t.text] }
-                // PDF 原件直接给 Claude 看（图表、扫描件都看得到），不再另发取出的文字
-                let docs = t.files.filter { $0.pdf != nil }
-                guard !t.images.isEmpty || !docs.isEmpty else { return ["role": "user", "content": words(t)] }
+                guard !t.images.isEmpty else { return ["role": "user", "content": t.text] }
                 var parts: [[String: Any]] = t.images.map {
                     ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
                 }
-                parts += docs.map {
-                    ["type": "document", "title": $0.name, "source": ["type": "base64", "media_type": "application/pdf", "data": $0.pdf!.base64EncodedString()]]
-                }
-                let w = words(t) { $0.pdf != nil }
-                if !w.isEmpty { parts.append(["type": "text", "text": w]) }   // 只发图没打字：不带空的文字（Claude 不收）
+                if !t.text.isEmpty { parts.append(["type": "text", "text": t.text]) }   // 只发图没打字：不带空的文字（Claude 不收）
                 return ["role": "user", "content": parts]
             }
             body = ["model": cfg.useModel, "max_tokens": 16000, "system": system, "messages": msgs]
@@ -551,15 +340,11 @@ enum AskAPI {
             var msgs: [[String: Any]] = [["role": "system", "content": system]]
             for t in turns {
                 guard t.mine else { msgs.append(["role": "assistant", "content": t.text]); continue }
-                // 读不出文字的 PDF（扫描件）：前几页画成图发
-                let scan: (AskFile) -> Bool = { $0.pdf != nil && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                let imgs = t.images + t.files.filter(scan).flatMap { $0.pageImages() }
-                guard !imgs.isEmpty else { msgs.append(["role": "user", "content": words(t)]); continue }   // 只有字：照最普通的写法发，不认图的模型也收
-                var parts: [[String: Any]] = imgs.map {
+                guard !t.images.isEmpty else { msgs.append(["role": "user", "content": t.text]); continue }   // 只有字：照最普通的写法发，不认图的模型也收
+                var parts: [[String: Any]] = t.images.map {
                     ["type": "image_url", "image_url": ["url": "data:\($0.mediaType);base64,\($0.data.base64EncodedString())"]]
                 }
-                let w = words(t, skip: scan)
-                if !w.isEmpty { parts.append(["type": "text", "text": w]) }
+                if !t.text.isEmpty { parts.append(["type": "text", "text": t.text]) }
                 msgs.append(["role": "user", "content": parts])
             }
             body = ["model": cfg.useModel, "messages": msgs]
@@ -629,35 +414,22 @@ enum AskAPI {
 
 }
 
-// MARK: - 一次提问（来回几句，每句可以带几张图、几个文件）
+// MARK: - 一次提问（来回几句，每句可以带几张图）
 
 final class AskSession: ObservableObject {
     struct Turn: Identifiable {
         let id = UUID()
         let mine: Bool
-        let text: String            // 原话：AI 的答案连同里面的文件，接着问时原样发回去
+        let text: String
         var images: [AskImage] = []
-        var files: [AskFile] = []   // 自己发的文件
-        let shown: String           // 显示出来的字：AI 的答案去掉文件以后
-        let made: [AskOutFile]      // AI 写出来的文件
-
-        init(mine: Bool, text: String, images: [AskImage] = [], files: [AskFile] = []) {
-            self.mine = mine
-            self.text = text
-            self.images = images
-            self.files = files
-            if mine { shown = text; made = [] } else { (shown, made) = AskReply.parse(text) }
-        }
     }
     static let maxImages = 10
     @Published var turns: [Turn] = []
     @Published var pending: [AskImage] = []   // 下一句一起问的图：框选的截图、⌘V 贴进来的
-    @Published var files: [AskFile] = []      // 下一句一起问的文件：文字、代码、PDF、Word……
     @Published var input = ""
     @Published var busy = false
-    @Published var loading = 0                // 正在读的文件个数
     @Published var error = ""
-    @Published var note = ""      // 已拷贝、已存好、读不了的文件
+    @Published var note = ""      // 已拷贝、只收图片、图读不出来
     var onHeight: ((CGFloat) -> Void)?   // 内容多高：窗口跟着变
     private var alive = true
 
@@ -665,67 +437,45 @@ final class AskSession: ObservableObject {
 
     func close() { alive = false }
 
-    /// ⌘V：访达里拷的文件（图片、文字、代码、PDF、Word）、图片本身都贴进来，和下一句一起问；都不是返回 false（照常粘贴文字）
+    /// ⌘V：截图、图片（访达里拷的图片文件也算）贴进来，和下一句一起问；别的文件不收，说一声（2026-12-16 我定的：小窗口只留截图和文字，主打简单）；
+    /// 都不是返回 false（照常粘贴文字）
     func paste() -> Bool {
         let pb = NSPasteboard.general
-        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
-        if !urls.isEmpty { attach(urls); return true }
-        guard let imgs = AskImage.fromPasteboard(pb) else { return false }
+        let imgs = AskImage.fromPasteboard(pb)
+        guard imgs != nil || pb.availableType(from: [.fileURL]) != nil else { return false }
         error = ""
-        if imgs.isEmpty {
-            note = L("这张图读不出来", "Couldn’t read that image", "No se pudo leer esa imagen", "تعذّرت قراءة هذه الصورة")
-            return true
-        }
-        add(imgs.map { .image($0) })
+        guard let imgs else { note = Self.onlyImages; return true }
+        if imgs.isEmpty { note = L("这张图读不出来", "Couldn’t read that image", "No se pudo leer esa imagen", "تعذّرت قراءة هذه الصورة") } else { add(imgs) }
         return true
     }
+    private static var onlyImages: String { L("只能贴图片和文字", "Images and text only", "Solo imágenes y texto", "الصور والنصوص فقط") }
 
-    /// 拖进来的、贴进来的文件（一次几个都行）：在后台读好，排在下一句一起问
-    func attach(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        error = ""
-        loading += 1
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let rs = urls.map(AskFile.load)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.loading -= 1
-                self.add(rs.compactMap { try? $0.get() }, failed: rs.compactMap { r in if case .failure(let f) = r { return f.text }; return nil })
-            }
-        }
+    /// 排进下一句：图最多 10 张
+    func add(_ items: [AskImage]) {
+        let room = max(0, Self.maxImages - pending.count)
+        pending += items.prefix(room)
+        note = items.count > room ? L("一次最多 10 张图", "Up to 10 images at a time", "Hasta 10 imágenes a la vez", "حتى 10 صور في المرة") : ""
     }
 
-    /// 排进下一句：图最多 10 张、文件最多 10 个；读不了的、多出来的在下面说一声
-    func add(_ items: [AskFile.Loaded], failed: [String] = []) {
-        var why = failed
-        var over = false
-        for it in items {
-            switch it {
-            case .image(let a):
-                if pending.count < Self.maxImages { pending.append(a) } else { over = true }
-            case .file(let f):
-                if files.count < AskFile.maxFiles { files.append(f) } else { over = true }
-            }
-        }
-        if over { why.append(L("一次最多 10 张图、10 个文件", "Up to 10 images and 10 files at a time", "Hasta 10 imágenes y 10 archivos a la vez", "حتى 10 صور و10 ملفات في المرة")) }
-        note = why.joined(separator: "\n")
-    }
-
-    /// 从访达拖进来的文件、从网页 / 别的 App 拖进来的图
+    /// 拖进来的图（访达里的图片文件，网页、别的 App 里的图）；别的文件不收
     func drop(_ providers: [NSItemProvider]) -> Bool {
         var took = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 took = true
                 _ = p.loadObject(ofClass: URL.self) { [weak self] url, _ in
-                    guard let url else { return }
-                    DispatchQueue.main.async { self?.attach([url]) }
+                    let isImage = url.flatMap { UTType(filenameExtension: $0.pathExtension) }?.conforms(to: .image) == true
+                    let a = isImage ? url.flatMap { try? Data(contentsOf: $0) }.flatMap { AskImage.make($0) } : nil
+                    DispatchQueue.main.async {
+                        self?.error = ""
+                        if let a { self?.add([a]) } else { self?.note = Self.onlyImages }
+                    }
                 }
             } else if let t = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
                 took = true
                 _ = p.loadDataRepresentation(forTypeIdentifier: t) { [weak self] d, _ in
                     guard let d, let a = AskImage.make(d) else { return }
-                    DispatchQueue.main.async { self?.error = ""; self?.add([.image(a)]) }
+                    DispatchQueue.main.async { self?.error = ""; self?.add([a]) }
                 }
             }
         }
@@ -733,34 +483,31 @@ final class AskSession: ObservableObject {
     }
 
     func remove(_ a: AskImage) { pending.removeAll { $0.id == a.id } }
-    func remove(_ f: AskFile) { files.removeAll { $0.id == f.id } }
 
     func send() {
-        guard !busy, loading == 0 else { return }
+        guard !busy else { return }
         let cfg = AskStore.shared.config
         var q = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imgs = pending, fs = files
+        let imgs = pending
         let typed = !q.isEmpty
         if !typed {
-            guard !imgs.isEmpty || !fs.isEmpty else { return }   // 没写字也没有图、文件：不发；只有图、文件就只发它们，不替人加提问（2026-12-16 我定的）
+            guard !imgs.isEmpty else { return }   // 没写字也没有图：不发；只有图就只发图，不替人加提问（2026-12-16 我定的）
         }
         input = ""
         error = ""
         note = ""
         pending = []
-        files = []
-        turns.append(Turn(mine: true, text: q, images: imgs, files: fs))
+        turns.append(Turn(mine: true, text: q, images: imgs))
         busy = true
-        AskAPI.ask(cfg, turns: turns.map { ($0.mine, $0.text, $0.images, $0.files) }) { [weak self] r in
+        AskAPI.ask(cfg, turns: turns.map { ($0.mine, $0.text, $0.images) }) { [weak self] r in
             guard let self, self.alive else { return }
             self.busy = false
             switch r {
             case .success(let text):
                 self.turns.append(Turn(mine: false, text: text))
             case .failure(let f):
-                self.turns.removeLast()   // 没问成：字、图、文件都放回去，改改再发
+                self.turns.removeLast()   // 没问成：字、图都放回去，改改再发
                 self.pending = imgs + self.pending
-                self.files = fs + self.files
                 self.input = typed ? q : ""
                 self.error = f.text
             }
@@ -769,7 +516,7 @@ final class AskSession: ObservableObject {
 
     func copyLast() {
         guard let t = turns.last(where: { !$0.mine }) else { return }
-        copy(t.shown.isEmpty ? t.made.map(\.content).joined(separator: "\n\n") : t.shown)
+        copy(t.text)
     }
 
     func copy(_ text: String) {
@@ -778,7 +525,7 @@ final class AskSession: ObservableObject {
         flash(L("已拷贝", "Copied", "Copiado", "تم النسخ"))
     }
 
-    /// 「已拷贝」「已存到下载」这种：说一声，2 秒后自己消失（2026-12-12）
+    /// 「已拷贝」这种：说一声，2 秒后自己消失（2026-12-12）
     private func flash(_ text: String) {
         note = text
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -786,23 +533,12 @@ final class AskSession: ObservableObject {
         }
     }
 
-    /// AI 写的文件：存进「下载」，在访达里选中
-    func save(_ f: AskOutFile) {
-        do {
-            let url = try f.saveToDownloads()
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            error = ""
-            flash(L("已存到「下载」：", "Saved to Downloads: ", "Guardado en Descargas: ", "حُفظ في التنزيلات: ") + url.lastPathComponent)
-        } catch {
-            self.error = L("存不进「下载」文件夹：", "Couldn’t save to Downloads: ", "No se pudo guardar en Descargas: ", "تعذّر الحفظ في التنزيلات: ") + error.localizedDescription
-        }
-    }
 }
 
 // MARK: - 小窗口
 
 private final class AskPanel: NSPanel {
-    var onPaste: (() -> Bool)?   // ⌘V 时剪贴板里有图、文件：贴进来一起问
+    var onPaste: (() -> Bool)?   // ⌘V 时剪贴板里有图：贴进来一起问
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     override func cancelOperation(_ sender: Any?) { close() }
@@ -863,40 +599,6 @@ private struct AskHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// 一行排不下就换行（文件小卡片用）
-private struct AskFlow: Layout {
-    var spacing: CGFloat = 6
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = arrange(proposal.width ?? .infinity, subviews)
-        return CGSize(width: rows.map(\.w).max() ?? 0, height: rows.reduce(0) { $0 + $1.h } + spacing * CGFloat(max(0, rows.count - 1)))
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for r in arrange(bounds.width, subviews) {
-            var x = bounds.minX
-            for i in r.items {
-                let s = subviews[i].sizeThatFits(.unspecified)
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
-                x += s.width + spacing
-            }
-            y += r.h + spacing
-        }
-    }
-    private func arrange(_ width: CGFloat, _ subviews: Subviews) -> [(items: [Int], w: CGFloat, h: CGFloat)] {
-        var rows: [(items: [Int], w: CGFloat, h: CGFloat)] = []
-        for i in subviews.indices {
-            let s = subviews[i].sizeThatFits(.unspecified)
-            if var last = rows.last, last.w + spacing + s.width <= width {
-                last.items.append(i); last.w += spacing + s.width; last.h = max(last.h, s.height)
-                rows[rows.count - 1] = last
-            } else {
-                rows.append(([i], s.width, s.height))
-            }
-        }
-        return rows
-    }
-}
-
 struct AskView: View {
     @ObservedObject var session: AskSession
     @ObservedObject var store = AskStore.shared
@@ -923,29 +625,18 @@ struct AskView: View {
                             ForEach(session.turns) { t in
                                 if t.mine {
                                     if !t.images.isEmpty { images(t.images, height: 70) }
-                                    if !t.files.isEmpty { chips(t.files) }
                                     if !t.text.isEmpty { Text(t.text).font(.callout).foregroundStyle(.secondary)
                                         .padding(.horizontal, 10).padding(.vertical, 6)
                                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07))) }
                                 } else {
-                                    if !t.shown.isEmpty {
-                                        Text(t.shown).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    ForEach(t.made) { f in AskMadeRow(file: f, session: session) }
+                                    Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
                             if session.busy { ProgressView().controlSize(.small) }
-                            // 还没发的图：刚框好的截图大一点放中间，后来贴进来的小图排在最下面，右上角 × 拿掉；文件是一排小卡片
+                            // 还没发的图：刚框好的截图大一点放中间，后来贴进来的小图排在最下面，右上角 × 拿掉
                             if !session.pending.isEmpty {
-                                let first = session.turns.isEmpty && !session.busy && session.files.isEmpty
+                                let first = session.turns.isEmpty && !session.busy
                                 images(session.pending, height: first ? 180 : 70, removable: true, center: first && session.pending.count == 1)
-                            }
-                            if !session.files.isEmpty { chips(session.files, removable: true) }
-                            if session.loading > 0 {
-                                HStack(spacing: 6) {
-                                    ProgressView().controlSize(.small)
-                                    Text(L("正在读文件…", "Reading files…", "Leyendo archivos…", "جارٍ قراءة الملفات…")).font(.footnote).foregroundStyle(.secondary)
-                                }
                             }
                             Color.clear.frame(height: 1).id("end")
                         }
@@ -958,7 +649,6 @@ struct AskView: View {
                     }
                     .onChange(of: session.turns.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                     .onChange(of: session.pending.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-                    .onChange(of: session.files.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 }
                 if !session.error.isEmpty {
                     Text(session.error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -986,7 +676,7 @@ struct AskView: View {
         .frame(minWidth: 300, minHeight: 120)
         // 背景：系统液态玻璃铺满整个窗口（连标题栏那一条），跟着深浅色、「液态玻璃」滑块走
         .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
-        // 提示（已拷贝、最多开 2 个、读不了的文件…）放在标题栏那一条、红绿灯右边，一行放不下就截掉（2026-12-11 我要的，不放输入框下面）
+        // 提示（已拷贝、最多开 2 个、只能贴图片…）放在标题栏那一条、红绿灯右边，一行放不下就截掉（2026-12-11 我要的，不放输入框下面）
         .overlay(alignment: .topLeading) {
             GeometryReader { g in
                 let bar = g.safeAreaInsets.top
@@ -1009,8 +699,8 @@ struct AskView: View {
     /// 提示字短到窗口最窄时也放得下（2026-12-11 我要的：原来那句太长，后面被截掉）
     private var placeholder: String {
         if !session.turns.isEmpty { return L("接着问", "Ask a follow-up", "Sigue preguntando", "تابع السؤال") }
-        if session.pending.isEmpty && session.files.isEmpty {
-            return L("想问什么？可以贴图、拖文件", "Ask anything, or drop in files", "Pregunta o suelta archivos", "اسأل أو أفلت ملفات")
+        if session.pending.isEmpty {
+            return L("想问什么？可以贴图", "Ask anything, or paste an image", "Pregunta o pega una imagen", "اسأل أو الصق صورة")
         }
         return L("想问什么？直接回车也行", "Ask, or just press Return", "Pregunta, o pulsa Retorno", "اسأل، أو اضغط رجوع فقط")
     }
@@ -1036,72 +726,10 @@ struct AskView: View {
         }
     }
 
-    /// 一起发的文件：图标、文件名、几页 / 多少字；还没发的右边有 × 拿掉
-    private func chips(_ list: [AskFile], removable: Bool = false) -> some View {
-        AskFlow {
-            ForEach(list) { f in
-                HStack(spacing: 6) {
-                    Image(nsImage: f.icon).resizable().frame(width: 22, height: 22)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(f.name).font(.callout).lineLimit(1).truncationMode(.middle)
-                        Text(f.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    if removable {
-                        Button { session.remove(f) } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .frame(maxWidth: 230, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07)))
-            }
-        }
-    }
-
     private func thumb(_ a: AskImage) -> some View {
         Image(nsImage: a.image).resizable().scaledToFit()
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
-    }
-}
-
-/// AI 写出来的一个文件：文件名、几行；「看内容」展开，「拷贝」，「存到下载」；也能直接拖到访达、桌面
-private struct AskMadeRow: View {
-    let file: AskOutFile
-    @ObservedObject var session: AskSession
-    @State private var open = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(nsImage: file.icon).resizable().frame(width: 30, height: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(file.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                    Text(L("\(file.lines) 行 · 可以拖到访达", "\(file.lines) lines · drag to Finder", "\(file.lines) líneas · arrástralo al Finder", "\(file.lines) سطر · اسحبه إلى Finder"))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Button(open ? L("收起", "Hide", "Ocultar", "إخفاء") : L("看内容", "View", "Ver", "عرض")) { open.toggle() }
-                Button(L("拷贝", "Copy", "Copiar", "نسخ")) { session.copy(file.content) }
-                Button(L("存到下载", "Save to Downloads", "Guardar en Descargas", "حفظ في التنزيلات")) { session.save(file) }
-                    .buttonStyle(.borderedProminent)
-            }
-            .controlSize(.small)
-            if open {
-                ScrollView {
-                    Text(file.content).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                }
-                .frame(maxHeight: 260)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
-        .onDrag { file.dragItem() }
     }
 }
 
@@ -2284,12 +1912,11 @@ final class AskAI: NSObject {
     }
 
 #if PERSONAL
-    /// 自己电脑上测试用：开一个小窗口，带上这些文件，有 question 就直接发出去
-    func openTest(files: [URL], question: String) {
+    /// 自己电脑上测试用：开一个小窗口，有 question 就直接发出去
+    func openTest(question: String) {
         let s = AskSession()
         open(s)
         windows.last?.test = true
-        s.add(files.compactMap { try? AskFile.load($0).get() })
         if !question.isEmpty { s.input = question; s.send() }
     }
 
@@ -2325,6 +1952,16 @@ final class AskAI: NSObject {
         open(s)
         s.input = q
         s.send()
+    }
+
+    /// 启动台里粘贴的文件、图片：只打开挑的那个 AI，剪贴板不动，贴不贴、收不收由人和 AI 自己定（2026-12-16 我定的：不替人粘贴）
+    func openOnly(_ id: String) {
+        guard id == AskApp.apiID else {
+            if let app = AskApp.find(id) { AskApp.open(app) }
+            return
+        }
+        guard AskStore.shared.config.ready else { openSettings?(); return }
+        open(AskSession())
     }
 
     /// 开一个新的小窗口（已经开着的照样留着）
@@ -2428,6 +2065,17 @@ enum AskApp {
     }
 
     fileprivate static var job = 0   // 连着问两次，前一次还没贴的不贴了
+
+    /// 只打开 App、摆到最前面，不粘贴（前一次还在等着贴的也不贴了）
+    static func open(_ app: Found) {
+        job += 1
+        NSApp.yieldActivation(toApplicationWithBundleIdentifier: app.id)
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: app.url, configuration: cfg) { _, err in
+            if err != nil { DispatchQueue.main.async { NSSound.beep() } }
+        }
+    }
 
     /// 图（或字）放进剪贴板 → 打开 App → 等它到最前面 → ⌘V；字再回车发出去
     static func send(_ app: Found, png: Data?, text: String?) {
@@ -2650,8 +2298,6 @@ struct AskSettings: View {
     @State private var apps: [AskApp.Found] = []
 
     private var useApp: Bool { AskApp.effective != nil }
-    /// 没挑过，是自动用的本机 App（接口还没填）
-    private var auto: Bool { useApp && AskApp.current == nil }
     /// 动过下面 API 小窗的设置 = 就是要用它：「用什么问」定成 API 小窗，不然换服务、清掉密钥重贴的半路接口一时没配好，
     /// 自动换成本机 App，填的地方跟着不见了
     private func pin() { if settings.data.askApp.isEmpty { settings.data.askApp = AskApp.apiID } }
@@ -2667,10 +2313,7 @@ struct AskSettings: View {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
-                    Text(L("截图后点「问 ✦ AI」（⌘1），或在搜索框里打字后选「问 AI」",
-                           "After a screenshot, click Ask ✦ AI (⌘1), or type in the search field and choose Ask AI",
-                           "Tras una captura, haz clic en Pregunta ✦ IA (⌘1), o escribe en la búsqueda y elige Preguntar a la IA",
-                           "بعد لقطة الشاشة انقر «اسأل ✦ الذكاء» (\u{2066}⌘1\u{2069})، أو اكتب في حقل البحث واختر «اسأل الذكاء الاصطناعي»"))
+                    Text(L("截图后点「问 ✦ AI」，或者搜索时选「问 AI」", "Click Ask ✦ AI after a screenshot, or choose Ask AI when searching", "Haz clic en Pregunta ✦ IA tras una captura, o elige Preguntar a la IA al buscar", "انقر «اسأل ✦ الذكاء» بعد لقطة الشاشة، أو اختر «اسأل الذكاء الاصطناعي» أثناء البحث"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -2679,7 +2322,10 @@ struct AskSettings: View {
                     HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
                 } label: {
                     Text(L("快捷键", "Shortcut", "Atajo", "الاختصار"))
-                    Text(L("框一块屏幕直接问，不经过截图编辑；填好 API 时进 API 小窗", "Drag a box on the screen and ask right away, skipping the screenshot editor; uses the API window once it’s set up", "Arrastra un recuadro y pregunta directamente, sin pasar por el editor; usa la ventana de API si está configurada", "اسحب مربعًا على الشاشة واسأل مباشرة دون المرور بمحرّر اللقطة؛ ويستخدم نافذة API عند إعدادها"))
+                    // 这个快捷键填好 API 时总是进 API 小窗：「用什么问」选的是 App 时两样对不上，才多说一句
+                    Text(useApp && store.config.ready
+                         ? L("框一块屏幕直接问，用 API 小窗", "Drag a box on the screen to ask right away, in the API window", "Arrastra un recuadro en la pantalla para preguntar al momento, en la ventana de API", "اسحب مربعًا على الشاشة لتسأل فورًا، في نافذة API")
+                         : L("框一块屏幕直接问", "Drag a box on the screen to ask right away", "Arrastra un recuadro en la pantalla para preguntar al momento", "اسحب مربعًا على الشاشة لتسأل فورًا"))
                 }
                 Picker(selection: AskApp.choice(settings)) {
                     Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag(AskApp.apiID)
@@ -2691,14 +2337,7 @@ struct AskSettings: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"))
                         if useApp {
-                            Text(auto ? L("还没填 API，先用它。截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去。会占用剪贴板",
-                                          "No API set up yet, so this app is used. The screenshot is pasted into its chat for you to type your question; text from the search field is sent right away. Uses the clipboard",
-                                          "Aún no hay API configurada, así que se usa esta app. La captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento. Usa el portapapeles",
-                                          "لم تُضبط واجهة API بعد، لذا يُستخدم هذا التطبيق. تُلصق لقطة الشاشة في محادثته لتكتب سؤالك؛ والنص من حقل البحث يُرسل فورًا. يستخدم الحافظة")
-                                      : L("截图贴进它的对话框，你接着打字问；搜索框里打的字直接发出去。会占用剪贴板",
-                                          "The screenshot is pasted into its chat for you to type your question; text from the search field is sent right away. Uses the clipboard",
-                                          "La captura se pega en su chat para que escribas la pregunta; el texto de la búsqueda se envía al momento. Usa el portapapeles",
-                                          "تُلصق لقطة الشاشة في محادثته لتكتب سؤالك؛ والنص من حقل البحث يُرسل فورًا. يستخدم الحافظة"))
+                            Text(L("截图会贴进它的对话框，你接着打字问", "Screenshots are pasted into its chat; just type your question", "Las capturas se pegan en su chat; solo escribe tu pregunta", "تُلصق لقطات الشاشة في محادثته؛ ما عليك إلا كتابة سؤالك"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

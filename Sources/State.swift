@@ -1,6 +1,7 @@
 // 启动台的状态：页面、文件夹、搜索、拖动排列，以及位置计算
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - 位置计算（坐标：窗口左上角为原点，向下为正）
 
@@ -200,6 +201,7 @@ enum SpotRow: Identifiable {
     case content(ContentHit)   // 苹果自带 App 里的内容（备忘录、信息、联系人……）
     case web(String)
     case ask(String)           // 问 AI（设置里开了「问 AI」才有）：打的字直接问
+    case paste(PastedFiles)    // 在启动台里 ⌘V 的文件、图片：挑一个 AI 打开
     var id: String {
         switch self {
         case .calc: return "c:"
@@ -213,6 +215,7 @@ enum SpotRow: Identifiable {
         case .content(let h): return "x:" + h.id
         case .web(let q): return "w:" + q
         case .ask(let q): return "q:" + q
+        case .paste: return "p:"
         }
     }
     /// 选了会被记住、下次排前面的（结果是跟着打字马上出来的，不会等一下再冒出来把位置挤掉）
@@ -221,6 +224,28 @@ enum SpotRow: Identifiable {
         case .app, .setting, .command: return true
         default: return false
         }
+    }
+}
+
+/// 在启动台里 ⌘V 时剪贴板里的文件、图片。只看有几个、叫什么，不读内容：多大、什么格式、收不收由 AI 自己定（2026-12-16 我定的）
+struct PastedFiles {
+    let title: String
+    let icon: NSImage
+    let onlyImages: Bool   // 全是图片：API 小窗也能贴
+
+    /// nil = 拷的不是文件、也不是图片（照常当文字粘贴）
+    static func read(_ pb: NSPasteboard = .general) -> PastedFiles? {
+        let urls = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .fileURL).flatMap { URL(string: $0) } }
+            .map { ($0 as NSURL).filePathURL ?? $0 }   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有文件名
+        if let first = urls.first {
+            let n = urls.count, name = FileManager.default.displayName(atPath: first.path)
+            return PastedFiles(title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
+                               icon: n == 1 ? NSWorkspace.shared.icon(forFile: first.path) : NSWorkspace.shared.icon(forFiles: urls.map(\.path)) ?? NSWorkspace.shared.icon(forFile: first.path),
+                               onlyImages: urls.allSatisfy { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true })
+        }
+        // 图片本身（截图、网页里拷的图）。Word、表格里拷的字也会带一张图：有字就当文字
+        guard pb.availableType(from: [.string]) == nil, NSImage.canInit(with: pb), let img = NSImage(pasteboard: pb) else { return nil }
+        return PastedFiles(title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img, onlyImages: true)
     }
 }
 
@@ -572,6 +597,8 @@ final class LauncherState: ObservableObject {
     @Published var composing = false            // 输入法正在拼字
     @Published var handoff = false              // 正在交给 Siri AI：别的都淡掉，只留搜索框原地等它的输入条盖上来
     @Published var handoffText = false          // Siri AI 的输入条已经盖上来：搜索框里的字、光标马上藏掉，玻璃再垫一会儿
+    /// 在启动台里 ⌘V 的文件、图片（和搜索结果共用一套列表）；打字、Esc、关启动台就没了
+    @Published var pasted: PastedFiles? { didSet { if (pasted == nil) != (oldValue == nil) { if pasted == nil { askPick = nil }; host?.syncDim(); if openedForClips && !searching && !clipOpen { openClips() } } } }
     @Published var searchActive = false         // 搜索框打开了（直接打字、按回车进来）；默认方向键在图标里选
     @Published var clipFold: CGFloat = 0 { didSet { if clipFold != oldValue { host?.syncDim(animated: clipFold == 0) } } }   // 最近拷贝开着时双指往下拉还没拉够：收起了多少（0～1）
     var openedForSearch = false                 // 用 ⌘空格 打开的：Esc 直接关掉
@@ -654,7 +681,7 @@ final class LauncherState: ObservableObject {
 
     init(settings: AppSettings) { self.settings = settings }
 
-    var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+    var searching: Bool { pasted != nil || !query.trimmingCharacters(in: .whitespaces).isEmpty }
     var pageCount: Int { max(1, pages.count) }
 
     // MARK: 启动
@@ -1314,6 +1341,7 @@ final class LauncherState: ObservableObject {
         askFrom = nil
         if !q.isEmpty && askChoices.isEmpty { refreshAskChoices() }
         if !q.isEmpty && clipOpen { clipOpen = false }
+        if !q.isEmpty && pasted != nil { pasted = nil }   // 接着打字：照常搜索
         let f = searchFold(q)   // App 名字、用途词不分大小写和重音（文件、网页、词典还是用原样打的字）
         memo = q.isEmpty ? [:] : SearchMemory.shared.weights(f)
         scheduleFileSearch(q)
@@ -1988,6 +2016,7 @@ final class LauncherState: ObservableObject {
         openedForSearch = false
         if !keepClips { clipOpen = false }
         query = ""
+        pasted = nil
         searchField?.stringValue = ""
         selected = nil
         openFolderID = nil
@@ -2023,6 +2052,7 @@ final class LauncherState: ObservableObject {
         openFolderID = nil
         editing = false
         query = ""
+        pasted = nil
         searchField?.stringValue = ""
         pageDrag = 0
         host?.pageJump()
@@ -2037,10 +2067,16 @@ final class LauncherState: ObservableObject {
     var spotLayout: SpotLayout {
         var lay = SpotLayout()
         let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return lay }
+        guard !q.isEmpty || pasted != nil else { return lay }
         let sr = geo.searchRect.offsetBy(dx: listDX, dy: 0)   // 旁边开着预览时整个列表往左挪
         let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
         let top = sr.maxY + 8
+        if let pasted {   // 粘贴的文件、图片：只有这一行，右边是 AI 列表
+            lay.headers = [(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"), CGRect(x: sr.minX + 18, y: top + pad, width: sr.width - 36, height: headH))]
+            lay.rows = [(.paste(pasted), CGRect(x: sr.minX + pad, y: top + pad + headH, width: sr.width - pad * 2, height: rowH))]
+            lay.panel = CGRect(x: sr.minX, y: top, width: sr.width, height: pad * 2 + headH + rowH)
+            return lay
+        }
         let maxH = geo.H - geo.bottom - top - 36
         let topID = topRow?.id
         let best = topRow.map { [$0] } ?? []
@@ -2322,22 +2358,56 @@ final class LauncherState: ObservableObject {
                 + apps.map { AskChoice(id: $0.id, name: $0.name, url: $0.url) }
             DispatchQueue.main.async {
                 AskApp.remember(found)
-                if self.askChoices != list { self.askChoices = list; self.askPick = nil }
+                if self.askChoices != list { self.askChoices = list; self.askPick = nil; self.pastePick() }
             }
         }
     }
 
+    /// 右边列表里现在列哪些：粘贴的不全是图片时没有 API 小窗（它只收图片和文字）
+    var askList: [AskChoice] {
+        guard let pasted, !pasted.onlyImages else { return askChoices }
+        return askChoices.filter { $0.id != AskApp.apiID }
+    }
+
+    /// 启动台里 ⌘V：剪贴板里是文件、图片就列出来挑 AI，默认那个先选好，回车就打开它；是文字返回 false，照常粘贴进搜索框（2026-12-16 我定的）
+    func pasteForAI() -> Bool {
+        guard settings.data.askOn, let p = PastedFiles.read(),
+              askChoices.contains(where: { p.onlyImages || $0.id != AskApp.apiID }) else { return false }
+        selected = nil
+        if !picked.isEmpty { picked = [] }
+        if openFolderID != nil { finishRename(); openFolderID = nil }
+        editing = false
+        pasted = p          // 先记上再清字：中间不闪一下图标
+        query = ""
+        searchField?.stringValue = ""
+        if clipOpen { clipOpen = false }
+        spotSelected = 0
+        spotKeyed = true    // 只有一个 AI、右边没有列表时，空格也能打开
+        pastePick()
+        return true
+    }
+    /// 粘贴文件时一直停在右边的 AI 列表里：先选好默认的那个
+    func pastePick() {
+        guard pasted != nil else { return }
+        let i = askCanPick ? askDefaultIndex : nil
+        if askPick != i { askPick = i }
+    }
+
     /// 结果列表里「问 AI」是第几条（只有一种问法时不出右边的列表，当没有）
     private var askRowIndex: Int? {
-        guard searching, askChoices.count > 1, listDX == 0 else { return nil }
+        guard searching, askList.count > 1, listDX == 0 else { return nil }
+        if pasted != nil { return 0 }
         return spotLayout.rows.firstIndex { if case .ask = $0.0 { return true }; return false }
     }
     var askCanPick: Bool { askRowIndex != nil }
     /// 现在默认用哪个问（设置里挑的；没挑过：接口填好了是 API 小窗，没填是自动用的本机 AI App）
     var askDefaultIndex: Int {
-        let id = AskApp.effective?.id ?? AskApp.apiID
-        return askChoices.firstIndex { $0.id == id } ?? 0
+        let id = askDefaultID
+        return askList.firstIndex { $0.id == id } ?? 0
     }
+    var askDefaultID: String { AskApp.effective?.id ?? AskApp.apiID }
+    /// 屏幕窄，右边列表摆到了左边（← → 跟着反过来）
+    var askOnLeft: Bool { askLayout.map { $0.panel.midX < spotLayout.panel.midX } ?? false }
 
     /// 右边列表摆哪：贴着结果列表右边、和「问 AI」那一行对齐；右边放不下就放左边。选着「问 AI」或者正在里面选时才有
     var askLayout: (panel: CGRect, rows: [CGRect])? {
@@ -2345,16 +2415,16 @@ final class LauncherState: ObservableObject {
         let lay = spotLayout
         let row = lay.rows[i].1
         let rowH: CGFloat = 44, pad: CGFloat = 8, w: CGFloat = 264, gap: CGFloat = 8
-        let h = pad * 2 + CGFloat(askChoices.count) * rowH
+        let h = pad * 2 + CGFloat(askList.count) * rowH
         var x = lay.panel.maxX + gap
         if x + w > geo.W - 8 { x = lay.panel.minX - gap - w }
         let y = max(lay.panel.minY, min(row.minY - pad, geo.H - geo.bottom - h - 8))
-        let rows = askChoices.indices.map { CGRect(x: x + pad, y: y + pad + CGFloat($0) * rowH, width: w - pad * 2, height: rowH) }
+        let rows = askList.indices.map { CGRect(x: x + pad, y: y + pad + CGFloat($0) * rowH, width: w - pad * 2, height: rowH) }
         return (CGRect(x: x, y: y, width: w, height: h), rows)
     }
     func askHit(_ p: CGPoint) -> Int? { askLayout?.rows.firstIndex { $0.contains(p) } }
 
-    /// 进右边列表（← → 或双指往右滑）：不管左边选着哪条都行，先停在默认的那个上
+    /// 进右边列表（→）：不管左边选着哪条都行，先停在默认的那个上
     @discardableResult
     func askEnter() -> Bool {
         guard askPick == nil, let i = askRowIndex else { return false }
@@ -2366,24 +2436,31 @@ final class LauncherState: ObservableObject {
     }
     /// 回左边的结果列表：回到进来之前选着的那条
     func askLeave() {
-        guard askPick != nil else { return }
+        guard askPick != nil, pasted == nil else { return }   // 粘贴的文件左边只有一行，没什么可选的，一直停在右边
         askPick = nil
         if let f = askFrom, spotLayout.rows.indices.contains(f) { spotSelected = f }
         askFrom = nil
     }
     func askMove(_ d: Int) {
-        guard let p = askPick, !askChoices.isEmpty else { return }
-        askPick = max(0, min(askChoices.count - 1, p + d))
+        guard let p = askPick, !askList.isEmpty else { return }
+        askPick = max(0, min(askList.count - 1, p + d))
     }
     /// 用右边列表里这个问；makeDefault（⌘↩、⌥↩、⌘点）：顺便设成默认，以后回车、截图里问都用它
     func askActivate(_ i: Int? = nil, makeDefault: Bool = false) {
-        guard let idx = i ?? askPick, askChoices.indices.contains(idx) else { return }
-        let c = askChoices[idx]
+        guard let idx = i ?? askPick, askList.indices.contains(idx) else { return }
+        let c = askList[idx]
         if makeDefault { settings.data.askApp = c.id }
+        if pasted != nil { openPasted(c.id); return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, AppSettings.shared.data.askOn else { return }
         host?.hide(.launch, deactivate: false)
         AskAI.shared.ask(q, via: c.id)
+    }
+
+    /// 粘贴的文件、图片：只打开挑的 AI，人在里面自己 ⌘V
+    private func openPasted(_ id: String) {
+        host?.hide(.launch, deactivate: false)
+        AskAI.shared.openOnly(id)
     }
 
     /// ⌘C 能拷的：文件、App（拷文件本身，和访达一样）、算式和换算的结果、网址
@@ -2498,6 +2575,8 @@ final class LauncherState: ObservableObject {
         case .ask(let q):
             if makeDefault || reveal { settings.data.askFirst = true }
             askAI(q)
+        case .paste:
+            if askList.indices.contains(askDefaultIndex) { openPasted(askList[askDefaultIndex].id) }
         case .content(let h):
             contentActivate(h, alt: reveal)
         }
