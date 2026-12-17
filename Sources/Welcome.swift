@@ -9,7 +9,7 @@ enum Welcome {
     static var allowHint: String {
         L("点「去允许」，再在系统设置里打开「启动台+」的开关", "Click “Allow”, then turn on Launchpad+ in System Settings", "Haz clic en “Permitir” y activa Launchpad+ en Ajustes del Sistema", "انقر «السماح»، ثم فعّل \u{2066}Launchpad+\u{2069} في إعدادات النظام")
     }
-    static var pinch: String { L("拇指和三指合拢", "Thumb + 3-finger pinch", "Pellizco pulgar + 3 dedos", "ضمّ الإبهام و3 أصابع") }
+    static var pinch: String { L("拇指和三四指合拢", "Thumb + 3 or 4-finger pinch", "Pellizco pulgar + 3 o 4 dedos", "ضمّ الإبهام و3 أو 4 أصابع") }
     static var swipe: String { L("双指下拉", "2-finger swipe down", "Deslizar 2 dedos abajo", "سحب بإصبعين للأسفل") }
     static var space: String { HotKeyText.key(49) }
 }
@@ -124,16 +124,15 @@ enum TourFeature {
     }
     var pane: SettingsPane {
         switch self {
-        case .search: return .search
-        case .ask: return .ask
+        case .search, .ask: return .search
         default: return .general
         }
     }
 }
 
-/// 左边的一个键帽：快捷键跟着设置走（search 搜索、clip 最近拷贝、shot 截图、ask 框一块问 AI），手势、空格按系统语言，key 是写死的键，text 是一段字
+/// 左边的一个键帽：快捷键跟着设置走（search 搜索、clip 最近拷贝、shot 截图），手势、空格按系统语言，key 是写死的键，text 是一段字
 enum TourKey {
-    case search, clip, shot, ask, pinch, swipe, space
+    case search, clip, shot, pinch, swipe, space
     case key(String)
     case text(String)
 }
@@ -241,20 +240,16 @@ enum Tour {
         ])
     }
 
-    // 问 AI：本机的 AI App、API 小窗两种（设置 →「问 AI」→「用什么问」）
+    // 问 AI：交给本机的 AI App（设置 → 搜索 →「用什么问」）
     static var ask: TourPage {
         TourPage(feature: .ask, title: L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"),
                  pitch: L("截图或一句话，直接拿去问 AI", "Ask AI about a screenshot or anything you type", "Pregunta a la IA sobre una captura o lo que escribas", "اسأل الذكاء الاصطناعي عن لقطة شاشة أو أي شيء تكتبه"),
                  groups: [
-            TourGroup(heading: L("怎么问", "How to ask", "Cómo preguntar", "كيف تسأل"), rows: [
+            TourGroup(heading: "", rows: [
                 TourRow([.shot], L("截好图，点下面的「问 ✦ AI」", "Take a screenshot, then click Ask ✦ AI below it", "Haz una captura y haz clic en Pregunta ✦ IA debajo", "التقط لقطة ثم انقر «اسأل ✦ الذكاء» أسفلها")),
-                TourRow([.ask], L("框一块屏幕直接问", "Drag a box on the screen to ask right away", "Arrastra un recuadro en la pantalla para preguntar al momento", "اسحب مربعًا على الشاشة لتسأل فورًا")),
                 TourRow([.search], L("打字，选「问 AI」按回车；按 → 能换一个 AI", "Type, choose Ask AI and press Return; → picks another AI", "Escribe, elige Preguntar a la IA y pulsa Retorno; → elige otra IA", "اكتب واختر «اسأل الذكاء الاصطناعي» واضغط رجوع؛ و\u{2066}→\u{2069} لاختيار ذكاء آخر")),
                 TourRow([.key("⌘V")], L("拷了文件，在启动台里粘贴：选一个 AI 打开，再按 ⌘V 贴进去", "Copied a file? Paste it in Launchpad, pick an AI to open, then press ⌘V there", "¿Copiaste un archivo? Pégalo en Launchpad, elige una IA y pulsa ⌘V allí", "نسخت ملفًا؟ الصقه في \u{2066}Launchpad\u{2069} واختر ذكاءً لفتحه ثم اضغط \u{2066}⌘V\u{2069} هناك")),
-            ]),
-            TourGroup(heading: L("两种选一种", "Two ways to choose from", "Dos opciones", "خياران"), rows: [
                 TourRow([.text(L("AI App", "AI app", "App de IA", "تطبيق ذكاء"))], L("电脑上装的 Claude、ChatGPT、豆包等，不用设置。截图会贴进它的对话框，你接着打字问", "Claude, ChatGPT or another AI app on this Mac, no setup needed. Screenshots are pasted into its chat; just type your question", "Claude, ChatGPT u otra app de IA de este Mac, sin configurar nada. Las capturas se pegan en su chat; solo escribe tu pregunta", "\u{2066}Claude\u{2069} أو \u{2066}ChatGPT\u{2069} أو تطبيق آخر على جهازك دون إعداد. تُلصق اللقطات في محادثته؛ ما عليك إلا كتابة سؤالك")),
-                TourRow([.text(L("API 小窗", "API window", "Ventana de API", "نافذة API"))], L("有 API 密钥的人用：在 设置 →「问 AI」里贴上密钥，就在小窗口里问，可以贴图", "For those with an API key: paste it in Settings → Ask AI, then ask in a small window; you can paste images", "Para quien tenga una clave de API: pégala en Ajustes → Preguntar a la IA y pregunta en una ventana pequeña; puedes pegar imágenes", "لمن لديه مفتاح API: الصقه في الإعدادات ← اسأل الذكاء الاصطناعي، ثم اسأل في نافذة صغيرة يمكنك لصق الصور فيها")),
             ]),
         ])
     }
@@ -582,11 +577,9 @@ struct WelcomeView: View {
     var news: [(title: String, items: [String])] = []   // 本次更新：发布页上比原来那版新的几版各改了什么
     var newsImage: NSImage? = nil   // 发布页说明里带的图
     @ObservedObject private var status = SettingsStatus.shared
-    @ObservedObject private var askStore = AskStore.shared
     @State private var page: Int
     @State private var login = true   // 第一次打开时的「登录时自动打开」（翻到权限页时才生效）
     @State private var chose = false  // 第一次打开：已经接管了
-    @State private var askApps: [AskApp.Found] = []
     @State private var hoverTile: Int?
 
     init(settings: AppSettings, controller: Controller, firstRun: Bool,
@@ -748,21 +741,7 @@ struct WelcomeView: View {
             }
         case .ask:
             setupRow(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام")) {
-                Picker("", selection: AskApp.choice(settings)) {
-                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag(AskApp.apiID)
-                    ForEach(askApps) { Text($0.name).tag($0.id) }
-                    if let a = AskApp.effective, !askApps.contains(where: { $0.id == a.id }) { Text(a.name).tag(a.id) }
-                    Divider()
-                    Text(L("其他 App…", "Other App…", "Otra app…", "تطبيق آخر…")).tag("?")
-                }
-                .labelsHidden().fixedSize()
-                .onAppear { askApps = AskApp.installed(); AskApp.remember(askApps) }
-                if AskApp.effective == nil && !askStore.config.ready {
-                    Button(L("填密钥…", "Add API Key…", "Añadir clave de API…", "إضافة مفتاح API…")) {
-                        SettingsNav.shared.pane = .ask
-                        controller.openSettings()
-                    }
-                }
+                AskAppPicker(settings: settings) { EmptyView() }.labelsHidden().fixedSize()
             }
         case .launchpad, .switcher:
             EmptyView()
@@ -839,7 +818,6 @@ struct WelcomeView: View {
             case .search: return page == .search || d.spotlightOn ? hk : nil
             case .clip: return page == .clips || d.clipHotOn ? clipHK : nil
             case .shot: return page == .shot || d.shotOn ? shotHK : nil
-            case .ask: return HotKeyText.text(code: d.askHotCode, mods: d.askHotMods)
             case .pinch: return Welcome.pinch
             case .swipe: return Welcome.swipe
             case .space: return Welcome.space

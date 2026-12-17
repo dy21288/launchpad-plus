@@ -1333,9 +1333,6 @@ final class KeyTap {
     var onShot: (() -> Void)? { didSet { sync() } }                       // 截图的快捷键（默认 ⇧⌘4）
     var shotCode: Int64 = 20 { didSet { sync() } }
     var shotFlags: CGEventFlags = [.maskShift, .maskCommand] { didSet { sync() } }
-    var onAsk: (() -> Void)? { didSet { sync() } }                        // 框一块直接问 AI 小窗的快捷键（默认 ⇧⌘2）
-    var askCode: Int64 = 19 { didSet { sync() } }
-    var askFlags: CGEventFlags = [.maskShift, .maskCommand] { didSet { sync() } }
     var shotSystem: Int32? { didSet { sync() } }                           // 和它撞上的系统截屏快捷键（启动台+ 卡住时守护进程会先还给系统）
     var recording = false { didSet { sync() } }                            // 设置里正在录新的快捷键：全部放过
     var whileSwitchingActive = false { didSet { sync() } }                 // ⌘Tab 面板正开着（这时照常处理）
@@ -1350,7 +1347,6 @@ final class KeyTap {
         var hotCode: Int64 = 49, hotFlags: CGEventFlags = .maskCommand
         var clipCode: Int64 = 9, clipFlags: CGEventFlags = .maskAlternate
         var shotCode: Int64 = 20, shotFlags: CGEventFlags = [.maskShift, .maskCommand], shot = false, shotSystem: Int32?
-        var askCode: Int64 = 19, askFlags: CGEventFlags = [.maskShift, .maskCommand], ask = false
         var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, shotBusy = false
         var remotePid: pid_t = 0, remoteArmed = false   // 前台的远程 / 虚拟机 App（没有是 0）、点没点进去过
     }
@@ -1364,7 +1360,7 @@ final class KeyTap {
         snapLock.lock()
         snap = Snap(hotCode: hotCode, hotFlags: hotFlags, clipCode: clipCode, clipFlags: clipFlags,
                     shotCode: shotCode, shotFlags: shotFlags, shot: onShot != nil, shotSystem: shotSystem,
-                    askCode: askCode, askFlags: askFlags, ask: onAsk != nil, recording: recording,
+                    recording: recording,
                     switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil,
                     shotBusy: shotBusy, remotePid: frontRemote, remoteArmed: frontRemote != 0 && frontRemote == armedPid)
         snapLock.unlock()
@@ -1458,16 +1454,15 @@ final class KeyTap {
         let hotOn = isHot && s.cmdSpace   // 搜索关着时它的快捷键不占位置，别的功能可以用同一个键
         let isClip = s.clip && code == s.clipCode && mods == s.clipFlags && !hotOn
         let isShot = s.shot && code == s.shotCode && mods == s.shotFlags && !hotOn && !isClip
-        let isAsk = s.ask && code == s.askCode && mods == s.askFlags && !hotOn && !isClip && !isShot
         let switching = s.switching || tabHeld
         // 正在截图（框选、编辑）：截图是前台的事，还没做完。⌘Tab 不切 App（系统的切换器也不给），
         // 打开搜索（系统聚焦的 ⌘空格 也一样）、最近拷贝、再按截图都不理
-        if s.shotBusy, type == .keyDown, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk {
+        if s.shotBusy, type == .keyDown, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot {
             swallowUp.insert(code)
             return nil
         }
         // 正在操作远程控制 / 虚拟机（前台是它，鼠标在它全屏的画面里或点进去过的窗口里）：快捷键交给它（发给被控的电脑），启动台+ 不管
-        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.shot || s.ask, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot || isAsk, !switching, remoteNow(s, e) {
+        if type == .keyDown, s.cmdTab || s.cmdSpace || s.clip || s.shot, (code == 48 && f.contains(.maskCommand)) || isHot || isClip || isShot, !switching, remoteNow(s, e) {
             return pass
         }
         // 一直按着不放时系统会连发：只认按下的那一下（不然按住就一开一关来回闪）
@@ -1489,11 +1484,6 @@ final class KeyTap {
             if let id = s.shotSystem, Switcher.systemHas(id) { return pass }
             swallowUp.insert(code)
             if !repeated { AreaPicker.arm(); perform { KeyTap.shared.onShot?(); AreaPicker.settle() } }   // 按下就把鼠标接过来，框选层出来前按下拖动也不漏
-            return nil
-        }
-        if type == .keyDown, isAsk, !switching {   // 框一块直接问 AI 小窗的快捷键（可以自己设）
-            swallowUp.insert(code)
-            if !repeated { AreaPicker.arm(); perform { KeyTap.shared.onAsk?(); AreaPicker.settle() } }
             return nil
         }
         if type == .keyUp {

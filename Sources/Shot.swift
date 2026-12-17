@@ -54,22 +54,19 @@ final class Shot: NSObject {
 
     /// 按了快捷键：马上出十字线框选：拖一块（或者触控板双指滑）= 截这块；点一下 = 截那个窗口；
     /// 不框直接按回车或空格 = 截鼠标所在的窗口（鼠标在桌面上就截整个屏幕）；Esc = 取消
-    /// ask：老用户习惯的 ⇧⌘2：框好不进编辑，直接带进问 AI 小窗；不框直接按回车 / 空格 = 开一个空白的小窗打字问
-    func start(ask: Bool = false) {
+    func start() {
         guard !busy else { return }
-        if ask, !AskAI.shared.quickReady() { return }
         TwoFinger.reloadCurves()   // 系统设置里改了触控板速度：下一笔就跟上
         DispatchQueue.main.async { [weak self] in self?.prewarm() }   // 一般早备好了，这里只是补（比如鼠标换了块屏幕）
-        if !ask { Switcher.shared.freezeForShot() }   // ⌘Tab 面板开着：原样定住，能截进去
+        Switcher.shared.freezeForShot()   // ⌘Tab 面板开着：原样定住，能截进去
         busy = true   // 先记上：框选层出来之前就按了 Esc 的，回调在 run 里面当场就来，后记会把「截图中」盖回去
         let ok = AreaPicker.run { [weak self] p, screen in
             guard let self else { AreaPicker.releaseHold(); NSCursor.arrow.set(); return }
             switch p {
             case .cancel: self.busy = false
-            case .key where ask: AreaPicker.releaseHold(); self.busy = false; NSCursor.arrow.set(); AskAI.shared.quick(png: nil)
             case .key(let w): if let w { self.capture(w.rect, window: w.id, on: screen) } else { self.capture(screen.frame, window: nil, on: screen) }
-            case .area(let r): self.capture(r, window: nil, on: screen, ask: ask)
-            case .window(let id, let r): self.capture(r, window: id, on: screen, ask: ask)
+            case .area(let r): self.capture(r, window: nil, on: screen)
+            case .window(let id, let r): self.capture(r, window: id, on: screen)
             }
         }
         if !ok { busy = false }
@@ -98,7 +95,7 @@ final class Shot: NSObject {
     static var slowMs = 150   // 测试时调成 0：每次都记
     static var editNote = ""
     static var canvasNote = ""
-    private func capture(_ rect: NSRect, window: CGWindowID?, on screen: NSScreen, ask: Bool = false) {
+    private func capture(_ rect: NSRect, window: CGWindowID?, on screen: NSScreen) {
         // 框好后十字一直留着、等编辑界面接手；不出编辑界面的（太小、截不下来）要自己换回箭头
         guard rect.width >= 5, rect.height >= 5 else { AreaPicker.releaseHold(); busy = false; NSCursor.arrow.set(); return }
         let t0 = CACurrentMediaTime()
@@ -121,13 +118,6 @@ final class Shot: NSObject {
                 NSCursor.arrow.set()
                 Store.log("截图：截不下来 \(error?.localizedDescription ?? "")")
                 if !CGPreflightScreenCaptureAccess() { DispatchQueue.main.async { Self.askPermission() } }   // 等鼠标键盘放开了再弹
-                return
-            }
-            if ask {   // ⇧⌘2：不进编辑，直接带进问 AI 小窗
-                self.busy = false
-                NSCursor.arrow.set()
-                let scale = CGFloat(image.width) / max(rect.width, 1)
-                if let png = Self.png(ShotCanvas.eight(image), dpi: 72 * scale) { AskAI.shared.quick(png: png) }
                 return
             }
             let t1 = CACurrentMediaTime()
@@ -199,7 +189,7 @@ final class Shot: NSObject {
         capture(NSRect(x: sc.frame.midX - 250, y: sc.frame.midY - 150, width: 500, height: 300), window: nil, on: sc)
     }
 
-    /// 测试用：像点一下截窗口那样截一个窗口进编辑界面。owner 空着 = 启动台+ 自己最前面的（问 AI 小窗、设置）；
+    /// 测试用：像点一下截窗口那样截一个窗口进编辑界面。owner 空着 = 启动台+ 自己最前面的（设置、向导）；
     /// 给名字 = 那个程序最前面的窗口（Finder、System Settings；菜单栏是 Window Server）
     func testEditWindow(_ owner: String = "") {
         guard !busy, let sc = NSScreen.main,
@@ -1197,7 +1187,7 @@ final class ShotCanvas: NSView {
         return scaled(cur, cols, rows)
     }
 
-    /// 给问 AI 用：压成 8 位的（AI 看图用不上 16 位，文件小一半多，各家接口也都认）
+    /// 给问 AI 用：压成 8 位的（AI 看图用不上 16 位，文件小一半多）
     static func eight(_ img: CGImage) -> CGImage { img.bitsPerComponent > 8 ? scaled(img, img.width, img.height) ?? img : img }
 
     fileprivate static func scaled(_ img: CGImage, _ w: Int, _ h: Int) -> CGImage? {

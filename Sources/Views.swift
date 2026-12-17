@@ -842,7 +842,7 @@ struct SpotlightLayer: View {
                 side.fill(Color.clear).glassEffect(SiriGlass.panel, in: side)
                     .frame(width: ask.panel.width, height: ask.panel.height)
                     .position(x: ask.panel.midX, y: ask.panel.midY)
-                ForEach(Array(s.askList.enumerated()), id: \.element.id) { i, c in
+                ForEach(Array(s.askChoices.enumerated()), id: \.element.id) { i, c in
                     if ask.rows.indices.contains(i) {
                         AskChoiceView(choice: c, selected: i == s.askPick, isDefault: c.id == s.askDefaultID)
                             .frame(width: ask.rows[i].width, height: ask.rows[i].height)
@@ -862,10 +862,7 @@ struct AskChoiceView: View {
     let isDefault: Bool
     var body: some View {
         HStack(spacing: 10) {
-            Group {
-                if let u = choice.url { Image(nsImage: NSWorkspace.shared.icon(forFile: u.path)).resizable().interpolation(.high) }
-                else { Image(systemName: "sparkles").font(.system(size: 17)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary) }
-            }
+            Image(nsImage: NSWorkspace.shared.icon(forFile: choice.url.path)).resizable().interpolation(.high)
             .frame(width: 26, height: 26)
             Text(choice.name).font(.system(size: 15)).foregroundStyle(selected ? Color.white : Color.primary).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 6)
@@ -981,9 +978,7 @@ struct SpotRowView: View {
             return L("用 \(e.browserName) 在 \(e.name) 中搜索", "Search \(e.name) in \(e.browserName)", "Buscar en \(e.name) con \(e.browserName)", "البحث في \(e.name) باستخدام \(e.browserName)")
         case .ask:
             if let a = AskApp.effective { return L("在 \(a.name) 里问", "Ask in \(a.name)", "Preguntar en \(a.name)", "اسأل في \(a.name)") }
-            let c = AskStore.shared.config
-            guard c.ready else { return L("还没填 AI 接口，回车去设置", "No AI service set up yet. Press Return to set one up", "Aún no hay servicio de IA. Pulsa Retorno para configurarlo", "لم تُضبط خدمة الذكاء الاصطناعي بعد. اضغط الرجوع لضبطها") }
-            return L("用 \(c.useModel) 回答", "Answered by \(c.useModel)", "Responde \(c.useModel)", "يجيب \(c.useModel)")
+            return L("没找到 AI App，回车去设置里挑一个", "No AI app found. Press Return to choose one in Settings", "No hay apps de IA. Pulsa Retorno para elegir una en Ajustes", "لا يوجد تطبيق ذكاء. اضغط الرجوع لاختيار واحد في الإعدادات")
         case .paste: return L("打开 AI 后，按 ⌘V 粘贴进去", "Open an AI, then press ⌘V to paste", "Abre una IA y pulsa ⌘V para pegar", "افتح ذكاءً ثم اضغط \u{2066}⌘V\u{2069} للصق")
         case .content(let h): return h.sub
         }

@@ -231,7 +231,6 @@ enum SpotRow: Identifiable {
 struct PastedFiles {
     let title: String
     let icon: NSImage
-    let onlyImages: Bool   // 全是图片：API 小窗也能贴
 
     /// nil = 拷的不是文件、也不是图片（照常当文字粘贴）
     static func read(_ pb: NSPasteboard = .general) -> PastedFiles? {
@@ -240,17 +239,16 @@ struct PastedFiles {
         if let first = urls.first {
             let n = urls.count, name = FileManager.default.displayName(atPath: first.path)
             return PastedFiles(title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
-                               icon: n == 1 ? NSWorkspace.shared.icon(forFile: first.path) : NSWorkspace.shared.icon(forFiles: urls.map(\.path)) ?? NSWorkspace.shared.icon(forFile: first.path),
-                               onlyImages: urls.allSatisfy { UTType(filenameExtension: $0.pathExtension)?.conforms(to: .image) == true })
+                               icon: n == 1 ? NSWorkspace.shared.icon(forFile: first.path) : NSWorkspace.shared.icon(forFiles: urls.map(\.path)) ?? NSWorkspace.shared.icon(forFile: first.path))
         }
         // 图片本身（截图、网页里拷的图）。Word、表格里拷的字也会带一张图：有字就当文字
         guard pb.availableType(from: [.string]) == nil, NSImage.canInit(with: pb), let img = NSImage(pasteboard: pb) else { return nil }
-        return PastedFiles(title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img, onlyImages: true)
+        return PastedFiles(title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img)
     }
 }
 
-/// 「问 AI」右边列表里的一项：id 空着 = API 小窗，否则是本机一个 AI App
-struct AskChoice: Identifiable, Equatable { let id: String; let name: String; let url: URL? }
+/// 「问 AI」右边列表里的一项：本机一个 AI App
+struct AskChoice: Identifiable, Equatable { let id: String; let name: String; let url: URL }
 
 struct SpotLayout {
     var panel: CGRect = .zero
@@ -639,7 +637,7 @@ final class LauncherState: ObservableObject {
     @Published var contentHits: [SpotKind: [ContentHit]] = [:]
     private var contentWork: DispatchWorkItem?
     @Published var spotSelected = 0
-    // 「问 AI」那一行右边的 AI 列表（本机装了、启动台+ 认得的 AI App，加上 API 小窗）：选到「问 AI」就出来，默认的那个打勾
+    // 「问 AI」那一行右边的 AI 列表（本机装了、启动台+ 认得的 AI App）：选到「问 AI」就出来，默认的那个打勾
     @Published var askChoices: [AskChoice] = []
     @Published var askPick: Int?                // 正在右边列表里选第几个；nil = 还在左边的结果列表里
     private var askFrom: Int?                   // 进右边列表之前左边选着第几条（回来时放回去）
@@ -818,7 +816,7 @@ final class LauncherState: ObservableObject {
         LayoutStore.save(pages: pages, ghosts: ghosts, fresh: fresh, mtimes: mtimes)
     }
 
-    // MARK: 备份：排列 + 设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏、问 AI 的接口……）
+    // MARK: 备份：排列 + 设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏……）
     // 只有手动备份：用户自己点「备份排列和设置…」存到想放的地方；恢复时按 App 的身份认，还没装的装好后回原位
 
     /// 写一份备份：每个 App 记路径、身份（Bundle ID）和名字，换电脑、App 挪了位置也认得出来；设置一起写进去
@@ -849,7 +847,7 @@ final class LauncherState: ObservableObject {
     func exportLayout(to url: URL) throws {
         guard let data = backupData() else { throw CocoaError(.fileWriteUnknown) }
         try data.write(to: url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)   // 里面有问 AI 的密钥：只有自己能读
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)   // 只有自己能读
     }
 
     /// 从备份恢复排列和设置。先把现在的存进备份文件夹；还没装的 App 记成「回来后放回原位」；老备份（只有排列）设置不动
@@ -914,8 +912,6 @@ final class LauncherState: ObservableObject {
         for k in internalKeys { obj[k] = nil }
         obj["searchHiddenApps"] = AppSettings.shared.data.searchHiddenApps.map { $0.hasPrefix("/") ? ($0 as NSString).abbreviatingWithTildeInPath : $0 }
         obj["openAtLogin"] = LoginItem.isOn   // 登录时打开记在系统里，单独存
-        // 问 AI 的接口（地址、密钥、模型……）单独存在 .askai.json，备份时一起带上
-        if let a = try? JSONEncoder().encode(AskStore.shared.config), let ao = try? JSONSerialization.jsonObject(with: a) { obj["askai"] = ao }
         return obj
     }
 
@@ -924,8 +920,6 @@ final class LauncherState: ObservableObject {
         guard let d = try? JSONEncoder().encode(AppSettings.shared.data),
               var cur = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
         for (k, v) in s where !internalKeys.contains(k) && k != "openAtLogin" && k != "askai" { cur[k] = v }
-        if let ao = s["askai"], let a = try? JSONSerialization.data(withJSONObject: ao),
-           let c = try? JSONDecoder().decode(AskConfig.self, from: a) { AskStore.shared.config = c }
         if let hidden = cur["searchHiddenApps"] as? [String] {
             cur["searchHiddenApps"] = hidden.map { $0.hasPrefix("~") ? ($0 as NSString).expandingTildeInPath : $0 }
         }
@@ -2333,7 +2327,6 @@ final class LauncherState: ObservableObject {
 
     // MARK: 「问 AI」右边的 AI 列表
 
-    /// 本机能用来问的：装了的常见 AI App（设置里自己挑的那个也算），最后是 API 小窗。扫「应用程序」要几十毫秒，放后台
     /// 晚到的搜索结果（词典、App 内容、文件）插进列表时：自己用 ↑↓ 选过、鼠标指过的还选着原来那条，不让回车打开了别的
     private func keepingSpotRow(_ change: () -> Void) {
         let rows = spotLayout.rows
@@ -2345,17 +2338,14 @@ final class LauncherState: ObservableObject {
         else if spotSelected >= now.count { spotSelected = max(0, now.count - 1) }
     }
 
+    /// 本机能用来问的：装了的常见 AI App，设置里自己挑的那个也算。扫「应用程序」要几十毫秒，放后台
     func refreshAskChoices() {
-        // API 小窗：接口填好了、或者设置里指定用它（点了会去设置）才列；没填又没指定的不列，免得点了跳设置（2026-12-16）
-        let api = AskStore.shared.config.ready || settings.data.askApp == AskApp.apiID
         let cur = AskApp.current
         DispatchQueue.global(qos: .userInitiated).async {
             let found = AskApp.installed()
             var apps = found
             if let cur, !apps.contains(where: { $0.id == cur.id }) { apps.append(cur) }
-            // API 小窗排第一个（2026-12-13 我定的：它是启动台+ 自带的，别的 AI App 每个人装的不一样），和设置里「用什么问」的顺序一样
-            let list = (api ? [AskChoice(id: AskApp.apiID, name: L("API 小窗", "API window", "Ventana de API", "نافذة API"), url: nil)] : [])
-                + apps.map { AskChoice(id: $0.id, name: $0.name, url: $0.url) }
+            let list = apps.map { AskChoice(id: $0.id, name: $0.name, url: $0.url) }
             DispatchQueue.main.async {
                 AskApp.remember(found)
                 if self.askChoices != list { self.askChoices = list; self.askPick = nil; self.pastePick() }
@@ -2363,16 +2353,9 @@ final class LauncherState: ObservableObject {
         }
     }
 
-    /// 右边列表里现在列哪些：粘贴的不全是图片时没有 API 小窗（它只收图片和文字）
-    var askList: [AskChoice] {
-        guard let pasted, !pasted.onlyImages else { return askChoices }
-        return askChoices.filter { $0.id != AskApp.apiID }
-    }
-
     /// 启动台里 ⌘V：剪贴板里是文件、图片就列出来挑 AI，默认那个先选好，回车就打开它；是文字返回 false，照常粘贴进搜索框（2026-12-16 我定的）
     func pasteForAI() -> Bool {
-        guard settings.data.askOn, let p = PastedFiles.read(),
-              askChoices.contains(where: { p.onlyImages || $0.id != AskApp.apiID }) else { return false }
+        guard settings.data.askOn, !askChoices.isEmpty, let p = PastedFiles.read() else { return false }
         selected = nil
         if !picked.isEmpty { picked = [] }
         if openFolderID != nil { finishRename(); openFolderID = nil }
@@ -2393,19 +2376,19 @@ final class LauncherState: ObservableObject {
         if askPick != i { askPick = i }
     }
 
-    /// 结果列表里「问 AI」是第几条（只有一种问法时不出右边的列表，当没有）
+    /// 结果列表里「问 AI」是第几条（只有一个 AI App 时不出右边的列表，当没有）
     private var askRowIndex: Int? {
-        guard searching, askList.count > 1, listDX == 0 else { return nil }
+        guard searching, askChoices.count > 1, listDX == 0 else { return nil }
         if pasted != nil { return 0 }
         return spotLayout.rows.firstIndex { if case .ask = $0.0 { return true }; return false }
     }
     var askCanPick: Bool { askRowIndex != nil }
-    /// 现在默认用哪个问（设置里挑的；没挑过：接口填好了是 API 小窗，没填是自动用的本机 AI App）
+    /// 现在默认用哪个问（设置里挑的；没挑过就是自动用的那个）
     var askDefaultIndex: Int {
         let id = askDefaultID
-        return askList.firstIndex { $0.id == id } ?? 0
+        return askChoices.firstIndex { $0.id == id } ?? 0
     }
-    var askDefaultID: String { AskApp.effective?.id ?? AskApp.apiID }
+    var askDefaultID: String { AskApp.effective?.id ?? "" }
     /// 屏幕窄，右边列表摆到了左边（← → 跟着反过来）
     var askOnLeft: Bool { askLayout.map { $0.panel.midX < spotLayout.panel.midX } ?? false }
 
@@ -2415,11 +2398,11 @@ final class LauncherState: ObservableObject {
         let lay = spotLayout
         let row = lay.rows[i].1
         let rowH: CGFloat = 44, pad: CGFloat = 8, w: CGFloat = 264, gap: CGFloat = 8
-        let h = pad * 2 + CGFloat(askList.count) * rowH
+        let h = pad * 2 + CGFloat(askChoices.count) * rowH
         var x = lay.panel.maxX + gap
         if x + w > geo.W - 8 { x = lay.panel.minX - gap - w }
         let y = max(lay.panel.minY, min(row.minY - pad, geo.H - geo.bottom - h - 8))
-        let rows = askList.indices.map { CGRect(x: x + pad, y: y + pad + CGFloat($0) * rowH, width: w - pad * 2, height: rowH) }
+        let rows = askChoices.indices.map { CGRect(x: x + pad, y: y + pad + CGFloat($0) * rowH, width: w - pad * 2, height: rowH) }
         return (CGRect(x: x, y: y, width: w, height: h), rows)
     }
     func askHit(_ p: CGPoint) -> Int? { askLayout?.rows.firstIndex { $0.contains(p) } }
@@ -2442,13 +2425,13 @@ final class LauncherState: ObservableObject {
         askFrom = nil
     }
     func askMove(_ d: Int) {
-        guard let p = askPick, !askList.isEmpty else { return }
-        askPick = max(0, min(askList.count - 1, p + d))
+        guard let p = askPick, !askChoices.isEmpty else { return }
+        askPick = max(0, min(askChoices.count - 1, p + d))
     }
     /// 用右边列表里这个问；makeDefault（⌘↩、⌥↩、⌘点）：顺便设成默认，以后回车、截图里问都用它
     func askActivate(_ i: Int? = nil, makeDefault: Bool = false) {
-        guard let idx = i ?? askPick, askList.indices.contains(idx) else { return }
-        let c = askList[idx]
+        guard let idx = i ?? askPick, askChoices.indices.contains(idx) else { return }
+        let c = askChoices[idx]
         if makeDefault { settings.data.askApp = c.id }
         if pasted != nil { openPasted(c.id); return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2576,13 +2559,13 @@ final class LauncherState: ObservableObject {
             if makeDefault || reveal { settings.data.askFirst = true }
             askAI(q)
         case .paste:
-            if askList.indices.contains(askDefaultIndex) { openPasted(askList[askDefaultIndex].id) }
+            if askChoices.indices.contains(askDefaultIndex) { openPasted(askChoices[askDefaultIndex].id) }
         case .content(let h):
             contentActivate(h, alt: reveal)
         }
     }
 
-    /// 打的字直接问 AI：启动台收起，问答小窗口弹出来马上问
+    /// 打的字直接问 AI：启动台收起，交给本机的 AI App
     func askAI(_ text: String? = nil) {
         let q = (text ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, AppSettings.shared.data.askOn else { return }

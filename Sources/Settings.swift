@@ -27,13 +27,11 @@ struct SettingsData: Codable, Equatable {
     var clipHotOn = true         // 「最近拷贝」一直开着，没有开关（2026-12-13 我定的），只有快捷键能改；这一项永远是 true
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
     var clipHotMods = 2048       // 最近拷贝的快捷键：修饰键（Carbon 写法，2048 = ⌥）
-    var askOn = true             // 问 AI（新装默认开：没填 AI 接口时自动用本机的 AI App；以前关着的人照旧关着）：截图后点「问 ✦ AI」、搜索框里选「问 AI」
-    var askHotCode = 19          // 框一块直接问 AI 小窗的快捷键：按键（19 = 2）
-    var askHotMods = 768         // 框一块直接问 AI 小窗的快捷键：修饰键（768 = ⇧⌘）
+    var askOn = true             // 问 AI（新装默认开，以前关着的人照旧关着）：搜索框里选「问 AI」、截图后点「问 ✦ AI」
     var shotOn = true            // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块或点一个窗口，原地画框、箭头、圈、马赛克，好了拷贝并存进「下载」里的「截图」文件夹
     var shotHotCode = 21         // 截图的快捷键：按键（21 = 4）
     var shotHotMods = 768        // 截图的快捷键：修饰键（768 = ⇧⌘）
-    var askApp = ""              // 问 AI 用什么问：空 = API 小窗（自己填的 AI 接口），否则是本机一个 AI App 的身份（Claude、ChatGPT、豆包等）
+    var askApp = ""              // 问 AI 用本机哪个 AI App（App 的身份）；空 = 没挑过，自动用装了的第一个
     var askFirst = false         // 搜索框里打的字：false =「在网上搜索」排在「问 AI」上面，true = 反过来
     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
     var pageCols: Int { moreIcons ? 8 : 7 }
@@ -81,9 +79,8 @@ struct SettingsData: Codable, Equatable {
         clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
         askOn = try c.decodeIfPresent(Bool.self, forKey: .askOn) ?? false
         askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? def.askFirst
-        askHotCode = try c.decodeIfPresent(Int.self, forKey: .askHotCode) ?? def.askHotCode
-        askHotMods = try c.decodeIfPresent(Int.self, forKey: .askHotMods) ?? def.askHotMods
         askApp = try c.decodeIfPresent(String.self, forKey: .askApp) ?? def.askApp
+        if askApp == "api" { askApp = "" }   // 以前指定用 API 小窗的：小窗已经没有了，改成自动
         shotOn = try c.decodeIfPresent(Bool.self, forKey: .shotOn) ?? def.shotOn
         shotHotCode = try c.decodeIfPresent(Int.self, forKey: .shotHotCode) ?? def.shotHotCode
         shotHotMods = try c.decodeIfPresent(Int.self, forKey: .shotHotMods) ?? def.shotHotMods
@@ -181,7 +178,6 @@ struct HotKeyRecorder: View {
         KeyTap.shared.recording = true
         HotKeys.unregister(130)   // 录的时候别被现在的快捷键截走
         HotKeys.unregister(131)
-        HotKeys.unregister(132)
         HotKeys.unregister(133)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             if e.keyCode == 53 { stop(); return nil }
@@ -203,7 +199,6 @@ struct HotKeyRecorder: View {
         KeyTap.shared.recording = false
         controller.applySpotlight()
         controller.applyClipKey()
-        controller.applyAsk()
         controller.applyShotKey()
     }
 }
@@ -475,13 +470,12 @@ enum HotKeys {
 
 /// 设置的分类（左边一栏）
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, search, ask, permissions, donate, about
+    case general, search, permissions, donate, about
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: return L("通用", "General", "General", "عام")
         case .search: return L("搜索", "Search", "Búsqueda", "البحث")
-        case .ask: return L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي")
         case .permissions: return L("权限", "Permissions", "Permisos", "الأذونات")
         case .donate: return L("赞助", "Sponsor", "Patrocinio", "الرعاية")
         case .about: return L("关于", "About", "Acerca de", "حول")
@@ -491,7 +485,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape.fill"
         case .search: return "magnifyingglass"
-        case .ask: return "sparkles"
         case .permissions: return "hand.raised.fill"
         case .donate: return "heart.fill"
         case .about: return "info"
@@ -501,7 +494,6 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .general, .about: return .gray
         case .search, .permissions: return .blue
-        case .ask: return .purple
         case .donate: return .pink
         }
     }
@@ -690,7 +682,7 @@ struct SettingsPaneView: View {
                 Toggle(isOn: $settings.data.replaceSystem) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("启动台", "Launchpad"))
-                        Text(L("拇指和三指合拢，或点程序坞图标打开", "Pinch with thumb and three fingers, or click the Dock icon", "Pellizca con el pulgar y tres dedos, o haz clic en el icono del Dock", "ضمّ الإبهام وثلاثة أصابع، أو انقر أيقونة \u{2066}Dock\u{2069}"))
+                        Text(L("拇指和三四指合拢，或点程序坞图标打开", "Pinch with your thumb and three or four fingers, or click the Dock icon", "Pellizca con el pulgar y tres o cuatro dedos, o haz clic en el icono del Dock", "ضمّ الإبهام وثلاثة أو أربعة أصابع، أو انقر أيقونة \u{2066}Dock\u{2069}"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -785,13 +777,9 @@ struct SettingsPaneView: View {
                 if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
             } header: {
                 Text(L("排列与备份", "Layout & Backup", "Disposición y copia", "الترتيب والنسخ الاحتياطي"))
-            } footer: {
-                Text(L("备份文件里有问 AI 的密钥，别发给别人", "The backup file includes your Ask AI key, so don’t share it", "El archivo de copia incluye tu clave de Preguntar a la IA; no lo compartas", "يتضمن ملف النسخة الاحتياطية مفتاح اسأل الذكاء الاصطناعي، فلا تشاركه"))
-
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         case .search:
-            // 最上面打开搜索的快捷键（⌘空格）；下面「问 AI」一组（截图快速问 AI、接口）；再下面是搜索结果里显示什么
+            // 最上面打开搜索的快捷键（⌘空格）；下面「问 AI」一组（开关、用什么问）；再下面是搜索结果里显示什么
             Section {
                 Toggle(isOn: $settings.data.spotlightOn) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -808,9 +796,8 @@ struct SettingsPaneView: View {
                     LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) { HotKeyRecorder(settings: settings, controller: controller) }
                 }
             }
+            AskSettings(settings: settings)
             SearchSettingsSections(settings: settings)
-        case .ask:
-            AskSettings(settings: settings, controller: controller)
         case .permissions:
             Section {
                 ForEach(Permissions.items, id: \.name) { p in
@@ -1257,7 +1244,7 @@ struct AboutSections: View {
                 Text(L("不收集任何数据", "No data collected", "No recopila datos", "لا يجمع أي بيانات"))
             } label: {
                 rowLabel(L("隐私", "Privacy", "Privacidad", "الخصوصية"),
-                         L("只有检查更新和问 AI 时才联网", "Goes online only for updates and Ask AI", "Solo se conecta para actualizaciones y Preguntar a la IA", "يتصل بالإنترنت للتحديثات وسؤال الذكاء الاصطناعي فقط"))
+                         L("只有检查更新时才联网", "Launchpad+ goes online only to check for updates", "Launchpad+ solo se conecta para buscar actualizaciones", "لا يتصل \u{2066}Launchpad+\u{2069} بالإنترنت إلا للتحقق من التحديثات"))
             }
             LabeledContent(L("新手引导", "Welcome Guide", "Guía de bienvenida", "دليل الترحيب")) {
                 Button(L("再看一次…", "Show Again…", "Ver otra vez…", "عرض مجددًا…")) { controller.showWelcome(replay: true) }

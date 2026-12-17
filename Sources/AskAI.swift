@@ -1,5 +1,5 @@
-// 问 AI：截图后点「问 ✦ AI」把画好的图带进来问，或在搜索框里打字直接问（小窗口里还能 ⌘V 贴图；只收图片和文字，不收文件），
-// 发给自己填的 AI 接口，答案显示在小窗口里；最多同时开 2 个。设置里也能选交给本机装的 AI App（AskApp）。这个文件里还有截图用的框选（AreaPicker）
+// 问 AI：截图后点「问 ✦ AI」、搜索框里选「问 AI」，都交给本机装的 AI App（AskApp）：内容放进剪贴板、打开 App、替人粘贴。
+// 这个文件里还有截图用的框选（AreaPicker）
 import AppKit
 import SwiftUI
 import Carbon
@@ -8,730 +8,6 @@ import CoreImage
 import ImageIO
 import IOKit
 import UniformTypeIdentifiers
-
-// MARK: - 接口的设置（单独一个文件，只有自己能读；不进排列和设置的备份）
-
-/// API 小窗用哪家（2026-12-16 加的）：选了 Claude、ChatGPT、Gemini，地址和推荐的模型自己带上，一般只要贴密钥；其他的自己填地址
-enum AskService: String, CaseIterable, Identifiable {
-    case claude, openai, gemini, custom
-    var id: String { rawValue }
-    var name: String {
-        switch self {
-        case .claude: return "Claude"
-        case .openai: return "ChatGPT"
-        case .gemini: return "Gemini"
-        case .custom: return L("其他", "Other", "Otro", "أخرى")
-        }
-    }
-    /// 接口地址（其他 = 自己填）
-    var url: String? {
-        switch self {
-        case .claude: return "https://api.anthropic.com"
-        case .openai: return "https://api.openai.com/v1"
-        case .gemini: return "https://generativelanguage.googleapis.com/v1beta/openai"
-        case .custom: return nil
-        }
-    }
-    /// 模型不填就用这个（都能看图）。各家常换新模型：Gemini 用官方一直指向最新 Flash 的别名，另两家用 2026-12 的旗舰，过时了改这里
-    var model: String {
-        switch self {
-        case .claude: return "claude-opus-5-5"
-        case .openai: return "gpt-6.3-astra"
-        case .gemini: return "gemini-flash-latest"
-        case .custom: return ""
-        }
-    }
-    /// 去哪申请密钥
-    var keyPage: URL? {
-        switch self {
-        case .claude: return URL(string: "https://platform.claude.com/settings/keys")
-        case .openai: return URL(string: "https://platform.openai.com/api-keys")
-        case .gemini: return URL(string: "https://aistudio.google.com/apikey")
-        case .custom: return nil
-        }
-    }
-    /// 以前的设置没记服务：按填的地址认（没填过的新用户 = Claude）
-    static func guess(_ url: String) -> AskService {
-        let u = url.trimmingCharacters(in: .whitespaces).lowercased()
-        if u.isEmpty || u.contains("anthropic") { return .claude }
-        if u.contains("api.openai.com") { return .openai }
-        if u.contains("generativelanguage.googleapis.com") { return .gemini }
-        return .custom
-    }
-}
-
-struct AskConfig: Codable, Equatable {
-    var service = AskService.claude.rawValue   // 用哪家（AskService）；存成字，认不出来的当「其他」
-    var baseURL = ""             // 接口地址：只有「其他」用（自己填）
-    var apiKey = ""              // 现在这家的密钥
-    var login = false            // Claude 用 ant 登录代替密钥（登录一次，之后自己续期）
-    var model = ""               // 模型名：不填用这家推荐的
-    var keys: [String: String] = [:]     // 换到别家时，原来那家的密钥、模型先记着，换回来还在
-    var models: [String: String] = [:]
-
-    init() {}
-    init(from d: Decoder) throws {
-        let c = try d.container(keyedBy: CodingKeys.self)
-        let def = AskConfig()
-        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? def.baseURL
-        service = try c.decodeIfPresent(String.self, forKey: .service) ?? AskService.guess(baseURL).rawValue
-        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? def.apiKey
-        login = try c.decodeIfPresent(Bool.self, forKey: .login) ?? def.login
-        model = try c.decodeIfPresent(String.self, forKey: .model) ?? def.model
-        keys = (try? c.decodeIfPresent([String: String].self, forKey: .keys)) ?? [:]
-        models = (try? c.decodeIfPresent([String: String].self, forKey: .models)) ?? [:]
-    }
-
-    var kind: AskService { AskService(rawValue: service) ?? .custom }
-    /// 换一家：这家的密钥、模型记下来，那家以前记着的拿回来
-    mutating func switchTo(_ s: AskService) {
-        guard s != kind else { return }
-        keys[service] = apiKey
-        models[service] = model
-        service = s.rawValue
-        apiKey = keys[service] ?? ""
-        model = models[service] ?? ""
-        if s == .custom, AskService.allCases.contains(where: { $0.url != nil && baseURL.lowercased().hasPrefix($0.url!.lowercased()) }) { baseURL = "" }
-    }
-    /// 真正发到哪
-    var url: String { kind.url ?? baseURL.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// Claude（或用 Claude 登录）按 Claude 的写法发，其他都按 OpenAI 兼容的写法发（ChatGPT、Gemini、DeepSeek 等都支持）
-    /// 服务选的是 Claude、选了 Claude 登录、这台电脑也装了 ant 才算用登录；没装 ant 就照常用密钥
-    var useLogin: Bool { login && kind == .claude && ClaudeLogin.antPath != nil }
-    var isClaude: Bool { useLogin || kind == .claude || (kind == .custom && baseURL.lowercased().contains("anthropic")) }
-    var useModel: String { let m = model.trimmingCharacters(in: .whitespaces); return m.isEmpty ? kind.model : m }
-    /// 能问了：用 Claude 登录的有模型就行（登没登录问的时候再说）；其他要地址、密钥、模型都有（三家自带的地址和模型不用填）
-    var ready: Bool {
-        if useLogin { return !useModel.isEmpty }
-        return !url.isEmpty && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty && !useModel.isEmpty
-    }
-}
-
-// MARK: - Claude 登录（不用密钥）
-
-/// 借 Anthropic 的命令行工具 ant 登录：浏览器里选好组织、工作区点一次授权，之后令牌由 ant 自己续期。
-/// 用单独的一份登录（launchpad-plus），不动 ant 平时默认用的那份
-enum ClaudeLogin {
-    static let profile = "launchpad-plus"
-    struct Info { let token: String; let expires: Date; let org: String; let workspace: String }
-
-    private static let queue = DispatchQueue(label: "claude-login")   // 一次只跑一个 ant，免得两边同时续期把令牌换乱
-    private static var cached: Info?
-
-    /// ant 装在哪（从访达打开的 App 拿不到终端的 PATH，挨个找常见位置）
-    static var antPath: String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ["/opt/homebrew/bin/ant", "/usr/local/bin/ant", home + "/.local/bin/ant", home + "/go/bin/ant"]
-            .first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
-
-    static var noAnt: String { L("这台电脑没装 ant：在终端运行 brew install anthropics/tap/ant", "The ant tool isn’t installed. In Terminal, run: brew install anthropics/tap/ant", "La herramienta ant no está instalada. En Terminal, ejecuta: brew install anthropics/tap/ant", "أداة ant غير مثبتة. في الطرفية شغّل: brew install anthropics/tap/ant") }
-    static var notIn: String { L("还没登录 Claude", "Not signed in to Claude", "No has iniciado sesión en Claude", "لم تسجّل الدخول إلى Claude") }
-    static var expired: String { L("Claude 登录过期了：到 设置 →「问 AI」点「重新登录」", "Your Claude sign-in has expired. In Settings → Ask AI, click Sign In Again", "Tu sesión de Claude ha caducado. En Ajustes → Preguntar a la IA, haz clic en Volver a iniciar sesión", "انتهت صلاحية تسجيل الدخول إلى Claude. في الإعدادات ← اسأل الذكاء الاصطناعي انقر إعادة تسجيل الدخول") }
-
-    /// 拿能用的令牌：手上的还有 1 分钟以上就直接用，快到期了让 ant 续一下。回调在后台线程
-    static func token(done: @escaping (Result<Info, AskAPI.Failure>) -> Void) {
-        queue.async {
-            if let c = cached, c.expires.timeIntervalSinceNow > 60 { return done(.success(c)) }
-            let r = fetch()
-            cached = try? r.get()
-            done(r)
-        }
-    }
-
-    /// 接口说令牌不认了（被收回、登录失效）：扔掉手上的，下次重新找 ant 要
-    static func forget() { queue.async { cached = nil } }
-
-    /// 登录：打开浏览器等授权（最多 5 分钟）。回调在主线程，带上登录后的状态
-    static func signIn(done: @escaping (Result<Info, AskAPI.Failure>) -> Void) {
-        queue.async {
-            cached = nil
-            var r: Result<Info, AskAPI.Failure>
-            if let ant = antPath {
-                // ant 登录成功会把这份设成电脑默认的登录：记下原来默认的，登完换回去
-                let active = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/anthropic/active_config")
-                let before = ((try? String(contentsOf: active, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                _ = run(ant, ["--profile", profile, "auth", "login"])
-                if !before.isEmpty, before != profile { _ = run(ant, ["profile", "activate", before]) }
-                r = fetch()
-            } else {
-                r = .failure(.init(text: noAnt))
-            }
-            cached = try? r.get()
-            DispatchQueue.main.async { done(r) }
-        }
-    }
-
-    /// 让 ant 给出这份登录的令牌（快到期会先续期；续不上它照样给旧的，所以自己再看一眼到期时间）
-    private static func fetch() -> Result<Info, AskAPI.Failure> {
-        guard let ant = antPath else { return .failure(.init(text: noAnt)) }
-        let out = run(ant, ["--profile", profile, "auth", "print-credentials"])
-        guard let obj = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any],
-              let tok = obj["access_token"] as? String, !tok.isEmpty else { return .failure(.init(text: notIn)) }
-        let exp = Date(timeIntervalSince1970: (obj["expires_at"] as? NSNumber)?.doubleValue ?? 0)
-        guard exp.timeIntervalSinceNow > 30 else { return .failure(.init(text: expired)) }
-        return .success(Info(token: tok, expires: exp, org: obj["organization_name"] as? String ?? "",
-                             workspace: obj["workspace_name"] as? String ?? ""))
-    }
-
-    /// 跑一下 ant，拿回它的输出
-    private static func run(_ path: String, _ args: [String]) -> Data {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"] { env[k] = nil }   // 这些会盖过登录，不让它们掺和
-        p.environment = env
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return Data() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return data
-    }
-}
-
-final class AskStore: ObservableObject {
-    static let shared = AskStore()
-    static var url: URL { Store.dir.appendingPathComponent(".askai.json") }
-
-    @Published var config: AskConfig {
-        didSet { if config != oldValue { save() } }
-    }
-
-    init() {
-        if let d = try? Data(contentsOf: Self.url), let v = try? JSONDecoder().decode(AskConfig.self, from: d) {
-            config = v
-        } else {
-            config = AskConfig()
-        }
-    }
-
-    private func save() {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let d = try? enc.encode(config) else { return }
-        try? FileManager.default.createDirectory(at: Store.dir, withIntermediateDirectories: true)
-        try? d.write(to: Self.url, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.url.path)
-    }
-}
-
-// MARK: - 问接口
-
-/// 一起问的一张图（截图、⌘V 贴进来的图）：发出去的数据已经缩好
-struct AskImage: Identifiable {
-    let id = UUID()
-    let image: NSImage
-    let data: Data
-    let mediaType: String
-
-    /// 太大就缩小（最长边 2576），照片的方向摆正；PNG、JPEG 原样发，其他格式（TIFF、HEIC……）转成 PNG，超过 3.5MB 改存 JPEG
-    static func make(_ raw: Data) -> AskImage? {
-        guard let src = CGImageSourceCreateWithData(raw as CFData, nil), CGImageSourceGetCount(src) > 0 else { return nil }
-        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
-        let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0, h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
-        let turned = (props[kCGImagePropertyOrientation] as? Int ?? 1) != 1
-        let type = CGImageSourceGetType(src) as String? ?? ""
-        let edge = 2576, maxBytes = 3_500_000
-        let keep: String? = type == UTType.png.identifier ? "image/png" : type == UTType.jpeg.identifier ? "image/jpeg" : nil
-        if let keep, !turned, w > 0, max(w, h) <= edge, raw.count <= maxBytes, let img = NSImage(data: raw) {
-            return AskImage(image: img, data: raw, mediaType: keep)
-        }
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                                     kCGImageSourceThumbnailMaxPixelSize: max(w, h) > 0 ? min(edge, max(w, h)) : edge]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
-        let rep = NSBitmapImageRep(cgImage: cg)
-        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        if let png = rep.representation(using: .png, properties: [:]), png.count <= maxBytes { return AskImage(image: img, data: png, mediaType: "image/png") }
-        if let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) { return AskImage(image: img, data: jpg, mediaType: "image/jpeg") }
-        return nil
-    }
-
-    /// 剪贴板里的图：访达里拷的图片文件，或者图片本身（截图到剪贴板、网页 / Telegram 里拷的图）。nil = 剪贴板里没有图
-    static func fromPasteboard(_ pb: NSPasteboard = .general) -> [AskImage]? {
-        var found = false
-        var out: [AskImage] = []
-        for item in pb.pasteboardItems ?? [] {
-            if let s = item.string(forType: .fileURL), let ref = URL(string: s) {
-                let u = (ref as NSURL).filePathURL ?? ref   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有后缀名
-                // 拷的是文件：只看文件本身（访达还会附上文件图标，那个不算）
-                guard UTType(filenameExtension: u.pathExtension)?.conforms(to: .image) == true else { continue }
-                found = true
-                let size = (try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                if size <= 100_000_000, let d = try? Data(contentsOf: u), let a = make(d) { out.append(a) }
-            } else if let t = item.types.first(where: { UTType($0.rawValue)?.conforms(to: .image) == true }) {
-                found = true
-                if let d = item.data(forType: t), let a = make(d) { out.append(a) }
-            }
-        }
-        return found ? out : nil
-    }
-}
-
-enum AskAPI {
-    struct Failure: Error { let text: String }
-    typealias Turn = (mine: Bool, text: String, images: [AskImage])
-
-    /// 现在几点：AI 自己不知道今天是哪天，问天气、新闻时会说错日子
-    private static var now: String {
-        let f = DateFormatter()
-        f.dateStyle = .full
-        f.timeStyle = .short
-        return f.string(from: Date())
-    }
-
-    private static var system: String {
-        L("现在是 \(now)。用户在电脑上提问，可能附上截图或图片：有图就认真看清图里的内容再回答。用中文回答，先说结论，再说理由或步骤。回答会按纯文本显示：不要用 Markdown 符号（不要 #、**、表格、代码块围栏），分点就用「1.」「2.」或「-」。",
-          "It is now \(now). The user is asking from their computer and may attach screenshots or images; if there are any, read them carefully before answering. Lead with the conclusion, then the reasoning or steps. The answer is shown as plain text: no Markdown symbols (no #, **, tables or code fences); use \"1.\", \"2.\" or \"-\" for lists.",
-          "Ahora es \(now). El usuario pregunta desde su ordenador y puede adjuntar capturas o imágenes; si las hay, léelas con atención antes de responder, en español. Empieza por la conclusión y luego explica. La respuesta se muestra como texto sin formato: no uses símbolos de Markdown (ni #, **, tablas ni bloques de código); para listas usa «1.», «2.» o «-».",
-          "الوقت الآن \(now). يسأل المستخدم من حاسوبه وقد يرفق لقطات شاشة أو صورًا؛ إن وُجدت فاقرأها بعناية قبل الإجابة، وأجب بالعربية. ابدأ بالخلاصة ثم الشرح. تُعرض الإجابة كنص عادي: لا تستخدم رموز Markdown (لا # ولا ** ولا جداول ولا كتل كود)؛ للقوائم استخدم «1.» و«2.» أو «-».")
-    }
-
-    /// turns：一问一答轮流排，问的那句可以带几张图。内容在后台拼（转 base64 不卡界面），回调在主线程
-    static func ask(_ cfg: AskConfig, turns: [Turn], done: @escaping (Result<String, Failure>) -> Void) {
-        let back: (Result<String, Failure>) -> Void = { r in DispatchQueue.main.async { done(r) } }
-        guard cfg.useLogin else {
-            return DispatchQueue.global(qos: .userInitiated).async { send(cfg, turns: turns, token: nil, done: back) }
-        }
-        // 用 Claude 登录的：先找 ant 要一个能用的令牌
-        ClaudeLogin.token { r in
-            switch r {
-            case .success(let info): send(cfg, turns: turns, token: info.token, done: back)
-            case .failure(let f): back(.failure(f))
-            }
-        }
-    }
-
-    /// token：Claude 登录拿到的令牌；nil = 用自己填的密钥
-    private static func send(_ cfg: AskConfig, turns: [Turn], token: String?, done: @escaping (Result<String, Failure>) -> Void) {
-        let key = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        var base = token != nil ? "https://api.anthropic.com" : cfg.url
-        while base.hasSuffix("/") { base.removeLast() }
-        var req: URLRequest
-        var body: [String: Any]
-        if cfg.isClaude {
-            if base.hasSuffix("/v1") { base.removeLast(3) }
-            guard let u = URL(string: base + "/v1/messages") else { return done(.failure(Failure(text: badURL))) }
-            req = URLRequest(url: u)
-            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-            if let token { req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
-            else { req.setValue(key, forHTTPHeaderField: "x-api-key") }
-            let msgs: [[String: Any]] = turns.map { t in
-                guard t.mine else { return ["role": "assistant", "content": t.text] }
-                guard !t.images.isEmpty else { return ["role": "user", "content": t.text] }
-                var parts: [[String: Any]] = t.images.map {
-                    ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.data.base64EncodedString()]]
-                }
-                if !t.text.isEmpty { parts.append(["type": "text", "text": t.text]) }   // 只发图没打字：不带空的文字（Claude 不收）
-                return ["role": "user", "content": parts]
-            }
-            body = ["model": cfg.useModel, "max_tokens": 16000, "system": system, "messages": msgs]
-            body["tools"] = [["type": "web_search_20250305", "name": "web_search", "max_uses": 5]]   // 一直联网搜索（2026-12-12 我定的，不给开关）
-        } else {
-            if base.hasSuffix("/chat/completions") { base.removeLast("/chat/completions".count) }
-            guard let u = URL(string: base + "/chat/completions") else { return done(.failure(Failure(text: badURL))) }
-            req = URLRequest(url: u)
-            req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
-            var msgs: [[String: Any]] = [["role": "system", "content": system]]
-            for t in turns {
-                guard t.mine else { msgs.append(["role": "assistant", "content": t.text]); continue }
-                guard !t.images.isEmpty else { msgs.append(["role": "user", "content": t.text]); continue }   // 只有字：照最普通的写法发，不认图的模型也收
-                var parts: [[String: Any]] = t.images.map {
-                    ["type": "image_url", "image_url": ["url": "data:\($0.mediaType);base64,\($0.data.base64EncodedString())"]]
-                }
-                if !t.text.isEmpty { parts.append(["type": "text", "text": t.text]) }
-                msgs.append(["role": "user", "content": parts])
-            }
-            body = ["model": cfg.useModel, "messages": msgs]
-        }
-        req.httpMethod = "POST"
-        req.timeoutInterval = 300
-        req.setValue("application/json", forHTTPHeaderField: "content-type")
-        run(req, body, claude: cfg.isClaude, login: token != nil, left: 3, done: done)
-    }
-    /// 发出去等结果。联网搜索时间长了接口会先停一下（pause_turn）：把已有的内容原样带上接着要，最多接 3 次
-    private static func run(_ req: URLRequest, _ body: [String: Any], claude: Bool, login: Bool, left: Int, done: @escaping (Result<String, Failure>) -> Void) {
-        var r = req
-        r.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        URLSession.shared.dataTask(with: r) { data, resp, err in
-            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if claude, left > 0, err == nil, status == 200,
-               let obj = data.flatMap({ try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any],
-               obj["stop_reason"] as? String == "pause_turn", let content = obj["content"], var msgs = body["messages"] as? [[String: Any]] {
-                msgs.append(["role": "assistant", "content": content])
-                var next = body
-                next["messages"] = msgs
-                return run(req, next, claude: claude, login: login, left: left - 1, done: done)
-            }
-            if login, status == 401 { ClaudeLogin.forget() }
-            done(parse(claude: claude, login: login, data: data, status: status, err: err))
-        }.resume()
-    }
-
-    private static var badURL: String { L("接口地址不对，到设置里检查一下", "The API address is not valid. Check it in Settings.", "La dirección de la API no es válida. Revísala en Ajustes.", "عنوان الواجهة غير صالح. تحقق منه في الإعدادات.") }
-
-    private static func parse(claude: Bool, login: Bool, data: Data?, status: Int, err: Error?) -> Result<String, Failure> {
-        if let err { return .failure(Failure(text: L("连不上接口：", "Can’t reach the API: ", "No se puede conectar con la API: ", "تعذّر الاتصال بالواجهة: ") + err.localizedDescription)) }
-        let obj = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-        if status < 200 || status >= 300 {
-            var why = ""
-            if let e = obj?["error"] as? [String: Any] { why = e["message"] as? String ?? "" }
-            else if let e = obj?["error"] as? String { why = e }
-            if why.isEmpty, let data { why = String(String(decoding: data, as: UTF8.self).prefix(300)) }
-            let head: String
-            switch status {
-            case 401 where login: head = ClaudeLogin.expired
-            case 403 where login: head = L("这份 Claude 登录没有权限", "This Claude sign-in lacks permission", "Este inicio de sesión de Claude no tiene permiso", "تسجيل الدخول هذا إلى Claude بلا صلاحية")
-            case 401, 403: head = L("密钥不对或没有权限", "The API key is wrong or lacks permission", "La clave de API es incorrecta o no tiene permiso", "مفتاح الواجهة غير صحيح أو بلا صلاحية")
-            case 404: head = L("地址或模型名不对", "Wrong address or model name", "Dirección o nombre de modelo incorrectos", "العنوان أو اسم النموذج غير صحيح")
-            case 429: head = L("问得太频繁或额度不够", "Too many requests, or out of quota", "Demasiadas solicitudes o sin cuota", "طلبات كثيرة جدًا أو لا يوجد رصيد")
-            default: head = L("接口报错", "The API returned an error", "La API devolvió un error", "أعادت الواجهة خطأ")
-            }
-            return .failure(Failure(text: "\(head)（\(status)）\n\(why)"))
-        }
-        var text = ""
-        if claude {
-            for b in obj?["content"] as? [[String: Any]] ?? [] where b["type"] as? String == "text" {
-                text += b["text"] as? String ?? ""   // 联网搜索时一段话会拆成好几块，直接接起来
-            }
-            if obj?["stop_reason"] as? String == "refusal", text.isEmpty {
-                return .failure(Failure(text: L("AI 不肯回答这张图", "The AI declined to answer this one", "La IA no quiso responder a esto", "رفض الذكاء الاصطناعي الإجابة عن هذا")))
-            }
-        } else {
-            let msg = ((obj?["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"]
-            if let s = msg as? String { text = s }
-            else if let parts = msg as? [[String: Any]] { text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n") }
-        }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return .failure(Failure(text: L("AI 没给出答案", "The AI returned no answer", "La IA no devolvió respuesta", "لم يُرجع الذكاء الاصطناعي إجابة"))) }
-        return .success(text)
-    }
-
-}
-
-// MARK: - 一次提问（来回几句，每句可以带几张图）
-
-final class AskSession: ObservableObject {
-    struct Turn: Identifiable {
-        let id = UUID()
-        let mine: Bool
-        let text: String
-        var images: [AskImage] = []
-    }
-    static let maxImages = 10
-    @Published var turns: [Turn] = []
-    @Published var pending: [AskImage] = []   // 下一句一起问的图：框选的截图、⌘V 贴进来的
-    @Published var input = ""
-    @Published var busy = false
-    @Published var error = ""
-    @Published var note = ""      // 已拷贝、只收图片、图读不出来
-    var onHeight: ((CGFloat) -> Void)?   // 内容多高：窗口跟着变
-    private var alive = true
-
-    init(images: [AskImage] = []) { pending = images }
-
-    func close() { alive = false }
-
-    /// ⌘V：截图、图片（访达里拷的图片文件也算）贴进来，和下一句一起问；别的文件不收，说一声（2026-12-16 我定的：小窗口只留截图和文字，主打简单）；
-    /// 都不是返回 false（照常粘贴文字）
-    func paste() -> Bool {
-        let pb = NSPasteboard.general
-        let imgs = AskImage.fromPasteboard(pb)
-        guard imgs != nil || pb.availableType(from: [.fileURL]) != nil else { return false }
-        error = ""
-        guard let imgs else { note = Self.onlyImages; return true }
-        if imgs.isEmpty { note = L("这张图读不出来", "Couldn’t read that image", "No se pudo leer esa imagen", "تعذّرت قراءة هذه الصورة") } else { add(imgs) }
-        return true
-    }
-    private static var onlyImages: String { L("只能贴图片和文字", "Images and text only", "Solo imágenes y texto", "الصور والنصوص فقط") }
-
-    /// 排进下一句：图最多 10 张
-    func add(_ items: [AskImage]) {
-        let room = max(0, Self.maxImages - pending.count)
-        pending += items.prefix(room)
-        note = items.count > room ? L("一次最多 10 张图", "Up to 10 images at a time", "Hasta 10 imágenes a la vez", "حتى 10 صور في المرة") : ""
-    }
-
-    /// 拖进来的图（访达里的图片文件，网页、别的 App 里的图）；别的文件不收
-    func drop(_ providers: [NSItemProvider]) -> Bool {
-        var took = false
-        for p in providers {
-            if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                took = true
-                _ = p.loadObject(ofClass: URL.self) { [weak self] url, _ in
-                    let isImage = url.flatMap { UTType(filenameExtension: $0.pathExtension) }?.conforms(to: .image) == true
-                    let a = isImage ? url.flatMap { try? Data(contentsOf: $0) }.flatMap { AskImage.make($0) } : nil
-                    DispatchQueue.main.async {
-                        self?.error = ""
-                        if let a { self?.add([a]) } else { self?.note = Self.onlyImages }
-                    }
-                }
-            } else if let t = p.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) {
-                took = true
-                _ = p.loadDataRepresentation(forTypeIdentifier: t) { [weak self] d, _ in
-                    guard let d, let a = AskImage.make(d) else { return }
-                    DispatchQueue.main.async { self?.error = ""; self?.add([a]) }
-                }
-            }
-        }
-        return took
-    }
-
-    func remove(_ a: AskImage) { pending.removeAll { $0.id == a.id } }
-
-    func send() {
-        guard !busy else { return }
-        let cfg = AskStore.shared.config
-        var q = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        let imgs = pending
-        let typed = !q.isEmpty
-        if !typed {
-            guard !imgs.isEmpty else { return }   // 没写字也没有图：不发；只有图就只发图，不替人加提问（2026-12-16 我定的）
-        }
-        input = ""
-        error = ""
-        note = ""
-        pending = []
-        turns.append(Turn(mine: true, text: q, images: imgs))
-        busy = true
-        AskAPI.ask(cfg, turns: turns.map { ($0.mine, $0.text, $0.images) }) { [weak self] r in
-            guard let self, self.alive else { return }
-            self.busy = false
-            switch r {
-            case .success(let text):
-                self.turns.append(Turn(mine: false, text: text))
-            case .failure(let f):
-                self.turns.removeLast()   // 没问成：字、图都放回去，改改再发
-                self.pending = imgs + self.pending
-                self.input = typed ? q : ""
-                self.error = f.text
-            }
-        }
-    }
-
-    func copyLast() {
-        guard let t = turns.last(where: { !$0.mine }) else { return }
-        copy(t.text)
-    }
-
-    func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        flash(L("已拷贝", "Copied", "Copiado", "تم النسخ"))
-    }
-
-    /// 「已拷贝」这种：说一声，2 秒后自己消失（2026-12-12）
-    private func flash(_ text: String) {
-        note = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            if self?.note == text { self?.note = "" }
-        }
-    }
-
-}
-
-// MARK: - 小窗口
-
-private final class AskPanel: NSPanel {
-    var onPaste: (() -> Bool)?   // ⌘V 时剪贴板里有图：贴进来一起问
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
-    override func cancelOperation(_ sender: Any?) { close() }
-
-    /// 点到窗口哪里都能直接打字（2026-12-11 我要的，不用再去点下面的输入框）：窗口一变成当前窗口、在里面点一下，
-    /// 键盘就接在输入框上；在回答里拖着选了字先不抢（好拷贝），这时直接打字也照样进输入框
-    override func becomeKey() {
-        super.becomeKey()
-        focusInput()
-    }
-    override func sendEvent(_ event: NSEvent) {
-        // 这种浮动小窗口点在空白处系统不会让它变成当前窗口（只有点输入框才会），这里先让它变成当前窗口
-        if event.type == .leftMouseDown, !isKeyWindow { makeKeyAndOrderFront(nil) }
-        if event.type == .keyDown, !event.modifierFlags.contains(.command) { focusInput(keepSelection: false) }
-        super.sendEvent(event)
-        if event.type == .leftMouseDown || event.type == .leftMouseUp { focusInput() }
-    }
-    private func focusInput(keepSelection: Bool = true) {
-        guard isVisible, isKeyWindow else { return }   // 不是当前窗口别抢（几个窗口的输入框共用一个打字的地方）
-        if let t = firstResponder as? NSTextView {
-            if t.isEditable { return }                                   // 已经在输入框里
-            if keepSelection && t.selectedRange().length > 0 { return }  // 回答里选着字
-        }
-        guard let f = contentView.flatMap(Self.input) else { return }    // 正在等回答（输入框是灰的）
-        makeFirstResponder(f)
-        if let ed = f.currentEditor() { ed.selectedRange = NSRange(location: (ed.string as NSString).length, length: 0) }   // 光标放最后，不全选
-    }
-    private static func input(in v: NSView) -> NSTextField? {
-        if let t = v as? NSTextField, t.isEditable, t.isEnabled { return t }
-        for s in v.subviews { if let t = input(in: s) { return t } }
-        return nil
-    }
-
-    /// ⌘W 关这一个、⌥⌘W 关掉所有问 AI 小窗口、⌘M 缩进程序坞；⌘Q 不理（不然一按整个启动台+ 都退了）。
-    /// 启动台+ 不在前台时菜单栏的快捷键不一定轮得到，这里自己接
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
-        let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if mods == .command {
-            switch key {
-            case "w": performClose(nil); return true
-            case "m": performMiniaturize(nil); return true
-            case "q": return true
-            case "v": if onPaste?() == true { return true }
-            default: break
-            }
-        } else if mods == [.command, .option], key == "w" {
-            AskAI.shared.closeAll()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-}
-
-private struct AskHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-struct AskView: View {
-    @ObservedObject var session: AskSession
-    @ObservedObject var store = AskStore.shared
-    let openSettings: () -> Void
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !store.config.ready {
-                HStack(spacing: 10) {
-                    if let a = session.pending.first { thumb(a).frame(maxHeight: 120) }
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(L("还没填 AI 接口", "No AI service set up yet", "Aún no hay servicio de IA configurado", "لم تُضبط خدمة الذكاء الاصطناعي بعد")).font(.headline)
-                        Text(L("到 设置 →「问 AI」选好服务、贴上密钥", "In Settings → Ask AI, pick a service and paste your API key", "En Ajustes → Preguntar a la IA, elige un servicio y pega tu clave", "في الإعدادات ← اسأل الذكاء الاصطناعي اختر خدمة والصق مفتاحك"))
-                            .font(.callout).foregroundStyle(.secondary)
-                        Button(L("打开设置…", "Open Settings…", "Abrir Ajustes…", "فتح الإعدادات…"), action: openSettings)
-                    }
-                }
-                Spacer(minLength: 0)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(session.turns) { t in
-                                if t.mine {
-                                    if !t.images.isEmpty { images(t.images, height: 70) }
-                                    if !t.text.isEmpty { Text(t.text).font(.callout).foregroundStyle(.secondary)
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.07))) }
-                                } else {
-                                    Text(t.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            if session.busy { ProgressView().controlSize(.small) }
-                            // 还没发的图：刚框好的截图大一点放中间，后来贴进来的小图排在最下面，右上角 × 拿掉
-                            if !session.pending.isEmpty {
-                                let first = session.turns.isEmpty && !session.busy
-                                images(session.pending, height: first ? 180 : 70, removable: true, center: first && session.pending.count == 1)
-                            }
-                            Color.clear.frame(height: 1).id("end")
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(GeometryReader { g in Color.clear.preference(key: AskHeightKey.self, value: g.size.height) })
-                    }
-                    .onPreferenceChange(AskHeightKey.self) { h in
-                        // 滚动区以外还有：上下留白、输入框一行、报错（提示在标题栏那一条里，不占地方）
-                        session.onHeight?(h + 18 + 46 + (session.error.isEmpty ? 0 : 60))
-                    }
-                    .onChange(of: session.turns.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-                    .onChange(of: session.pending.count) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-                }
-                if !session.error.isEmpty {
-                    Text(session.error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                }
-                HStack(spacing: 8) {
-                    TextField(placeholder, text: $session.input)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focused)
-                        .onSubmit { session.send() }
-                        .disabled(session.busy)
-                    if session.turns.contains(where: { !$0.mine }) {   // 窗口窄：拷贝答案只放个图标；按钮做大一点好点（2026-12-11 我要的）
-                        Button { session.copyLast() } label: {
-                            Image(systemName: "doc.on.doc").font(.system(size: 15, weight: .medium)).frame(width: 30)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .help(L("拷贝答案", "Copy Answer", "Copiar respuesta", "نسخ الإجابة"))
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 14)
-        .padding(.top, 4)   // 上面还有标题栏那一条（红绿灯）
-        .frame(minWidth: 300, minHeight: 120)
-        // 背景：系统液态玻璃铺满整个窗口（连标题栏那一条），跟着深浅色、「液态玻璃」滑块走
-        .background { Rectangle().fill(Color.clear).glassEffect(.regular, in: Rectangle()).ignoresSafeArea() }
-        // 提示（已拷贝、最多开 2 个、只能贴图片…）放在标题栏那一条、红绿灯右边，一行放不下就截掉（2026-12-11 我要的，不放输入框下面）
-        .overlay(alignment: .topLeading) {
-            GeometryReader { g in
-                let bar = g.safeAreaInsets.top
-                if !session.note.isEmpty && bar > 0 {
-                    Text(session.note.replacingOccurrences(of: "\n", with: "；"))
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(maxWidth: .infinity, maxHeight: bar, alignment: .leading)
-                        .padding(.leading, 78).padding(.trailing, 14)
-                        .offset(y: -bar)
-                        .allowsHitTesting(false)
-                }
-            }
-        }
-        .onDrop(of: [.fileURL, .image], isTargeted: nil) { session.drop($0) }
-        .onAppear { focused = true }
-        .onChange(of: session.busy) { _, b in if !b { focused = true } }
-    }
-
-    /// 提示字短到窗口最窄时也放得下（2026-12-11 我要的：原来那句太长，后面被截掉）
-    private var placeholder: String {
-        if !session.turns.isEmpty { return L("接着问", "Ask a follow-up", "Sigue preguntando", "تابع السؤال") }
-        if session.pending.isEmpty {
-            return L("想问什么？可以贴图", "Ask anything, or paste an image", "Pregunta o pega una imagen", "اسأل أو الصق صورة")
-        }
-        return L("想问什么？直接回车也行", "Ask, or just press Return", "Pregunta, o pulsa Retorno", "اسأل، أو اضغط رجوع فقط")
-    }
-
-    /// 一排图：图多了每张跟着变窄
-    private func images(_ list: [AskImage], height: CGFloat, removable: Bool = false, center: Bool = false) -> some View {
-        HStack(spacing: 8) {
-            if center { Spacer(minLength: 0) }
-            ForEach(list) { a in
-                thumb(a).frame(maxHeight: height)
-                    .overlay(alignment: .topTrailing) {
-                        if removable {
-                            Button { session.remove(a) } label: {
-                                Image(systemName: "xmark.circle.fill").font(.system(size: 17))
-                                    .symbolRenderingMode(.palette).foregroundStyle(.white, Color.black.opacity(0.6))
-                            }
-                            .buttonStyle(.plain)
-                            .padding(4)
-                        }
-                    }
-            }
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func thumb(_ a: AskImage) -> some View {
-        Image(nsImage: a.image).resizable().scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.15)))
-    }
-}
 
 // MARK: - 触控板拖动锁定（和系统 ⇧⌘4 一样）
 
@@ -1193,7 +469,7 @@ enum AreaPicker {
     }
 
     /// 截下屏幕上的一块（rect：屏幕坐标，在 screen 上）。框选层还留在屏幕上（选区一直亮着），截的时候只把框选层除掉——
-    /// 置顶的截图、问 AI 小窗口这些照样截得进去；不用等它收掉、画面刷新。结果回到主线程，交出去以后放开鼠标键盘、收框选层
+    /// 置顶的截图、设置窗口这些照样截得进去；不用等它收掉、画面刷新。结果回到主线程，交出去以后放开鼠标键盘、收框选层
     static var captureNote = ""   // 这次取图走的哪条路、各花多久（写日志用）
     static func capture(_ rect: NSRect, on screen: NSScreen, done: @escaping (CGImage?, Error?) -> Void) {
         let c0 = CACurrentMediaTime()
@@ -1311,7 +587,7 @@ enum AreaPicker {
                 DispatchQueue.main.async {
                     guard let image else { capture(rect, on: screen, done: done); return }
                     // 截窗口 = 截屏幕上看到的那一块（2026-12-13 我定的：按我眼睛看到的样子截）。单独截窗口时系统不带玻璃窗口后面透出来的东西，
-                    // 问 AI 小窗这类截出来是一片灰、字发暗。单独截的那张只拿来当形状：按它裁，圆角外面照旧是透明的
+                    // 玻璃窗口截出来是一片灰、字发暗。单独截的那张只拿来当形状：按它裁，圆角外面照旧是透明的
                     capture(rect, on: screen) { seen, err in done(seen.map { cut($0, like: image) ?? $0 } ?? image, err) }
                 }
             }
@@ -1746,250 +1022,41 @@ final class SelectView: NSView {
     }
 }
 
-// MARK: - 一个问 AI 小窗口（可以同时开好几个，各问各的）
-
-private final class AskWindow: NSObject, NSWindowDelegate {
-    /// 打开时的大小：横着的长方形，宽:高 = √2:1（A4 纸横放），397×281（2026-12-11 加大一成），大屏幕上也是这么大；
-    /// 这只是开始的大小，之后宽高都跟着内容（贴的图、回答）长
-    static let size = NSSize(width: 397, height: (397 / 2.0.squareRoot()).rounded())
-    let panel: AskPanel
-    let session: AskSession
-    var onClose: ((AskWindow) -> Void)?
-    var test = false   // 自己电脑上测试开的（只关这种）
-    var slot = 0       // 开在哪一格：0 贴着屏幕右边，1 在它左边
-    private var userHeight: CGFloat = 0   // 自己拖过大小、点过绿灯后的高度：之后窗口只往高了长，不缩回去
-    private var userSized = false         // 自己拖过大小、点过绿灯：宽度不再自动变
-    private var fitting = false           // 正在按内容调大小（不算自己拖的）
-
-    init(session s: AskSession, openSettings: @escaping () -> Void) {
-        session = s
-        // 正常的窗口：左上角红绿灯，⌘W 关、能缩进程序坞、能拖大小；标题栏透明，整块还是一片系统玻璃
-        let w = AskPanel(contentRect: NSRect(origin: .zero, size: Self.size),
-                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel = w
-        super.init()
-        w.titlebarAppearsTransparent = true
-        w.titleVisibility = .hidden
-        w.contentMinSize = NSSize(width: 300, height: 150)
-        w.isMovableByWindowBackground = true
-        w.title = L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي")
-        w.isFloatingPanel = true
-        w.level = .floating
-        w.hidesOnDeactivate = false
-        w.isReleasedWhenClosed = false
-        w.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
-        w.delegate = self
-        let hc = NSHostingController(rootView: AskView(session: s) { [weak w] in
-            w?.close()
-            openSettings()
-        })
-        hc.sizingOptions = []
-        w.isOpaque = false
-        w.backgroundColor = .clear   // 背景由界面里的系统玻璃画
-        s.onHeight = { [weak self] h in self?.fit(h) }
-        w.contentViewController = hc
-        w.setContentSize(Self.size)
-        w.onPaste = { [weak s] in s?.paste() ?? false }
-    }
-
-    /// 窗口宽高都跟着内容长（右上角不动；2026-12-11 我要的）：内容超过打开时的高度，就一起往宽里、往下长，
-    /// 一直是横着的长方形（宽:高 ≈ √2:1）；宽到屏幕一半（最多 760）就只往下长，最高到屏幕的八成半，再长就在里面上下滚。
-    /// 宽只长不缩（免得字重新排、来回跳）；自己拖过大小、点过绿灯，宽就不再自动变
-    private func fit(_ h: CGFloat) {
-        let w = panel
-        guard !fitting, !w.inLiveResize, !w.isMiniaturized else { return }
-        let vis = (w.screen ?? NSScreen.main)?.visibleFrame ?? .zero
-        let bar = w.frame.height - w.contentLayoutRect.height   // 标题栏那一条
-        var f = w.frame
-        var need = h + bar
-        if !userSized {
-            // 变宽以后字重新排、变矮：按「字占的面积不变」算出正好横着 √2:1 的宽度（标题栏、留白、输入框那几行不跟宽度变）
-            let fixed = bar + 64, r = 2.0.squareRoot()
-            let area = max(0, need - fixed) * f.width
-            let ideal = (r * fixed + (2 * fixed * fixed + 4 * r * area).squareRoot()) / 2
-            let newW = min(max(f.width, min(760, vis.width * 0.5)), max(f.width, ideal.rounded()))
-            if newW - f.width > 1 {
-                need = fixed + area / newW   // 先按面积估高度，字排好量出来再细调
-                f.origin.x = max(vis.minX, min(f.maxX, vis.maxX) - newW)   // 右边不动、往左长（窗口靠屏幕右边放）
-                f.size.width = newW
-            }
-        }
-        let want = max(userHeight, Self.size.height, min(need, vis.height * 0.85))
-        guard abs(f.height - want) > 1 || f.width != w.frame.width else { return }
-        f.origin.y = max(vis.minY, f.maxY - want)
-        f.size.height = want
-        fitting = true
-        w.setFrame(f, display: true, animate: w.isVisible)
-        fitting = false
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        session.close()
-        onClose?(self)
-    }
-
-    func windowDidEndLiveResize(_ notification: Notification) {
-        if !fitting { userHeight = panel.frame.height; userSized = true }
-    }
-
-    func windowShouldZoom(_ window: NSWindow, toFrame newFrame: NSRect) -> Bool {
-        userHeight = newFrame.height
-        userSized = true
-        return true
-    }
-}
-
-// MARK: - 小窗口：截图带进来的、搜索框里问的、空白的
+// MARK: - 问 AI 的入口：截图里的「问 ✦ AI」、搜索框里的「问 AI」、启动台里粘贴的文件
 
 final class AskAI: NSObject {
     static let shared = AskAI()
+    /// 一个 AI App 都没有：打开设置里「问 AI」那一组，自己挑一个
     var openSettings: (() -> Void)?
-    private var windows: [AskWindow] = []   // 开着的小窗口：每问一次开一个新的，旧的不关
-    /// 最多同时开几个（2026-12-11 从 3 个改成 2 个）
-    static let maxWindows = 2
 
-    /// 有问 AI 小窗口开着（这时 ⌘Q 不退出启动台+）
-    var hasWindows: Bool { !windows.isEmpty }
-
-    /// ⌥⌘W：问 AI 小窗口全关
-    func closeAll() { for w in windows { w.panel.close() } }
-
-    /// 截图编辑界面里点「问 AI」：画好的图带进一个新的小窗口（开满了就提示先关一个）
+    /// 截图编辑界面、置顶的截图里点「问 AI」：画好的图贴进 AI App 的对话框
     func ask(png: Data) {
         if let app = AskApp.effective { AskApp.send(app, png: png, text: nil); return }
-        guard windows.count < Self.maxWindows else {
-            // 开满了：画好的截图别丢，放进剪贴板，关掉一个再 ⌘V 就能接着问
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setData(png, forType: .png)
-            full(L("开满 \(Self.maxWindows) 个了，截图已拷贝：⌘W 关一个再 ⌘V", "Max \(Self.maxWindows) windows. Shot copied: ⌘W, then ⌘V",
-                   "Máximo \(Self.maxWindows). Captura copiada: \u{2318}W y \u{2318}V", "\(Self.maxWindows) كحد أقصى. نُسخت اللقطة: \u{2066}⌘W\u{2069} ثم \u{2066}⌘V\u{2069}"))
-            return
-        }
-        show(png)
+        // 没有能用的 AI App：画好的截图别丢，先放进剪贴板
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(png, forType: .png)
+        openSettings?()
     }
 
-    /// ⇧⌘2 按下时：能不能开始框（没填 AI 接口也没选 AI App 就去设置；小窗开满了就说一声）
-    func quickReady() -> Bool {
-        if !AskStore.shared.config.ready {
-            if AskApp.effective != nil { return true }
-            openSettings?()
-            return false
-        }
-        if windows.count >= Self.maxWindows { full(); return false }
-        return true
-    }
-
-    /// ⇧⌘2 框好了（png 没有 = 没框，直接按的回车 / 空格）：填了 AI 接口就进 API 小窗（老用户的习惯），没填、选的是本机 AI App 就交给它
-    func quick(png: Data?) {
-        guard AskStore.shared.config.ready else {
-            guard let app = AskApp.effective else { openSettings?(); return }
-            if let png { AskApp.send(app, png: png, text: nil) } else {
-                let cfg = NSWorkspace.OpenConfiguration()
-                cfg.activates = true
-                NSWorkspace.shared.openApplication(at: app.url, configuration: cfg, completionHandler: nil)
-            }
-            return
-        }
-        guard windows.count < Self.maxWindows else { full(); return }
-        if let png { show(png) } else { open(AskSession()) }
-    }
-
-    /// 已经开满了：不再开新的，把开着的都摆到前面，在最近那个里说一声
-    private func full(_ say: String? = nil) {
-        NSSound.beep()
-        NSApp.activate(ignoringOtherApps: true)
-        for w in windows {
-            if w.panel.isMiniaturized { w.panel.deminiaturize(nil) }
-            w.panel.orderFront(nil)
-        }
-        guard let last = windows.last else { return }
-        last.panel.makeKeyAndOrderFront(nil)
-        last.session.note = say ?? L("最多开 \(Self.maxWindows) 个，⌘W 关掉一个再开",
-                              "Max \(Self.maxWindows) windows. Close one with ⌘W",
-                              "Máximo \(Self.maxWindows). Cierra una con \u{2318}W",
-                              "\(Self.maxWindows) كحد أقصى. أغلق واحدة بـ \u{2066}⌘W\u{2069}")
-    }
-
-#if PERSONAL
-    /// 自己电脑上测试用：开一个小窗口，有 question 就直接发出去
-    func openTest(question: String) {
-        let s = AskSession()
-        open(s)
-        windows.last?.test = true
-        if !question.isEmpty { s.input = question; s.send() }
-    }
-
-    /// 带一张图、不打字直接发（测试通知 asknotext）
-    func openTestImage(_ url: URL) {
-        let s = AskSession()
-        open(s)
-        windows.last?.test = true
-        if let d = try? Data(contentsOf: url), let img = AskImage.make(d) { s.pending = [img]; s.send() }
-    }
-
-    /// 只关测试开的小窗口
-    func closeTests() { for w in windows where w.test { w.panel.close() } }
-
-    /// 和在最近那个小窗口里按 ⌘V 一样
-    func pasteTest() { _ = windows.last?.session.paste() }
-#endif
-
-    private func show(_ raw: Data) {
-        guard let a = AskImage.make(raw) else { return }
-        open(AskSession(images: [a]))
-    }
-
-    /// 搜索框里打的字直接问（没有截图）：弹小窗口马上发出去；没填接口就直接打开设置的「问 AI」一页
-    /// via：这一次指定用哪个问（搜索结果里「问 AI」右边列表里挑的）：AskApp.apiID = API 小窗，App 的身份 = 那个 App；不给就用现在默认的
+    /// 搜索框里打的字直接问：贴进 AI App 发出去
+    /// via：这一次指定用哪个 App 问（搜索结果里「问 AI」右边列表里挑的）；不给就用现在默认的
     func ask(_ text: String, via: String? = nil) {
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        if let app = via.map({ AskApp.find($0) }) ?? AskApp.effective { AskApp.send(app, png: nil, text: q); return }
-        guard AskStore.shared.config.ready else { openSettings?(); return }
-        guard windows.count < Self.maxWindows else { full(); return }
-        let s = AskSession()
-        open(s)
-        s.input = q
-        s.send()
+        guard let app = via.flatMap({ AskApp.find($0) }) ?? AskApp.effective else { openSettings?(); return }
+        AskApp.send(app, png: nil, text: q)
     }
 
     /// 启动台里粘贴的文件、图片：只打开挑的那个 AI，剪贴板不动，贴不贴、收不收由人和 AI 自己定（2026-12-16 我定的：不替人粘贴）
     func openOnly(_ id: String) {
-        guard id == AskApp.apiID else {
-            if let app = AskApp.find(id) { AskApp.open(app) }
-            return
-        }
-        guard AskStore.shared.config.ready else { openSettings?(); return }
-        open(AskSession())
-    }
-
-    /// 开一个新的小窗口（已经开着的照样留着）
-    private func open(_ s: AskSession) {
-        guard windows.count < Self.maxWindows else { full(); return }
-        let aw = AskWindow(session: s) { [weak self] in self?.openSettings?() }
-        aw.onClose = { [weak self] w in self?.windows.removeAll { $0 === w } }
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        let used = Set(windows.map(\.slot))
-        aw.slot = (0..<Self.maxWindows).first { !used.contains($0) } ?? 0
-        if let screen { aw.panel.setFrameTopLeftPoint(slot(aw.slot, on: screen)) }
-        windows.append(aw)
-        NSApp.activate(ignoringOtherApps: true)
-        aw.panel.makeKeyAndOrderFront(nil)
-    }
-
-    /// 新窗口放哪（左上角）：开在鼠标所在的显示器，顶边紧贴菜单栏，靠屏幕右边（2026-12-11 我定的）：
-    /// 第一格贴着屏幕右边，第二格挨在它左边；关掉一个，下次开的补回那一格。之后跟着内容变宽盖到旁边的也没关系
-    private func slot(_ i: Int, on screen: NSScreen) -> NSPoint {
-        let vis = screen.visibleFrame, w = AskWindow.size.width, gap: CGFloat = 4
-        let x = vis.maxX - gap - w - CGFloat(i) * (w + gap)
-        return NSPoint(x: max(vis.minX + gap, x), y: vis.maxY)
+        if let app = AskApp.find(id) { AskApp.open(app) }
     }
 }
 
 // MARK: - 交给本机装的 AI App（Claude、ChatGPT、豆包等）
 
-/// 设置里「用什么问」选了本机的 AI App：截图 / 打的字放进剪贴板，打开那个 App，替人按一下 ⌘V（打的字再按一下回车发出去）。
+/// 截图 / 打的字放进剪贴板，打开那个 App，替人按一下 ⌘V（打的字再按一下回车发出去）。
 /// 不挑 App，对话框能贴图就行；没给「辅助功能」权限时只打开 App，要自己按 ⌘V
 enum AskApp {
     struct Found: Identifiable, Hashable { let id: String; let name: String; let url: URL }
@@ -2024,17 +1091,12 @@ enum AskApp {
         return n.hasSuffix(".app") ? String(n.dropLast(4)) : n
     }
 
-    /// 设置里「用什么问」记的：apiID = 指定用 API 小窗；空 = 没挑过（自动：接口填好了用 API 小窗，没填就交给本机装的 AI App）；别的是 App 的身份
-    static let apiID = "api"
-
-    /// 设置里挑定的那个 App（没挑、挑的是 API 小窗、或者已经卸载了就是 nil）
+    /// 设置里挑定的那个 App（没挑过、或者已经卸载了就是 nil）
     static var current: Found? { find(AppSettings.shared.data.askApp) }
 
-    /// 现在实际交给哪个 App 问（nil = API 小窗）。没挑过、接口也没填好时自动用本机装的第一个常见 AI App（2026-12-16 定的：没有密钥的人不用先去设置）
+    /// 现在实际交给哪个 App 问：设置里挑的；没挑过就自动用本机装的第一个常见 AI App（不用先去设置）。nil = 一个都没有
     static var effective: Found? {
-        let id = AppSettings.shared.data.askApp
-        if let a = find(id) { return a }
-        if id == apiID || AskStore.shared.config.ready { return nil }
+        if let a = current { return a }
         if seen == nil { seen = installed() }
         return seen?.first { FileManager.default.fileExists(atPath: $0.url.path) }
     }
@@ -2044,11 +1106,11 @@ enum AskApp {
 
     /// 设置、向导里「用什么问」那个选择框：显示现在实际用的（没挑过时是自动用的那个）；"?" = 其他 App…（弹出来挑，挑好才换）
     static func choice(_ settings: AppSettings) -> Binding<String> {
-        Binding(get: { effective?.id ?? apiID },
+        Binding(get: { effective?.id ?? "" },
                 set: { v in if v == "?" { pick { settings.data.askApp = $0 } } else { settings.data.askApp = v } })
     }
     static func find(_ id: String) -> Found? {
-        guard !id.isEmpty, id != apiID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        guard !id.isEmpty, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
         return Found(id: id, name: name(url), url: url)
     }
 
@@ -2288,165 +1350,48 @@ enum AskApp {
     }
 }
 
-// MARK: - 设置 →「问 AI」一页
+// MARK: - 设置 → 搜索 里「问 AI」那一组
 
-/// 设置 →「问 AI」一页（2026-12-12 从「搜索」里分出来单独一页）：开关、⇧⌘2、用什么问；用 API 小窗时下面是服务、密钥、模型（Claude 一直联网搜索，不给开关）
+/// 开关、用什么问（2026-12-18 小窗口去掉以后只剩这两行，从单独一页并回「搜索」）
 struct AskSettings: View {
     @ObservedObject var settings: AppSettings
-    let controller: Controller
-    @ObservedObject private var store = AskStore.shared
-    @State private var apps: [AskApp.Found] = []
-
-    private var useApp: Bool { AskApp.effective != nil }
-    /// 动过下面 API 小窗的设置 = 就是要用它：「用什么问」定成 API 小窗，不然换服务、清掉密钥重贴的半路接口一时没配好，
-    /// 自动换成本机 App，填的地方跟着不见了
-    private func pin() { if settings.data.askApp.isEmpty { settings.data.askApp = AskApp.apiID } }
-    private func edit<T>(_ k: WritableKeyPath<AskConfig, T>) -> Binding<T> {
-        Binding(get: { store.config[keyPath: k] }, set: { pin(); store.config[keyPath: k] = $0 })
-    }
-    private var service: Binding<AskService> {
-        Binding(get: { store.config.kind }, set: { pin(); store.config.switchTo($0) })
-    }
 
     var body: some View {
         Section {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
-                    Text(L("截图后点「问 ✦ AI」，或者搜索时选「问 AI」", "Click Ask ✦ AI after a screenshot, or choose Ask AI when searching", "Haz clic en Pregunta ✦ IA tras una captura, o elige Preguntar a la IA al buscar", "انقر «اسأل ✦ الذكاء» بعد لقطة الشاشة، أو اختر «اسأل الذكاء الاصطناعي» أثناء البحث"))
+                    Text(L("搜索时选「问 AI」，或者截图后点「问 ✦ AI」", "Choose Ask AI when searching, or click Ask ✦ AI after a screenshot", "Elige Preguntar a la IA al buscar, o haz clic en Pregunta ✦ IA tras una captura", "اختر «اسأل الذكاء الاصطناعي» أثناء البحث، أو انقر «اسأل ✦ الذكاء» بعد لقطة الشاشة"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             if settings.data.askOn {
-                LabeledContent {
-                    HotKeyRecorder(settings: settings, controller: controller, code: \.askHotCode, mods: \.askHotMods, defCode: 19, defMods: shiftKey | cmdKey)
-                } label: {
-                    Text(L("快捷键", "Shortcut", "Atajo", "الاختصار"))
-                    // 这个快捷键填好 API 时总是进 API 小窗：「用什么问」选的是 App 时两样对不上，才多说一句
-                    Text(useApp && store.config.ready
-                         ? L("框一块屏幕直接问，用 API 小窗", "Drag a box on the screen to ask right away, in the API window", "Arrastra un recuadro en la pantalla para preguntar al momento, en la ventana de API", "اسحب مربعًا على الشاشة لتسأل فورًا، في نافذة API")
-                         : L("框一块屏幕直接问", "Drag a box on the screen to ask right away", "Arrastra un recuadro en la pantalla para preguntar al momento", "اسحب مربعًا على الشاشة لتسأل فورًا"))
-                }
-                Picker(selection: AskApp.choice(settings)) {
-                    Text(L("API 小窗", "API window", "Ventana de API", "نافذة API")).tag(AskApp.apiID)
-                    ForEach(apps) { Text($0.name).tag($0.id) }
-                    if let a = AskApp.effective, !apps.contains(where: { $0.id == a.id }) { Text(a.name).tag(a.id) }
-                    Divider()
-                    Text(L("其他 App…", "Other App…", "Otra app…", "تطبيق آخر…")).tag("?")
-                } label: {
+                AskAppPicker(settings: settings) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"))
-                        if useApp {
-                            Text(L("截图会贴进它的对话框，你接着打字问", "Screenshots are pasted into its chat; just type your question", "Las capturas se pegan en su chat; solo escribe tu pregunta", "تُلصق لقطات الشاشة في محادثته؛ ما عليك إلا كتابة سؤالك"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
+                        Text(L("截图会贴进它的对话框，你接着打字问", "Screenshots are pasted into its chat; just type your question", "Las capturas se pegan en su chat; solo escribe tu pregunta", "تُلصق لقطات الشاشة في محادثته؛ ما عليك إلا كتابة سؤالك"))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                .onAppear { apps = AskApp.installed(); AskApp.remember(apps) }
-                if !useApp {
-                    Picker(L("服务", "Service", "Servicio", "الخدمة"), selection: service) {
-                        ForEach(AskService.allCases) { Text($0.name).tag($0) }
-                    }
-                    if store.config.kind == .claude, ClaudeLogin.antPath != nil {   // 没装 ant 的电脑不出现「用什么连」，只有密钥
-                        Picker(L("用什么连", "Connect with", "Conectar con", "الاتصال عبر"), selection: edit(\.login)) {
-                            Text(L("密钥", "API key", "Clave de API", "مفتاح الواجهة")).tag(false)
-                            Text(L("Claude 登录（不用密钥）", "Claude sign-in (no key)", "Inicio de sesión de Claude (sin clave)", "تسجيل الدخول إلى Claude (بلا مفتاح)")).tag(true)
-                        }
-                    }
-                    if store.config.useLogin {
-                        ClaudeLoginRow()
-                    } else {
-                        if store.config.kind == .custom {
-                            TextField(L("接口地址", "API address", "Dirección de la API", "عنوان الواجهة"), text: edit(\.baseURL), prompt: Text(verbatim: "https://…/v1"))
-                        }
-                        LabeledContent {
-                            HStack(spacing: 8) {
-                                SecureField("", text: edit(\.apiKey), prompt: Text("")).labelsHidden()
-                                if let page = store.config.kind.keyPage {
-                                    Button(L("去申请…", "Get a Key…", "Obtener clave…", "الحصول على مفتاح…")) { NSWorkspace.shared.open(page) }
-                                }
-                            }
-                        } label: {
-                            Text(L("密钥", "API key", "Clave de API", "مفتاح الواجهة"))
-                        }
-                    }
-                    TextField(L("模型", "Model", "Modelo", "النموذج"), text: edit(\.model), prompt: Text(verbatim: store.config.kind.model))
-                }
-            }
-        } footer: {
-            if settings.data.askOn && !useApp && store.config.useLogin {
-                Text(L("用 ant 在浏览器里授权一次，之后自己续期",
-                       "Authorize once in the browser with ant; it renews itself",
-                       "Autoriza una vez en el navegador con ant y la sesión se renueva sola",
-                       "امنح الإذن مرة واحدة في المتصفح عبر ant، ويتجدد تسجيل الدخول تلقائيًا"))
-                    .font(.footnote).foregroundStyle(.secondary)
-            } else if settings.data.askOn && !useApp && store.config.kind == .custom {
-                Text(L("填兼容 OpenAI 的接口地址（一般到 /v1），模型要能看图",
-                       "Use an OpenAI-compatible address (usually ending in /v1) and a model that accepts images",
-                       "Usa una dirección compatible con OpenAI (normalmente termina en /v1) y un modelo que acepte imágenes",
-                       "استخدم عنوانًا متوافقًا مع OpenAI (ينتهي عادةً بـ ‎/v1) ونموذجًا يقبل الصور"))
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
 }
 
-/// 设置里「Claude 登录」那一行：登没登录、登的哪个组织和工作区，右边一个登录按钮
-struct ClaudeLoginRow: View {
-    @State private var status = ""
-    @State private var ok = false
-    @State private var everIn = false     // 登录过（过期了按钮写「重新登录」）
-    @State private var busy = false
+/// 「用什么问」的选择框（设置、向导共用）：本机装了的常见 AI App，加上「其他 App…」自己挑
+struct AskAppPicker<Title: View>: View {
+    @ObservedObject var settings: AppSettings
+    @ViewBuilder let title: () -> Title
+    @State private var apps: [AskApp.Found] = []
 
     var body: some View {
-        LabeledContent {
-            HStack(spacing: 8) {
-                if busy { ProgressView().controlSize(.small) }
-                Button(everIn ? L("重新登录…", "Sign In Again…", "Volver a iniciar sesión…", "إعادة تسجيل الدخول…") : L("登录…", "Sign In…", "Iniciar sesión…", "تسجيل الدخول…"), action: signIn)
-                    .disabled(busy || ClaudeLogin.antPath == nil)
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L("Claude 登录", "Claude sign-in", "Inicio de sesión de Claude", "تسجيل الدخول إلى Claude"))
-                if !status.isEmpty {
-                    Text(status).font(.footnote).foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange)).textSelection(.enabled)
-                }
-            }
-        }
-        .onAppear(perform: check)
-    }
-
-    private func check() {
-        guard ClaudeLogin.antPath != nil else { return show(.failure(.init(text: ClaudeLogin.noAnt))) }
-        ClaudeLogin.token { r in DispatchQueue.main.async { show(r) } }
-    }
-
-    private func signIn() {
-        busy = true
-        ok = true
-        status = L("在浏览器里选好组织和工作区，点授权…", "In the browser, pick the organization and workspace, then authorize…", "En el navegador, elige la organización y el espacio de trabajo y autoriza…", "في المتصفح اختر المؤسسة ومساحة العمل ثم امنح الإذن…")
-        ClaudeLogin.signIn { r in
-            busy = false
-            show(r)
-        }
-    }
-
-    private func show(_ r: Result<ClaudeLogin.Info, AskAPI.Failure>) {
-        switch r {
-        case .success(let i):
-            ok = true
-            everIn = true
-            let ws = i.workspace.isEmpty ? L("没选工作区", "no workspace", "sin espacio de trabajo", "بلا مساحة عمل") : L("工作区 ", "workspace ", "espacio de trabajo ", "مساحة العمل ") + i.workspace
-            status = L("已登录：", "Signed in: ", "Sesión iniciada: ", "تم تسجيل الدخول: ") + i.org + " · " + ws
-        case .failure(let f):
-            ok = false
-            if f.text == ClaudeLogin.expired {
-                everIn = true
-                status = L("登录过期了，点右边「重新登录」", "Sign-in expired. Click Sign In Again", "La sesión caducó. Haz clic en Volver a iniciar sesión", "انتهت صلاحية تسجيل الدخول. انقر إعادة تسجيل الدخول")
-            } else {
-                everIn = false
-                status = f.text
-            }
-        }
+        Picker(selection: AskApp.choice(settings)) {
+            if AskApp.effective == nil { Text(L("没找到 AI App", "No AI app found", "No hay apps de IA", "لا يوجد تطبيق ذكاء")).tag("") }
+            ForEach(apps) { Text($0.name).tag($0.id) }
+            if let a = AskApp.effective, !apps.contains(where: { $0.id == a.id }) { Text(a.name).tag(a.id) }
+            Divider()
+            Text(L("其他 App…", "Other App…", "Otra app…", "تطبيق آخر…")).tag("?")
+        } label: { title() }
+        .onAppear { apps = AskApp.installed(); AskApp.remember(apps) }
     }
 }

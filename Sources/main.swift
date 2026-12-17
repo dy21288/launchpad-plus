@@ -902,8 +902,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         applySwitcher()
         applySpotlight()
         applyClipKey()
-        applyAsk()
         applyShotKey()
+        AskAI.shared.openSettings = { [weak self] in
+            SettingsNav.shared.pane = .search
+            self?.openSettings()
+        }
         applyKeyMap()
         appliedData = settings.data
         ClipboardHistory.shared.start()
@@ -1017,7 +1020,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             case "clipsfirst": if self.state.clipOpen { self.state.clipActivate(0) }   // 和点最近拷贝第一条一样
             case let t? where t.hasPrefix("clipsub:"):   // clipsub:第几条:第几个文件（从 0 数，文件写 -1 = 不拆开只选中）= 不开窗口，算一遍拆开后摆在哪，写进临时文件夹的 qdt-clipsub.txt，算完摆回去
                 MainActor.assumeIsolated { self.layoutClipSub(String(t.dropFirst(8))) }
-            case let t? where t.hasPrefix("askapp:"):   // askapp:打的字 = 和在搜索框里问一样（设置里选了 App 就交给它）；askapp: 后面空着 = 把剪贴板里的图当截图问
+            case let t? where t.hasPrefix("askapp:"):   // askapp:打的字 = 和在搜索框里问一样；askapp: 后面空着 = 把剪贴板里的图当截图问
                 let q = String(t.dropFirst(7))
                 if q.isEmpty { if let d = NSPasteboard.general.data(forType: .png) { AskAI.shared.ask(png: d) } } else { AskAI.shared.ask(q) }
             case let t? where t.hasPrefix("asksend:"):   // asksend:App身份|/路径/图.png 或 asksend:App身份|text:要发的字 = 交给那个 App，每一步用了多久写进临时文件夹的 qdt-asksend.txt
@@ -1035,7 +1038,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                     if arg.hasPrefix("text:") { AskApp.send(app, png: nil, text: String(arg.dropFirst(5))) }
                     else if let d = try? Data(contentsOf: URL(fileURLWithPath: arg)) { AskApp.send(app, png: d, text: nil) }
                 }
-            case "ask": AskAI.shared.openTest(question: "")   // 开一个空白的问 AI 小窗口（每发一次多开一个）
             case let t? where t.hasPrefix("key:"):   // key:49 = 在启动台+ 里按一下这个键（只排进启动台+ 自己的事件队列，不动真的键盘）
                 let code = UInt16(t.dropFirst(4)) ?? 0
                 let ch = [49: " ", 36: "\r", 53: "\u{1b}"][Int(code)] ?? ""
@@ -1059,7 +1061,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.state.query = q }
             case let t? where t.hasPrefix("shotzoom:"): Shot.shared.testZoom(CGFloat(Double(t.dropFirst(9)) ?? 1))   // 正在编辑的截图放大到几倍
             case "shotedit": Shot.shared.testEdit()   // 不框选，直接截主屏幕中间一块进编辑界面
-            case "shotwin": Shot.shared.testEditWindow()   // 像点一下截窗口那样截启动台+ 自己最前面的窗口（问 AI 小窗、设置）
+            case "shotwin": Shot.shared.testEditWindow()   // 像点一下截窗口那样截启动台+ 自己最前面的窗口（设置、向导）
             case let t? where t.hasPrefix("shotwin:"): Shot.shared.testEditWindow(String(t.dropFirst(8)))   // shotwin:Finder = 截那个程序最前面的窗口（菜单栏是 Window Server）
             case let t? where t.hasPrefix("shotdump:"): Shot.shared.testDump(String(t.dropFirst(9)))   // shotdump:/路径/a.png = 把正在编辑的那张截图原样存下来
             case let t? where t.hasPrefix("fadeat:"):   // fadeat:0.5 = 打开启动台，停在淡到一半的样子（看搜索框、图标淡到半路各是什么样）；发 hide 收起
@@ -1072,7 +1074,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 try? Permissions.items.map { "\($0.ok().map { $0 ? "✅" : "❌" } ?? "用不到") \($0.name)" }.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-perms.txt", atomically: true, encoding: .utf8)
             case "askstate":   // 「问 AI」右边的列表现在什么样：写进临时文件夹的 qdt-ask.txt
                 let st = self.state
-                let names = st.askList.enumerated().map { "\($0.element.id == st.askDefaultID ? "✓" : " ") \($0.element.name)" }.joined(separator: "\n")
+                let names = st.askChoices.enumerated().map { "\($0.element.id == st.askDefaultID ? "✓" : " ") \($0.element.name)" }.joined(separator: "\n")
                 try? "visible=\(self.visible) pick=\(st.askPick.map(String.init) ?? "nil") selected=\(st.spotSelected) shown=\(st.askLayout != nil) pasted=\(st.pasted?.title ?? "nil") query=\(st.query) default=\(self.settings.data.askApp)\n\(names)".write(toFile: NSTemporaryDirectory() + "qdt-ask.txt", atomically: true, encoding: .utf8)
             case let t? where t.hasPrefix("pane:"):   // pane:donate = 打开设置的这一页
                 SettingsNav.shared.pane = SettingsPane(rawValue: String(t.dropFirst(5))) ?? .general
@@ -1088,10 +1090,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                 let r = a.runModalEsc()
                 try? "result=\(r.rawValue) buttons=\(a.buttons.map { "\($0.title):\($0.tag):\($0.keyEquivalent == "\u{1b}" ? "esc" : $0.keyEquivalent == "\r" ? "ret" : "-")" }) after=\(String(format: "%.2f", Date().timeIntervalSince(started)))".write(toFile: NSTemporaryDirectory() + "qdt-alert.txt", atomically: true, encoding: .utf8)
                 self.returnFocus()
-            case "askclose": AskAI.shared.closeAll()
-            case "askpaste": AskAI.shared.pasteTest()   // 和在最近那个问 AI 小窗口里按 ⌘V 一样
-            case "asktestclose": AskAI.shared.closeTests()
-            case let t? where t.hasPrefix("asknotext:"): AskAI.shared.openTestImage(URL(fileURLWithPath: String(t.dropFirst(10))))   // asknotext:/路径/图.png = 开个小窗，只放这张图不打字就发
             case "select": Shot.shared.start()   // 和按截图快捷键一样出框选的十字线
             case let t? where t.hasPrefix("welcomepng:"):   // welcomepng:3:dark = 把介绍页第 4 页画成图片（不开窗口、不动屏幕），存进临时文件夹的 qdt-welcome-3.png
                 let parts = t.dropFirst(11).split(separator: ":")
@@ -1206,9 +1204,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 谁让我们退出：系统设置开了权限后点的「退出并重新打开」，守护进程马上把它重新打开
     @objc func quitAction() {
         // ⌘Q 只有设置窗口在最前面时才退（2026-12-14 我定的）：从启动台+ 打开的 App 一退，系统会把前台还给没有窗口的启动台+，
-        // 手快多按一下就把它带走了；向导、提示框、启动台、问 AI 小窗口开着时也不退。从菜单里点「退出启动台+」照常退
+        // 手快多按一下就把它带走了；向导、提示框、启动台开着时也不退。从菜单里点「退出启动台+」照常退
         if NSApp.currentEvent?.type == .keyDown {
-            guard !visible, !AskAI.shared.hasWindows, let key = NSApp.keyWindow, let settingsWindow,
+            guard !visible, let key = NSApp.keyWindow, let settingsWindow,
                   key === settingsWindow || key.sheetParent === settingsWindow else { return }
         }
         Controller.quit()
@@ -3804,7 +3802,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         HotKeys.register(130, code: UInt32(settings.data.hotKeyCode), mods: UInt32(settings.data.hotKeyMods), { [weak self] in self?.showSpotlight() })
     }
 
-    // 几个快捷键设成同一个时：搜索 > 最近拷贝 > 截图 > 问 AI，排后面的不管；关着的功能不占键
+    // 几个快捷键设成同一个时：搜索 > 最近拷贝 > 截图，排后面的不管；关着的功能不占键
 
     /// 「最近拷贝」快捷键（默认 ⌥V）：和打开搜索的快捷键一样，底层钩子接，备用快捷键兜底；和打开搜索的设成同一个时不管
     func applyClipKey() {
@@ -3831,40 +3829,6 @@ final class Controller: NSObject, NSApplicationDelegate {
     @discardableResult
     private func registerClipKey() -> Bool {
         HotKeys.register(131, code: UInt32(settings.data.clipHotCode), mods: UInt32(settings.data.clipHotMods), { [weak self] in self?.showClipboard() })
-    }
-
-    /// 问 AI：从截图的「问 ✦ AI」、搜索框里的「问 AI」进；另有老用户习惯的快捷键（默认 ⇧⌘2）：框一块屏幕直接进问 AI 小窗，不经过编辑。
-    /// 底层钩子接，备用快捷键兜底；和另外几个快捷键设成同一个时不管
-    func applyAsk() {
-        AskAI.shared.openSettings = { [weak self] in
-            SettingsNav.shared.pane = .ask
-            self?.openSettings()
-        }
-        let d = settings.data
-        let on = d.askKeyLive
-        KeyTap.shared.askCode = Int64(d.askHotCode)
-        KeyTap.shared.askFlags = HotKeyText.cgFlags(d.askHotMods)
-        KeyTap.shared.onAsk = on ? { Shot.shared.start(ask: true) } : nil
-        syncMenuKeys()
-        if on {
-            KeyTap.shared.ensure()
-            AreaPicker.prepare()
-            registerAskKey()
-            // 点进远程 / 虚拟机后交给那边：备用快捷键先撤掉，出来再装回
-            KeyTap.shared.onRemoteChange["ask"] = { [weak self] inRemote in
-                guard let self, self.settings.data.askOn else { return }
-                if inRemote { HotKeys.unregister(132) } else { self.registerAskKey() }
-            }
-            if KeyTap.shared.remoteEngaged { HotKeys.unregister(132) }
-        } else {
-            KeyTap.shared.onRemoteChange["ask"] = nil
-            HotKeys.unregister(132)
-        }
-    }
-
-    @discardableResult
-    private func registerAskKey() -> Bool {
-        HotKeys.register(132, code: UInt32(settings.data.askHotCode), mods: UInt32(settings.data.askHotMods), { Shot.shared.start(ask: true) })
     }
 
     /// 「截图」快捷键（默认 ⇧⌘4）：底层钩子接，备用快捷键兜底；和另外几个快捷键设成同一个时不管。
@@ -4209,9 +4173,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         let gates = old == nil || old!.spotlightOn != d.spotlightOn || old!.clipHotOn != d.clipHotOn
         if gates || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
-        if gates || old!.askOn != d.askOn || old!.askHotCode != d.askHotCode || old!.askHotMods != d.askHotMods
-            || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
-            || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods { applyAsk() }
         if gates || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods
             || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods { applyShotKey() }
@@ -4391,14 +4352,12 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private weak var searchMenuItem: NSMenuItem?
     private weak var shotMenuItem: NSMenuItem?
-    private weak var askMenuItem: NSMenuItem?
 
     /// 菜单里「搜索」「截图」旁边标上启动台+ 自己现在的快捷键（功能关着就不标）
     private func syncMenuKeys() {
         let d = settings.data
         if let it = searchMenuItem { setMenuKey(it, on: d.spotlightOn, code: d.hotKeyCode, mods: d.hotKeyMods) }
         if let it = shotMenuItem { setMenuKey(it, on: d.shotOn, code: d.shotHotCode, mods: d.shotHotMods) }
-        if let it = askMenuItem { setMenuKey(it, on: d.askOn, code: d.askHotCode, mods: d.askHotMods) }
     }
 
     private func setMenuKey(_ it: NSMenuItem, on: Bool, code: Int, mods: Int) {
@@ -4439,7 +4398,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                 m.items.last?.image = SettingsPane.menuIcon("camera.viewfinder", .red)
                 shotMenuItem = m.items.last
             }
-            if pane == .ask { askMenuItem = m.items.last }
             if pane == .search, let it = m.items.last {
                 // 系统设置「键盘快捷键 → App 快捷键」里给所有 App 的「搜索」设过快捷键时，会硬盖到这一行上；
                 // 名字后面加一个看不见的字，对不上那条，显示的就是启动台+ 自己打开搜索的快捷键
@@ -4962,16 +4920,11 @@ final class WizardWindow: NSWindow {
     }
 }
 
-/// 快捷键真的在用吗：功能开着，而且没和排在前面、开着的功能设成同一个键（搜索 > 最近拷贝 > 截图 > 问 AI）
+/// 快捷键真的在用吗：功能开着，而且没和排在前面、开着的功能设成同一个键（搜索 > 最近拷贝 > 截图）
 extension SettingsData {
     var clipKeyLive: Bool { clipHotOn && !(spotlightOn && clipHotCode == hotKeyCode && clipHotMods == hotKeyMods) }
     var shotKeyLive: Bool {
         shotOn && !(spotlightOn && shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
             && !(clipKeyLive && shotHotCode == clipHotCode && shotHotMods == clipHotMods)
-    }
-    var askKeyLive: Bool {
-        askOn && !(spotlightOn && askHotCode == hotKeyCode && askHotMods == hotKeyMods)
-            && !(clipKeyLive && askHotCode == clipHotCode && askHotMods == clipHotMods)
-            && !(shotKeyLive && askHotCode == shotHotCode && askHotMods == shotHotMods)
     }
 }
