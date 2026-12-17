@@ -130,13 +130,9 @@ enum Updater {
 
     /// 这台电脑上能不能自己装：要改得动装着的启动台+（不是管理员、直接从安装包里打开的改不动，只能手动装）
     static var canInstall: Bool {
-        #if PERSONAL && !UPDATE_TEST
-        return false   // 自己电脑上的版本用 编译安装.sh 装，不换成发布版
-        #else
         let app = Bundle.main.bundleURL, fm = FileManager.default
         return app.pathExtension == "app" && !app.path.contains("/AppTranslocation/")
             && fm.isWritableFile(atPath: app.path) && fm.isWritableFile(atPath: app.deletingLastPathComponent().path)
-        #endif
     }
 
     static func offer(_ r: Release) {

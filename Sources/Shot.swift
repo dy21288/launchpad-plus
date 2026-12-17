@@ -526,8 +526,6 @@ final class ShotCanvas: NSView {
     private enum Source { case pointer, fingers }   // 单点（鼠标、触控板按下去、触摸屏单指）/ 双指
     private var source: Source?
     private var mosaicOn = false
-    private var boxHeld = false          // 单点拖成框后停过一下：后面都是在调大小，不再认成别的
-    private var rest = (p: CGPoint.zero, t: CFTimeInterval(0))   // 指针最近停在哪、从什么时候起
     private var pen = CGPoint.zero       // 双指画的笔尖（没顺过的）
     private var drawn = CGPoint.zero     // 顺过的笔尖（画出来的）
     private var lastT: TimeInterval = 0
@@ -975,8 +973,6 @@ final class ShotCanvas: NSView {
         source = s
         points = [p]
         mosaicOn = false
-        boxHeld = false
-        rest = (p, CACurrentMediaTime())
         preview = nil
         lastPreview = 0
         hold?.cancel()
@@ -991,18 +987,14 @@ final class ShotCanvas: NSView {
 
     private func add(_ p: CGPoint) {
         guard let last = points.last, hypot(p.x - last.x, p.y - last.y) >= 0.7 else { return }
-        let now = CACurrentMediaTime()
-        if source == .pointer, hypot(p.x - rest.p.x, p.y - rest.p.y) > 4 {   // 离开停着的地方：停了 0.25 秒以上、当时是框，就定下来是框
-            if !boxHeld, !mosaicOn, now - rest.t >= 0.25, ShotShape.box(points) != nil { boxHeld = true }
-            rest = (p, now)
-        }
         points.append(p)
+        let now = CACurrentMediaTime()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // 来回搓起来了：这一笔改成马赛克，边搓边盖（每 30 毫秒看一次，只看最近这一段，画得再长也不卡）
         if !mosaicOn, points.count > 12, now - lastCheck > 0.03 {
             lastCheck = now
-            if source == .pointer ? ShotShape.isPointerScribble(points, held: boxHeld) : ShotShape.isScribble(Array(points.suffix(700))) {
+            if ShotShape.isScribble(Array(points.suffix(700))) {
                 mosaicOn = true
                 inkLayer.path = nil
                 let m = mosaicLayer()
@@ -1016,8 +1008,8 @@ final class ShotCanvas: NSView {
                 lastMosaic = now
                 (liveMosaic?.mask as? CAShapeLayer)?.path = cells(local(points))
             }
-        } else if source == .pointer, let r = ShotShape.box(points, held: boxHeld) {
-            // 单点往右下拖、拖成框后调大小：边拖边显示成框
+        } else if source == .pointer, let r = ShotShape.box(points) {
+            // 单点往右下直着拖：边拖边显示成框
             inkLayer.fillColor = nil
             inkLayer.path = CGPath(roundedRect: r, cornerWidth: ShotShape.corner(lw, r.width, r.height), cornerHeight: ShotShape.corner(lw, r.width, r.height), transform: nil)
         } else if source == .pointer, let (path, filled) = arrowPreview(now) {
@@ -1073,7 +1065,7 @@ final class ShotCanvas: NSView {
         hold?.cancel()
         let pts = local(points)
         points = []
-        if mosaicOn || (s == .pointer ? ShotShape.isPointerScribble(pts, held: boxHeld) : ShotShape.isScribble(pts)) {
+        if mosaicOn || ShotShape.isScribble(pts) {
             let m = liveMosaic ?? mosaicLayer()
             liveMosaic = nil
             let path = cells(pts)
@@ -1087,7 +1079,7 @@ final class ShotCanvas: NSView {
             return
         }
         var shape = ShotShape.recognize(pts)
-        if s == .pointer, let r = ShotShape.box(pts, held: boxHeld) {
+        if s == .pointer, let r = ShotShape.box(pts) {
             // 单点直着拖出来的框：不超出截图
             let c = r.intersection(CGRect(origin: .zero, size: imageRect.size).insetBy(dx: lw / 2, dy: lw / 2))
             shape = c.width >= 4 && c.height >= 4 ? .rect(CGPoint(x: c.midX, y: c.midY), c.width, c.height, 0) : .none

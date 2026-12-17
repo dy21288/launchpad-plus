@@ -921,9 +921,6 @@ enum Permissions {
 
     /// 依次触发：系统会弹出各自的确认窗口；已经允许的不会再弹
     static func requestAll() {
-        #if PERSONAL
-        _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/Documents/PY")
-        #endif
         if ClipboardHistory.needsPermission && !ClipboardHistory.readAllowed {
             _ = NSPasteboard.general.string(forType: .string)   // 让系统自己问一次
         }

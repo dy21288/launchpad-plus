@@ -26,7 +26,7 @@ func L(_ zh: String, _ en: String, _ es: String? = nil, _ ar: String? = nil) -> 
 // MARK: - 保存位置
 
 enum Store {
-    /// 存在「应用程序支持」里（macOS 标准位置）；自己电脑上的版本（编译时带 PERSONAL）有 ~/Documents/PY 就存在 PY/QiDongTai，跟着 PY 迁移
+    /// 存在「应用程序支持」里（macOS 标准位置）。自己编译的测试版和发布版用同一份，来回换不丢排列
     static let dir: URL = {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["QDT_DATA_DIR"], !env.isEmpty {
@@ -34,14 +34,6 @@ enum Store {
             try? fm.createDirectory(at: u, withIntermediateDirectories: true)
             return u
         }
-        #if PERSONAL
-        let py = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents/PY")
-        if fm.fileExists(atPath: py.path) {
-            let mine = py.appendingPathComponent("QiDongTai")
-            try? fm.createDirectory(at: mine, withIntermediateDirectories: true)
-            if fm.isWritableFile(atPath: mine.path) { return mine }
-        }
-        #endif
         let sup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("QiDongTai")
         try? fm.createDirectory(at: sup, withIntermediateDirectories: true)
         return sup
@@ -50,13 +42,9 @@ enum Store {
     static var layoutURL: URL { dir.appendingPathComponent(".layout.json") }
     static var settingsURL: URL { dir.appendingPathComponent(".settings.json") }
 
-    /// 只在出问题时写日志：系统标准的 ~/Library/Logs/启动台+/QiDongTai.log（自己电脑上的版本写在同目录 Downloads 里）
+    /// 只在出问题时写日志：系统标准的 ~/Library/Logs/启动台+/QiDongTai.log
     static var logURL: URL {
-        #if PERSONAL
-        let d = dir.appendingPathComponent("Downloads")
-        #else
         let d = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Logs/启动台+")
-        #endif
         return d.appendingPathComponent("QiDongTai.log")
     }
 

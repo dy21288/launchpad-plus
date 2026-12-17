@@ -3,7 +3,7 @@
 # 只支持 Apple 芯片的 Mac。这个版本的排列和设置存在系统标准位置（~/Library/Application Support/QiDongTai），不碰 PY
 # 用 .signing 里的固定证书签名：每一版系统都认得是同一个 App，别人更新后不用重新给权限；App 里的自动更新也只认这张证书签的
 # 用法：bash 打包分享.sh            只打包
-#       bash 打包分享.sh public     打包 + 推送到公开仓库并发布到 Releases，旧版本都保留（private = 私有仓库；要先 gh auth login）
+#       bash 打包分享.sh public     打包 + 推送到公开仓库并发布到 Releases，旧版本由 Claude 核对完再删（private = 私有仓库；要先 gh auth login）
 #                                   发布页上放两个文件：安装包 .dmg（第一次装用）、压缩包 .tar.xz（装着的启动台+ 自动更新时下的）
 set -e
 cd "$(dirname "$0")"
