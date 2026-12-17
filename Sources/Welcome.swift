@@ -115,8 +115,7 @@ enum TourFeature {
     func isOn(_ d: SettingsData) -> Bool {
         switch self {
         case .launchpad: return d.replaceSystem
-        case .search: return d.spotlightOn
-        case .clips: return true
+        case .search, .clips: return true
         case .shot: return d.shotOn
         case .ask: return d.askOn
         case .switcher: return d.switcherOn
@@ -810,12 +809,12 @@ struct WelcomeView: View {
         return min(230, ceil(widest) + 2)
     }
 
-    /// 键帽上写什么：快捷键按设置里的写；在别的功能页上提到的快捷键，那个功能关着就不写（比如搜索关了，启动台那页不写搜索快捷键）
+    /// 键帽上写什么：快捷键按设置里的写；在别的功能页上提到的快捷键，那个功能关着就不写（搜索、最近拷贝一直开着）
     private func chips(_ keys: [TourKey], on page: TourFeature) -> [String] {
         let d = settings.data
         return keys.compactMap { k in
             switch k {
-            case .search: return page == .search || d.spotlightOn ? hk : nil
+            case .search: return hk
             case .clip: return page == .clips || d.clipHotOn ? clipHK : nil
             case .shot: return page == .shot || d.shotOn ? shotHK : nil
             case .pinch: return Welcome.pinch

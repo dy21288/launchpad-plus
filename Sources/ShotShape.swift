@@ -27,24 +27,47 @@ enum ShotShape: Equatable {
 
     // MARK: - 单点拖：框
 
-    /// 单点按下拖（鼠标、触控板按下去拖、触摸屏单指）：从左上往右下差不多直着拖过去 = 框，两个角是起点和松手的地方。
-    /// 往别的方向拖（往左、往上）、拖成一条扁线 = 箭头；手抖、蹭一下、到头微调一下都不算拐弯；
-    /// 路线明显拐了弯（偏出去超过直线长的 15%）、拖过头又勾回来一截也不是框。不是框返回 nil（交给 recognize 认成箭头这些）。坐标往上为正（和屏幕一样）
-    static func box(_ raw: [CGPoint]) -> CGRect? {
+    /// 单点按下拖（鼠标、触控板按下去拖、触摸屏单指）：从左上往右下拖过去 = 框，两个角是起点和指针现在的地方。
+    /// 往别的方向拖（往左、往上）、拖成一条扁线 = 箭头。路线偏出去超过直线长的 25% 才算拐弯，不是框。
+    /// 已经拖成框再往回收（调大小）还是框；held = 拖成框后停过一下：之后怎么调都是框，收到多小、拖到另一边都算。
+    /// 不是框返回 nil（交给 recognize 认成箭头这些）。坐标往上为正（和屏幕一样）
+    static func box(_ raw: [CGPoint], held: Bool = false) -> CGRect? {
         guard let a = raw.first, let b = raw.last else { return nil }
-        let w = b.x - a.x, h = a.y - b.y   // 往右、往下拖了多少
-        guard w >= 10, h >= 10 else { return nil }
-        let pts = steady(raw)
-        let chord = dist(a, b)
-        guard chord >= 6 else { return nil }
-        // 偏离起点到终点连线的最大距离：直着拖的框只会因为手抖偏一点点
+        let r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+        if held { return r }
+        if straightBox(raw) { return r }
+        // 调大小：第一次往回收之前的那一段是框，现在还在起点的右下方（收小了再拖大也算）
+        guard b.x - a.x >= 4, a.y - b.y >= 4, let k = firstTurn(raw), dist(raw[k], a) >= 20 else { return nil }
+        return straightBox(Array(raw[0...k])) ? r : nil
+    }
+
+    /// 从左上往右下差不多直着拖过去
+    private static func straightBox(_ raw: [CGPoint]) -> Bool {
+        guard let a = raw.first, let b = raw.last, b.x - a.x >= 10, a.y - b.y >= 10 else { return false }
+        let pts = steady(raw), chord = dist(a, b)
         let dev = pts.reduce(0) { max($0, distToSegment($1, a, b)) }
-        guard dev <= max(10, chord * 0.15) else { return nil }
-        // 中途往回拐、拖过头又勾回来一截（手画箭头头的样子）也不是框
-        guard length(pts) <= chord * 1.35 + 24 else { return nil }
-        let far = pts.reduce(0) { max($0, dist($1, a)) }
-        guard far - chord <= max(14, chord * 0.08) else { return nil }
-        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: w, height: h)
+        return dev <= max(10, chord * 0.25) && length(pts) <= chord * 1.35 + 24
+    }
+
+    /// 第一次往回收（离起点比最远时近了 4 点以上）之前，最远的是第几个点；一直没往回收是 nil
+    private static func firstTurn(_ raw: [CGPoint]) -> Int? {
+        guard let a = raw.first else { return nil }
+        var far = 0, farD: CGFloat = 0
+        for (i, p) in raw.enumerated() {
+            let d = dist(p, a)
+            if d > farD { farD = d; far = i } else if farD - d > 4 { return far }
+        }
+        return nil
+    }
+
+    /// 单点拖的这一笔是不是在来回搓：正在调框的大小时来回拖不算，一直搓回起点附近的才算
+    static func isPointerScribble(_ raw: [CGPoint], held: Bool) -> Bool {
+        if held { return false }
+        if box(raw) != nil, let a = raw.first, let k = firstTurn(raw) {
+            let far = dist(raw[k], a)
+            guard raw[k...].contains(where: { dist($0, a) <= far * 0.35 }) else { return false }
+        }
+        return isScribble(Array(raw.suffix(700)))
     }
 
     // MARK: - 认

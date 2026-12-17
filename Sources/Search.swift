@@ -1150,7 +1150,6 @@ struct SearchSettingsSections: View {
     private func row(_ k: SpotKind) -> some View {
         Toggle(isOn: binding(k)) { Label(k.title, systemImage: k.symbol) }
             .help(k.note)
-            .disabled(!settings.data.spotlightOn)
     }
 
     /// App 里的内容：开关；缺权限时开关前面有「去允许」
@@ -1167,7 +1166,6 @@ struct SearchSettingsSections: View {
             Label(k.title, systemImage: k.symbol)
         }
         .help(k.note)
-        .disabled(!settings.data.spotlightOn)
     }
 
     /// 点一下只选这行；按住 ⌘ 点加选 / 取消；按住 ⇧ 点连选一段。点了这个列表，另一个列表的选中清掉

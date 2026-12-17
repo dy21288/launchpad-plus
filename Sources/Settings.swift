@@ -10,7 +10,6 @@ struct SettingsData: Codable, Equatable {
     var didTakeOver = false      // 第一次运行时已经问过、替换过
     var switcherOn = true        // 代替系统的 ⌘Tab
     var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口
-    var spotlightOn = true       // 快捷键打开启动台+ 搜索（默认 ⌘空格，代替系统聚焦）
     var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
     var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
@@ -51,7 +50,6 @@ struct SettingsData: Codable, Equatable {
         didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
         switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
         switcherPreview = try c.decodeIfPresent(Bool.self, forKey: .switcherPreview) ?? def.switcherPreview
-        spotlightOn = try c.decodeIfPresent(Bool.self, forKey: .spotlightOn) ?? def.spotlightOn
         keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
         keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
         // 以前只有「大写锁定键换成…」一项：搬进改键列表
@@ -779,21 +777,18 @@ struct SettingsPaneView: View {
                 Text(L("排列与备份", "Layout & Backup", "Disposición y copia", "الترتيب والنسخ الاحتياطي"))
             }
         case .search:
-            // 最上面打开搜索的快捷键（⌘空格）；下面「问 AI」一组（开关、用什么问）；再下面是搜索结果里显示什么
+            // 最上面打开搜索的快捷键（⌘空格，搜索一直开着，没有开关）；下面「问 AI」一组（开关、用什么问）；再下面是搜索结果里显示什么
             Section {
-                Toggle(isOn: $settings.data.spotlightOn) {
+                LabeledContent {
+                    HotKeyRecorder(settings: settings, controller: controller)
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("打开搜索", "Open search", "Abrir búsqueda", "فتح البحث"))
-                        Text(L("App、文件、系统设置、网页，一个框都能搜", "Search apps, files, System Settings and the web from one field", "Busca apps, archivos, Ajustes del Sistema y la web desde un solo campo", "ابحث في التطبيقات والملفات وإعدادات النظام والويب من حقل واحد"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                        if SiriAI.available && settings.data.spotlightOn && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
+                        if SiriAI.available && HotKeyText.isDefault(settings.data.hotKeyCode, settings.data.hotKeyMods) {
                             Text(L("在启动台里双指下拉，换成 Siri AI", "In Launchpad, swipe down with two fingers for Siri AI", "En Launchpad, desliza dos dedos hacia abajo para usar Siri AI", "داخل \u{2066}Launchpad\u{2069}، اسحب بإصبعين للأسفل لاستخدام \u{2066}Siri AI\u{2069}"))
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                }
-                if settings.data.spotlightOn {
-                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) { HotKeyRecorder(settings: settings, controller: controller) }
                 }
             }
             AskSettings(settings: settings)
@@ -869,7 +864,7 @@ enum Permissions {
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {
             list.append(Item(name: p.name, why: p.why, ok: { p.ok }, fix: { p.request() },
-                             needed: { AppSettings.shared.data.spotlightOn && SpotKind.contentKinds.contains { $0.permission == p && $0.isOn } }))
+                             needed: { SpotKind.contentKinds.contains { $0.permission == p && $0.isOn } }))
         }
         return list
     }()

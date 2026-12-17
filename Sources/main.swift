@@ -3773,27 +3773,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         let d = settings.data
         KeyTap.shared.hotCode = Int64(d.hotKeyCode)
         KeyTap.shared.hotFlags = HotKeyText.cgFlags(d.hotKeyMods)
-        KeyTap.shared.onCmdSpace = d.spotlightOn ? { [weak self] in self?.showSpotlight() } : nil
+        KeyTap.shared.onCmdSpace = { [weak self] in self?.showSpotlight() }
         syncMenuKeys()
-        if d.spotlightOn { KeyTap.shared.ensure() }
-        if d.spotlightOn {
-            // 用的是 ⌘空格 才关掉系统聚焦的 ⌘空格；换成别的键就把 ⌘空格 还给聚焦
-            Switcher.symbolic(64, !HotKeyText.isDefault(d.hotKeyCode, d.hotKeyMods))
-            if !registerSpaceKey() {
-                Switcher.symbolic(64, true)
-                Store.log("⌘空格 注册失败，已还给系统聚焦")
-            }
-            // 点进远程 / 虚拟机后 ⌘空格 交给那边：备用快捷键先撤掉（不然照样被这边截走），出来再装回
-            KeyTap.shared.onRemoteChange["spotlight"] = { [weak self] inRemote in
-                guard let self, self.settings.data.spotlightOn else { return }
-                if inRemote { HotKeys.unregister(130) } else { self.registerSpaceKey() }
-            }
-            if KeyTap.shared.remoteEngaged { HotKeys.unregister(130) }
-        } else {
-            KeyTap.shared.onRemoteChange["spotlight"] = nil
-            HotKeys.unregister(130)
+        KeyTap.shared.ensure()
+        // 用的是 ⌘空格 才关掉系统聚焦的 ⌘空格；换成别的键就把 ⌘空格 还给聚焦
+        Switcher.symbolic(64, !HotKeyText.isDefault(d.hotKeyCode, d.hotKeyMods))
+        if !registerSpaceKey() {
             Switcher.symbolic(64, true)
+            Store.log("⌘空格 注册失败，已还给系统聚焦")
         }
+        // 点进远程 / 虚拟机后 ⌘空格 交给那边：备用快捷键先撤掉（不然照样被这边截走），出来再装回
+        KeyTap.shared.onRemoteChange["spotlight"] = { [weak self] inRemote in
+            guard let self else { return }
+            if inRemote { HotKeys.unregister(130) } else { self.registerSpaceKey() }
+        }
+        if KeyTap.shared.remoteEngaged { HotKeys.unregister(130) }
     }
 
     /// 备用的 ⌘空格 快捷键：底层接不到时（没开辅助功能、正在输密码）靠它
@@ -4168,9 +4162,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         applyMenuIcon()
         applyGesture()
         applySwitcher()
-        if old == nil || old!.spotlightOn != d.spotlightOn || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
+        if old == nil || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applySpotlight() }
         // 几个快捷键设成同一个时谁让谁，要看另外几个功能开没开：开关变了也重算
-        let gates = old == nil || old!.spotlightOn != d.spotlightOn || old!.clipHotOn != d.clipHotOn
+        let gates = old == nil || old!.clipHotOn != d.clipHotOn
         if gates || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
         if gates || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
@@ -4356,7 +4350,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 菜单里「搜索」「截图」旁边标上启动台+ 自己现在的快捷键（功能关着就不标）
     private func syncMenuKeys() {
         let d = settings.data
-        if let it = searchMenuItem { setMenuKey(it, on: d.spotlightOn, code: d.hotKeyCode, mods: d.hotKeyMods) }
+        if let it = searchMenuItem { setMenuKey(it, on: true, code: d.hotKeyCode, mods: d.hotKeyMods) }
         if let it = shotMenuItem { setMenuKey(it, on: d.shotOn, code: d.shotHotCode, mods: d.shotHotMods) }
     }
 
@@ -4922,9 +4916,9 @@ final class WizardWindow: NSWindow {
 
 /// 快捷键真的在用吗：功能开着，而且没和排在前面、开着的功能设成同一个键（搜索 > 最近拷贝 > 截图）
 extension SettingsData {
-    var clipKeyLive: Bool { clipHotOn && !(spotlightOn && clipHotCode == hotKeyCode && clipHotMods == hotKeyMods) }
+    var clipKeyLive: Bool { clipHotOn && !(clipHotCode == hotKeyCode && clipHotMods == hotKeyMods) }
     var shotKeyLive: Bool {
-        shotOn && !(spotlightOn && shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
+        shotOn && !(shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
             && !(clipKeyLive && shotHotCode == clipHotCode && shotHotMods == clipHotMods)
     }
 }
