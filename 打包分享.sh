@@ -22,8 +22,8 @@ rm -rf "$WORK"
 mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/zh-Hans.lproj" "$OUT/Contents/Resources/en.lproj" "$OUT/Contents/Resources/es.lproj" "$OUT/Contents/Resources/ar.lproj" "$STAGE/.background"
 
 echo "🔨 正在编译 $NAME $VER（Apple 芯片，大约半分钟）……"
-xcrun clang -O -c -target arm64-apple-macos27.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$WORK/SiriGlass.o"   # Siri AI 的系统玻璃配方
-xcrun swiftc -O -swift-version 5 -target arm64-apple-macos27.0 -sdk "$(xcrun --show-sdk-path)" \
+xcrun clang -O -c -target arm64-apple-macos26.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$WORK/SiriGlass.o"   # Siri AI 的系统玻璃配方
+xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -sdk "$(xcrun --show-sdk-path)" \
     -import-objc-header Sources/SiriGlass.h Sources/*.swift "$WORK/SiriGlass.o" -o "$OUT/Contents/MacOS/QiDongTai"
 cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
 cp Info.plist "$OUT/Contents/Info.plist"
@@ -183,7 +183,7 @@ cd "$SRC"
 git add -A
 git -c user.name="$LOGIN" -c user.email="$UID_NUM+$LOGIN@users.noreply.github.com" \
     commit -q -m "启动台+ $VER" || echo "源代码没有变化"
-DESC="启动台+ · Launchpad+ — 把启动台带回 Mac，带 ⌘Tab 切换和 ⌘空格 搜索 · Launchpad, ⌘Tab and ⌘Space search for macOS 27+ (Apple silicon)"
+DESC="启动台+ · Launchpad+ — 把启动台带回 Mac，带 ⌘Tab 切换和 ⌘空格 搜索 · Launchpad, ⌘Tab and ⌘Space search for macOS 26+ (Apple silicon)"
 if [ "$CREATE" = 1 ]; then
     gh repo create "$REPO" "--$VIS" --source . --push --description "$DESC"
 else

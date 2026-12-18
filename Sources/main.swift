@@ -516,7 +516,8 @@ final class PagerView: NSView {
 }
 
 /// Siri AI：27.2 起系统的聚焦换成了它（系统 App「Siri AI」，平时按 ⌘空格 叫出来）。
-/// ⌘空格 归启动台+ 时，由这里替你按一下系统的 ⌘空格 把它叫出来；要问的话先放进去再回车
+/// ⌘空格 归启动台+ 时，由这里替你按一下系统的 ⌘空格 把它叫出来；要问的话先放进去再回车。
+/// macOS 26 没有它（available 是 false）：双指下拉叫普通 Siri
 enum SiriAI {
     static let path = "/System/Applications/Siri AI.app"
     static let available = FileManager.default.fileExists(atPath: path)

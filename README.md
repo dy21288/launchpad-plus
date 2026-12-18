@@ -5,7 +5,7 @@
 <h1 align="center">启动台+ · Launchpad+</h1>
 
 <p align="center">
-  macOS 27+ · Apple silicon · Free<br>
+  macOS 26+ · Apple silicon · Free<br>
   <a href="../../releases/latest"><b>⬇︎ 下载 · Download</b></a>
 </p>
 

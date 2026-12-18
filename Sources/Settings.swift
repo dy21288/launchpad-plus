@@ -1220,7 +1220,7 @@ struct AboutSections: View {
             }
             .padding(.vertical, 6)
             LabeledContent(L("系统要求", "Requirements", "Requisitos", "المتطلبات"),
-                           value: L("macOS 27 或更高版本", "macOS 27 or later", "macOS 27 o posterior", "\u{2066}macOS 27\u{2069} أو أحدث"))
+                           value: L("macOS 26 或更高版本", "macOS 26 or later", "macOS 26 o posterior", "\u{2066}macOS 26\u{2069} أو أحدث"))
             LabeledContent {
                 Text(L("MacBook Air（M1，8GB）", "MacBook Air (M1, 8 GB)", "MacBook Air (M1, 8 GB)", "\u{2066}MacBook Air\u{2069} (\u{2066}M1\u{2069}، 8 جيجابايت)"))
             } label: {

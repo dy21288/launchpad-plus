@@ -50,7 +50,7 @@ struct LauncherView: View {
 }
 
 /// Siri AI 自己用的系统玻璃（苹果的配方原样拿来，SiriGlass.c 里调出来，不自己调色）：
-/// 和 Siri AI 的面板、输入条在同一张壁纸上逐像素对过，差 1 级以内。系统里找不到这套配方时用普通系统玻璃
+/// 和 Siri AI 的面板、输入条在同一张壁纸上逐像素对过，差 1 级以内。系统里找不到这套配方时（macOS 26 就没有）用普通系统玻璃
 enum SiriGlass {
     /// Siri AI「应用程序」那块面板：启动台背景、打开的文件夹、搜索结果列表、最近拷贝
     static let panel = make("searchResults")
