@@ -362,9 +362,10 @@ enum ShotShape: Equatable {
             func at(_ p: CGPoint, _ along: CGFloat, _ side: CGFloat) -> CGPoint {
                 CGPoint(x: p.x + u.x * along + n.x * side, y: p.y + u.y * along + n.y * side)
             }
-            // 杆子跟着线走，一直伸进箭头里面一点；箭头尖朝着最后那一段的方向
+            // 杆子跟着线走，一直伸进箭头里面一点；箭头尖朝着最后那一段的方向。
+            // 填色的形状外面还会描 1 点的边，杆子先少 1 点，描完和圈、框、画的线一样粗，松手时不会突然变粗
             let shaft = ShotShape.inkPath(ShotShape.prefix(v, upTo: len - h * 0.8))
-                .copy(strokingWithWidth: w, lineCap: .round, lineJoin: .round, miterLimit: 10)
+                .copy(strokingWithWidth: max(1, w - 1), lineCap: .round, lineJoin: .round, miterLimit: 10)
             let head = CGMutablePath()
             head.move(to: tip)
             head.addLine(to: at(base, -h * 0.1, hw))

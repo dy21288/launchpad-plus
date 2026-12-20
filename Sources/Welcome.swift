@@ -701,7 +701,7 @@ struct WelcomeView: View {
         .transition(.opacity)
     }
 
-    /// 翻到第 p 页（继续、上一步、欢迎页的格子、下面的小圆点都走这里）。第一次打开：翻到权限页或赞助页时接管
+    /// 翻到第 p 页（继续、上一步、欢迎页的格子都走这里）。第一次打开：翻到权限页或赞助页时接管
     private func go(_ p: Int) {
         let p = max(0, min(p, steps.count - 1))
         if firstRun && updated == nil && !chose && (steps[p] == .permissions || steps[p] == .sponsor) {
@@ -985,7 +985,7 @@ struct WelcomeView: View {
         }
     }
 
-    // MARK: 按钮：左边上一步（第 1 页没有），中间小圆点（点了翻到那页），右边继续
+    // MARK: 按钮：左边上一步（第 1 页没有），右边继续
 
     private var buttons: some View {
         HStack(spacing: 10) {
@@ -1005,20 +1005,6 @@ struct WelcomeView: View {
             }
         }
         .controlSize(.large)
-        .overlay { dots }
-    }
-
-    private var dots: some View {
-        HStack(spacing: 7) {
-            ForEach(0..<steps.count, id: \.self) { i in
-                Capsule()
-                    .fill(Color.primary.opacity(i == page ? 0.5 : 0.17))
-                    .frame(width: i == page ? 18 : 7, height: 7)
-                    .padding(4)
-                    .contentShape(Rectangle())
-                    .onTapGesture { go(i) }
-            }
-        }
     }
 }
 
