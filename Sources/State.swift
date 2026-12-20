@@ -229,21 +229,23 @@ enum SpotRow: Identifiable {
 
 /// 在启动台里 ⌘V 时剪贴板里的文件、图片。只看有几个、叫什么，不读内容：多大、什么格式、收不收由 AI 自己定（2026-12-16 我定的）
 struct PastedFiles {
+    let stamp: Int      // 那一刻剪贴板的编号：之后又拷了别的就不替人贴进 AI
     let title: String
     let icon: NSImage
 
     /// nil = 拷的不是文件、也不是图片（照常当文字粘贴）
     static func read(_ pb: NSPasteboard = .general) -> PastedFiles? {
+        let stamp = pb.changeCount
         let urls = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .fileURL).flatMap { URL(string: $0) } }
             .map { ($0 as NSURL).filePathURL ?? $0 }   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有文件名
         if let first = urls.first {
             let n = urls.count, name = FileManager.default.displayName(atPath: first.path)
-            return PastedFiles(title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
+            return PastedFiles(stamp: stamp, title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
                                icon: n == 1 ? NSWorkspace.shared.icon(forFile: first.path) : NSWorkspace.shared.icon(forFiles: urls.map(\.path)) ?? NSWorkspace.shared.icon(forFile: first.path))
         }
         // 图片本身（截图、网页里拷的图）。Word、表格里拷的字也会带一张图：有字就当文字
         guard pb.availableType(from: [.string]) == nil, NSImage.canInit(with: pb), let img = NSImage(pasteboard: pb) else { return nil }
-        return PastedFiles(title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img)
+        return PastedFiles(stamp: stamp, title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img)
     }
 }
 
@@ -816,7 +818,7 @@ final class LauncherState: ObservableObject {
         LayoutStore.save(pages: pages, ghosts: ghosts, fresh: fresh, mtimes: mtimes)
     }
 
-    // MARK: 备份：排列 + 设置（代替系统的开关、快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏……）
+    // MARK: 备份：排列 + 设置（快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏……）
     // 只有手动备份：用户自己点「备份排列和设置…」存到想放的地方；恢复时按 App 的身份认，还没装的装好后回原位
 
     /// 写一份备份：每个 App 记路径、身份（Bundle ID）和名字，换电脑、App 挪了位置也认得出来；设置一起写进去
@@ -2433,17 +2435,17 @@ final class LauncherState: ObservableObject {
         guard let idx = i ?? askPick, askChoices.indices.contains(idx) else { return }
         let c = askChoices[idx]
         if makeDefault { settings.data.askApp = c.id }
-        if pasted != nil { openPasted(c.id); return }
+        if let pasted { openPasted(pasted, c.id); return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, AppSettings.shared.data.askOn else { return }
         host?.hide(.launch, deactivate: false)
         AskAI.shared.ask(q, via: c.id)
     }
 
-    /// 粘贴的文件、图片：只打开挑的 AI，人在里面自己 ⌘V
-    private func openPasted(_ id: String) {
+    /// 粘贴的文件、图片：打开挑的 AI，输入框好了替人贴一次，不发送
+    private func openPasted(_ p: PastedFiles, _ id: String) {
         host?.hide(.launch, deactivate: false)
-        AskAI.shared.openOnly(id)
+        AskAI.shared.ask(copied: p.stamp, via: id)
     }
 
     /// ⌘C 能拷的：文件、App（拷文件本身，和访达一样）、算式和换算的结果、网址
@@ -2558,8 +2560,8 @@ final class LauncherState: ObservableObject {
         case .ask(let q):
             if makeDefault || reveal { settings.data.askFirst = true }
             askAI(q)
-        case .paste:
-            if askChoices.indices.contains(askDefaultIndex) { openPasted(askChoices[askDefaultIndex].id) }
+        case .paste(let p):
+            if askChoices.indices.contains(askDefaultIndex) { openPasted(p, askChoices[askDefaultIndex].id) }
         case .content(let h):
             contentActivate(h, alt: reveal)
         }

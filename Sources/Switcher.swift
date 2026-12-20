@@ -13,7 +13,7 @@ struct SwitchItem: Identifiable {
     let name: String
     let icon: NSImage
     var badge: String?
-    var noWindow = false   // 还在运行、但一个窗口都没有（设置里打开「显示没有窗口的 App」才会列出来）
+    var noWindow = false   // 还在运行、但一个窗口都没有：照样列出来，切过去时请它开一个窗口
 }
 
 final class SwitcherModel: ObservableObject {
@@ -434,13 +434,11 @@ final class Switcher {
     }
 
     private func buildItems() -> [SwitchItem] {
-        // 平时只列有窗口的 App：后台跑着、没有窗口的（比如 Python、关掉窗口的终端 / Chrome / Claude）不出现；
-        // 设置里打开了「显示没有窗口的 App」，就和系统的 ⌘Tab 一样，开着的都列出来。
+        // 和系统的 ⌘Tab 一样，开着的都列出来，没有窗口的也在（2026-12-20 我定的：不用切进去，选中按 Q 就能退；切过去会开一个窗口）。
         // 启动台+ 自己什么时候都不出现，设置窗口开着也一样（runningRegular 里已经去掉了）
         let running = Self.runningRegular()
         let withWindows = takePrefetched() ?? Self.appsWithWindows(running)
-        let all = AppSettings.shared.data.switcherNoWindow
-        var apps = running.filter { all || withWindows.contains($0.processIdentifier) }
+        var apps = running
         let rank = Dictionary(mru.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         apps.sort { (rank[$0.processIdentifier] ?? Int.max) < (rank[$1.processIdentifier] ?? Int.max) }
         return apps.map { a in

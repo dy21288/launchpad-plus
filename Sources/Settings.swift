@@ -1,4 +1,4 @@
-// 设置：只留必须由人决定的几项：要不要代替系统自带的启动台 / ⌘空格 / ⌘Tab、键盘映射、登录时打开、排列
+// 设置：只留必须由人决定的几项：快捷键、⌘Tab 窗口预览和平滑滚动要不要、键盘映射、登录时打开、排列
 import AppKit
 import SwiftUI
 import Carbon
@@ -6,11 +6,8 @@ import ServiceManagement
 import CoreImage
 
 struct SettingsData: Codable, Equatable {
-    var replaceSystem = true     // 代替系统启动台：程序坞图标换成自己，接管捏合 / 张开手势
-    var didTakeOver = false      // 第一次运行时已经问过、替换过
-    var switcherOn = true        // 代替系统的 ⌘Tab
-    var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口
-    var switcherNoWindow = false // ⌘Tab 里也列出还在运行、但一个窗口都没有的 App（访达、关掉了窗口的 App）；默认关 = 只列有窗口的
+    var didTakeOver = false      // 欢迎页走过、已经接管过系统启动台（程序坞图标、捏合 / 张开手势）。启动台一直开着，没有开关（2026-12-20 我定的）
+    var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口（⌘Tab 本身一直开着，没有开关，2026-12-20 我定的）
     var smoothScroll = true      // 鼠标平滑滚动：滚轮缓起、缓停地滚，触控板不动（有开关、默认开是 Claude 定的）。不认游戏，小字里注明玩的时候自己关（2026-12-20 我定的）
     var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
@@ -29,7 +26,7 @@ struct SettingsData: Codable, Equatable {
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
     var clipHotMods = 2048       // 最近拷贝的快捷键：修饰键（Carbon 写法，2048 = ⌥）
     var askOn = true             // 问 AI（新装默认开，以前关着的人照旧关着）：搜索框里选「问 AI」、截图后点「问 ✦ AI」
-    var shotOn = true            // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块或点一个窗口，原地画框、箭头、圈、马赛克，好了拷贝并存进「下载」里的「截图」文件夹
+    // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块或点一个窗口，原地画框、箭头、圈、马赛克，好了拷贝并存进「下载」里的「截图」文件夹。一直开着，没有开关，只有快捷键能改（2026-12-20 我定的）
     var shotHotCode = 21         // 截图的快捷键：按键（21 = 4）
     var shotHotMods = 768        // 截图的快捷键：修饰键（768 = ⇧⌘）
     var askApp = ""              // 问 AI 用本机哪个 AI App（App 的身份）；空 = 没挑过，自动用装了的第一个
@@ -48,11 +45,8 @@ struct SettingsData: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         let def = SettingsData()
-        replaceSystem = try c.decodeIfPresent(Bool.self, forKey: .replaceSystem) ?? def.replaceSystem
         didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
-        switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
         switcherPreview = try c.decodeIfPresent(Bool.self, forKey: .switcherPreview) ?? def.switcherPreview
-        switcherNoWindow = try c.decodeIfPresent(Bool.self, forKey: .switcherNoWindow) ?? def.switcherNoWindow
         smoothScroll = try c.decodeIfPresent(Bool.self, forKey: .smoothScroll) ?? def.smoothScroll
         keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
         keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
@@ -83,7 +77,6 @@ struct SettingsData: Codable, Equatable {
         askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? def.askFirst
         askApp = try c.decodeIfPresent(String.self, forKey: .askApp) ?? def.askApp
         if askApp == "api" { askApp = "" }   // 以前指定用 API 小窗的：小窗已经没有了，改成自动
-        shotOn = try c.decodeIfPresent(Bool.self, forKey: .shotOn) ?? def.shotOn
         shotHotCode = try c.decodeIfPresent(Int.self, forKey: .shotHotCode) ?? def.shotHotCode
         shotHotMods = try c.decodeIfPresent(Int.self, forKey: .shotHotMods) ?? def.shotHotMods
         // 以前能自己选几列几行：比 7×5 多的算「更多」
@@ -683,13 +676,6 @@ struct SettingsPaneView: View {
         switch p {
         case .general:
             Section {
-                Toggle(isOn: $settings.data.replaceSystem) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("启动台", "Launchpad"))
-                        Text(L("拇指和三四指合拢，或点程序坞图标打开", "Pinch with your thumb and three or four fingers, or click the Dock icon", "Pellizca con el pulgar y tres o cuatro dedos, o haz clic en el icono del Dock", "ضمّ الإبهام وثلاثة أو أربعة أصابع، أو انقر أيقونة \u{2066}Dock\u{2069}"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
                 LabeledContent {
                     HotKeyRecorder(settings: settings, controller: controller, code: \.clipHotCode, mods: \.clipHotMods, defCode: 9, defMods: optionKey)
                 } label: {
@@ -699,39 +685,20 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Toggle(isOn: $settings.data.shotOn) {
+                LabeledContent {
+                    HotKeyRecorder(settings: settings, controller: controller, code: \.shotHotCode, mods: \.shotHotMods, defCode: 21, defMods: shiftKey | cmdKey)
+                } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("截图", "Screenshot", "Captura de pantalla", "لقطة الشاشة"))
                         Text(L("框一块或点一个窗口，画好按回车就拷贝", "Drag an area or click a window, mark it up, then press Return to copy", "Arrastra una zona o haz clic en una ventana, dibuja encima y pulsa Retorno para copiar", "اسحب منطقة أو انقر نافذة، ثم ارسم عليها واضغط رجوع للنسخ"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if settings.data.shotOn {
-                    LabeledContent(L("快捷键", "Shortcut", "Atajo", "الاختصار")) {
-                        HotKeyRecorder(settings: settings, controller: controller, code: \.shotHotCode, mods: \.shotHotMods, defCode: 21, defMods: shiftKey | cmdKey)
-                    }
-                }
-                Toggle(isOn: $settings.data.switcherOn) {
+                Toggle(isOn: $settings.data.switcherPreview) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L("⌘Tab 切换 App", "⌘Tab app switcher", "Selector de apps ⌘Tab", "مبدّل التطبيقات \u{2066}⌘Tab\u{2069}"))
-                        Text(L("按住 ⌘ 连按 Tab 选 App，松开就切过去", "Hold ⌘ and press Tab to pick an app; release to switch", "Mantén ⌘ y pulsa Tab para elegir una app; suelta para cambiar", "اضغط \u{2066}⌘\u{2069} مع الاستمرار ثم \u{2066}Tab\u{2069} لاختيار تطبيق، وأفلت للانتقال"))
+                        Text(L("⌘Tab 窗口预览", "⌘Tab window previews", "Vista previa de ventanas en ⌘Tab", "معاينة النوافذ في \u{2066}⌘Tab\u{2069}"))
+                        Text(L("切换 App 时显示它开着哪些窗口，点哪个就去哪个", "While switching, see the selected app’s windows and click one to go to it", "Al cambiar, muestra las ventanas de la app elegida; haz clic en una para ir a ella", "أثناء التبديل تظهر نوافذ التطبيق المحدد؛ انقر إحداها للانتقال إليها"))
                             .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                if settings.data.switcherOn {
-                    Toggle(isOn: $settings.data.switcherPreview) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("窗口预览", "Window previews", "Vista previa de ventanas", "معاينة النوافذ"))
-                            Text(L("切换时显示选中的 App 开着哪些窗口，点哪个就去哪个", "While switching, see the selected app’s windows and click one to go to it", "Al cambiar, muestra las ventanas de la app elegida; haz clic en una para ir a ella", "أثناء التبديل تظهر نوافذ التطبيق المحدد؛ انقر إحداها للانتقال إليها"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $settings.data.switcherNoWindow) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("显示没有窗口的 App", "Show apps without windows", "Mostrar apps sin ventanas", "إظهار التطبيقات التي لا نوافذ لها"))
-                            Text(L("比如访达、关掉了窗口还在运行的 App；切过去会帮它打开一个窗口", "Like Finder, or apps still running with their windows closed. Switching to one opens a window for it", "Como Finder o las apps que siguen abiertas sin ventanas. Al cambiar a una, se le abre una ventana", "مثل \u{2066}Finder\u{2069} أو التطبيقات التي ما زالت تعمل بعد إغلاق نوافذها. عند الانتقال إلى أحدها تُفتح له نافذة"))
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
                     }
                 }
                 Toggle(isOn: $settings.data.smoothScroll) {
@@ -879,7 +846,7 @@ enum Permissions {
                          ok: { ClipboardHistory.needsPermission ? ClipboardHistory.readAllowed : nil },
                          fix: { _ = NSPasteboard.general.string(forType: .string); open(privacy + "?Privacy_Pasteboard") }, onMain: true))
         list.append(Item(name: L("录屏与系统录音", "Screen & System Audio Recording", "Grabación de pantalla y audio del sistema", "تسجيل الشاشة وصوت النظام"), why: L("截图和 ⌘Tab 的窗口预览要用它", "Used by screenshots and ⌘Tab window previews", "Lo usan las capturas y la vista previa de ventanas de ⌘Tab", "تستخدمه لقطات الشاشة ومعاينة النوافذ في \u{2066}⌘Tab\u{2069}"),
-                         ok: { AppSettings.shared.data.shotOn || (AppSettings.shared.data.switcherOn && AppSettings.shared.data.switcherPreview) ? CGPreflightScreenCaptureAccess() : nil },
+                         ok: { CGPreflightScreenCaptureAccess() },
                          fix: { CGRequestScreenCaptureAccess(); open(privacy + "?Privacy_ScreenCapture") }))
         // 搜索苹果自带 App 的内容：完全磁盘访问（备忘录、信息、Safari）、通讯录、日历、提醒事项
         for p in ContentPermission.allCases {
@@ -954,16 +921,16 @@ enum Support {
     static let github = URL(string: "https://github.com/dy21288/launchpad-plus")!
     /// 小红书主页：填上才显示这一行
     static let rednote: (name: String, url: URL)? = ("DY", URL(string: "https://xhslink.com/o/tfHVjSbABg")!)
-    /// 数字币收 USDT：每个网络一个地址（选错网络转不过来）
-    static let wallets: [(network: String, address: String)] = [
-        ("TRON (TRC20)", "TTWJoriohELeJHr8bcDPHYn15HrZa3faCk"),
-        ("Arbitrum One", "0xceba66fbf73875ac80a166026228b574ca4e969d"),
+    /// 数字币：每个网络一个地址（选错网络转不过来），coins = 这个地址收哪几种
+    static let wallets: [(network: String, coins: String, address: String)] = [
+        ("TRON (TRC20)", "USDT", "TTWJoriohELeJHr8bcDPHYn15HrZa3faCk"),
+        ("Arbitrum One", "USDT / USDC", "0xceba66fbf73875ac80a166026228b574ca4e969d"),
     ]
     /// 法币：人民币用微信赞赏码（打开微信扫一扫）。这种码只有微信画得出来，所以直接放图：App 里的 Resources/wechat.png
     static let wechatCode: NSImage? = Bundle.main.url(forResource: "wechat", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
     /// 数字币、法币各有哪些收款码：以后加新的，往对应那组里加一条就行（一组有几个时，点哪个只显示哪个）
     static var crypto: [PayCode] {
-        wallets.map { PayCode(name: $0.network, text: $0.address, title: "USDT · \($0.network)", address: $0.address) }
+        wallets.map { PayCode(name: $0.network, text: $0.address, title: "\($0.coins) · \($0.network)", address: $0.address) }
     }
     static var fiat: [PayCode] {
         [PayCode(name: L("微信赞赏码", "WeChat Reward Code", "Código de recompensa de WeChat", "رمز مكافأة WeChat"), image: wechatCode,
@@ -1028,6 +995,8 @@ final class Sponsors: ObservableObject {
     static let medals = ["🥇", "🥈", "🥉"]
     @Published private(set) var list: [Person] = []
     private static let api = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus-sponsors/contents/sponsors.json")!
+    /// 上面那个地址不登录每小时只让问 60 次，按网络出口算，用 VPN 的好多人合着用，会用完：换这个读（最多慢 5 分钟，限制宽得多）
+    private static let spare = URL(string: "https://raw.githubusercontent.com/dy21288/launchpad-plus-sponsors/main/sponsors.json")!
     private static let cacheKey = "sponsors.cache"
     private static let every: TimeInterval = 300
     private var asked: Date?
@@ -1039,7 +1008,11 @@ final class Sponsors: ObservableObject {
     func refresh() {
         if let asked, -asked.timeIntervalSinceNow < Self.every { return }
         asked = Date()
-        var r = URLRequest(url: Self.api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        ask(Self.api, orElse: Self.spare)
+    }
+
+    private func ask(_ url: URL, orElse spare: URL?) {
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         r.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
         r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: r) { data, resp, _ in
@@ -1047,7 +1020,8 @@ final class Sponsors: ObservableObject {
             let got = code == 200 ? data.flatMap(Self.parse) : nil
             DispatchQueue.main.async {
                 if let got, let data { self.use(got, data) }
-                if code == nil { self.asked = nil }   // 没联网：下次打开再看，不用等 5 分钟
+                else if let spare { self.ask(spare, orElse: nil) }
+                else if code == nil { self.asked = nil }   // 没联网：下次打开再看，不用等 5 分钟
             }
         }.resume()
     }
@@ -1108,7 +1082,7 @@ struct SponsorWays: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            row(0, "bitcoinsign.circle.fill", .orange, L("数字币", "Crypto", "Cripto", "العملات الرقمية"), "USDT · TRON · Arbitrum")
+            row(0, "bitcoinsign.circle.fill", .orange, L("数字币", "Crypto", "Cripto", "العملات الرقمية"), "USDT · USDC")
             if open == 0 { crypto.padding(.top, 4).padding(.bottom, 14) }
             Divider()
             row(1, "chineseyuanrenminbisign.circle.fill", .blue, L("法币", "Fiat", "Moneda fiat", "العملات الورقية"),

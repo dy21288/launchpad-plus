@@ -979,7 +979,7 @@ struct SpotRowView: View {
         case .ask:
             if let a = AskApp.effective { return L("在 \(a.name) 里问", "Ask in \(a.name)", "Preguntar en \(a.name)", "اسأل في \(a.name)") }
             return L("没找到 AI App，回车去设置里挑一个", "No AI app found. Press Return to choose one in Settings", "No hay apps de IA. Pulsa Retorno para elegir una en Ajustes", "لا يوجد تطبيق ذكاء. اضغط الرجوع لاختيار واحد في الإعدادات")
-        case .paste: return L("打开 AI 后，按 ⌘V 粘贴进去", "Open an AI, then press ⌘V to paste", "Abre una IA y pulsa ⌘V para pegar", "افتح ذكاءً ثم اضغط \u{2066}⌘V\u{2069} للصق")
+        case .paste: return L("打开 AI，自动贴进对话框", "Opens an AI and pastes it into the chat", "Abre una IA y lo pega en el chat", "يفتح ذكاءً ويلصقه في المحادثة")
         case .content(let h): return h.sub
         }
     }

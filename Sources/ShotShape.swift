@@ -27,24 +27,81 @@ enum ShotShape: Equatable {
 
     // MARK: - 单点拖：框
 
-    /// 单点按下拖（鼠标、触控板按下去拖、触摸屏单指）：从左上往右下差不多直着拖过去 = 框，两个角是起点和松手的地方。
-    /// 往别的方向拖（往左、往上）、拖成一条扁线 = 箭头；手抖、蹭一下、到头微调一下都不算拐弯；
-    /// 路线明显拐了弯（偏出去超过直线长的 15%）、拖过头又勾回来一截也不是框。不是框返回 nil（交给 recognize 认成箭头这些）。坐标往上为正（和屏幕一样）
-    static func box(_ raw: [CGPoint]) -> CGRect? {
+    /// 单点按下拖（鼠标、触控板按下去拖、触摸屏单指）：从左上往右下那条对角线 = 框，两个角是起点和指针现在的位置。
+    /// 沿着对角线推出去、推回来都还是框，来回多少次、多快都一样，推到哪就是多大（2026-12-20 我定的）。
+    /// 拉出去的路线、或者指针现在的位置偏离对角线 10%，就不是框：返回 nil，交给 recognize 认箭头、弯箭头、圈，isScribble 认打码。
+    /// 推拉时手晃出去一点（没到 20%）又回到对角线上的，框还回来。往别的方向拖（往左、往上）、拖成一条扁线也不是框。坐标往上为正（和屏幕一样）。
+    /// left = 刚才离开过：回到 8% 以内才算回来，正好在 10% 线上时不来回闪
+    static func box(_ raw: [CGPoint], left: Bool = false) -> CGRect? {
         guard let a = raw.first, let b = raw.last else { return nil }
-        let w = b.x - a.x, h = a.y - b.y   // 往右、往下拖了多少
-        guard w >= 10, h >= 10 else { return nil }
         let pts = steady(raw)
-        let chord = dist(a, b)
-        guard chord >= 6 else { return nil }
-        // 偏离起点到终点连线的最大距离：直着拖的框只会因为手抖偏一点点
-        let dev = pts.reduce(0) { max($0, distToSegment($1, a, b)) }
-        guard dev <= max(10, chord * 0.15) else { return nil }
-        // 中途往回拐、拖过头又勾回来一截（手画箭头头的样子）也不是框
-        guard length(pts) <= chord * 1.35 + 24 else { return nil }
-        let far = pts.reduce(0) { max($0, dist($1, a)) }
-        guard far - chord <= max(14, chord * 0.08) else { return nil }
-        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: w, height: h)
+        // 对角线 = 起点到去过的最远处
+        var far = a, farAt = 0, size: CGFloat = 0
+        for (i, p) in pts.enumerated() { let d = dist(p, a); if d > size { size = d; far = p; farAt = i } }
+        guard far.x - a.x >= 10, a.y - far.y >= 10 else { return nil }   // 往右、往下都拖开了
+        let u = unit(sub(far, a))
+        func side(_ p: CGPoint) -> CGFloat { (p.x - a.x) * u.y - (p.y - a.y) * u.x }
+        let near = max(10, size * 0.1), loose = max(14, size * 0.2)
+        guard abs(side(b)) <= near * (left ? 0.8 : 1) else { return nil }
+        // 拉出去的那一段：第一次到（差不多）最远处为止，后面的都是推拉
+        let out = pts.firstIndex { dist($0, a) >= size * 0.9 } ?? farAt
+        var lo: CGFloat = 0, hi: CGFloat = 0
+        for (i, p) in pts.enumerated() {
+            let v = side(p), along = (p.x - a.x) * u.x + (p.y - a.y) * u.y
+            guard abs(v) <= (i <= out ? near : loose), along >= -loose else { return nil }
+            lo = min(lo, v); hi = max(hi, v)
+        }
+        guard hi - lo <= max(16, size * 0.22) else { return nil }   // 去的时候偏一边、回来偏另一边：是细长的圈
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// 推拉了几下框、又拐弯去画别的：前面来回的那几道不要，从起点直着连到离开对角线的地方（cut），接着后面画的。没来回过的原样返回
+    static func unfold(_ pts: [CGPoint], cut: Int) -> [CGPoint] {
+        guard cut > 1, cut < pts.count, let a = pts.first else { return pts }
+        let before = steady(Array(pts[0...cut]))
+        guard length(before) > dist(a, pts[cut]) * 1.7 + 10 || scribbly(steady(pts)) else { return pts }
+        return [a] + pts[cut...]
+    }
+
+    /// 还在对角线上时怎么算打码：斜着来回是在推拉框，永远不算；只有横着、竖着细细一条的（搓一行字），又快、每一趟又够长才算搓。
+    /// 还有一路往前的波浪。离开了对角线就照 isScribble 认，只看离开以后的那一段
+    struct Scrub {
+        static let flat: CGFloat = 0.2         // 窄边不到长边的这么多 = 细细一条
+        static let quick: TimeInterval = 0.9   // 这么多秒里掉头 3 次才算搓；慢的是在调大小
+        static let swing: CGFloat = 0.2        // 每一趟至少有对角线的这么多（到头手抖、来回微调都很短，不算）
+        static let wave: TimeInterval = 1.5    // 波浪看久一点：调大小不会这么走
+        private var start: CGPoint?, far = CGPoint.zero
+        private var recent: [(p: CGPoint, t: TimeInterval)] = []
+
+        mutating func add(_ p: CGPoint, _ t: TimeInterval) {
+            if start == nil { start = p; far = p }
+            if let s = start, dist(p, s) > dist(far, s) { far = p }
+            recent.append((p, t))
+            if let i = recent.firstIndex(where: { $0.t >= t - Self.wave }), i > 0 { recent.removeFirst(i) }
+        }
+
+        /// 这一笔是横着、竖着细细一条
+        var strip: Bool {
+            guard let s = start else { return false }
+            let w = abs(far.x - s.x), h = abs(far.y - s.y)
+            return min(w, h) < max(w, h) * Self.flat
+        }
+
+        var on: Bool {
+            guard let t = recent.last?.t, let s = start else { return false }
+            if waves(steady(recent.map(\.p))) >= 3 { return true }
+            guard strip else { return false }
+            let u = unit(sub(far, s)), need = max(14, dist(far, s) * Self.swing)
+            // 沿着这一条来回了几趟：每次往回走够 need 才算一次掉头
+            var turns = 0, dir = 0, lo = CGFloat.infinity, hi = -CGFloat.infinity
+            for q in recent where q.t >= t - Self.quick {
+                let d = sub(q.p, s), v = d.x * u.x + d.y * u.y
+                lo = min(lo, v); hi = max(hi, v)
+                if dir >= 0, hi - v >= need { if dir > 0 { turns += 1 }; dir = -1; lo = v }
+                else if dir <= 0, v - lo >= need { if dir < 0 { turns += 1 }; dir = 1; hi = v }
+            }
+            return turns >= 3
+        }
     }
 
     // MARK: - 认

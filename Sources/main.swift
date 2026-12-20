@@ -920,7 +920,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         appliedData = settings.data
         ClipboardHistory.shared.start()
         // 每次启动都接管（退出时会还给系统）
-        if settings.data.replaceSystem && settings.data.didTakeOver { engage() }
+        if settings.data.didTakeOver { engage() }
         startGuard()
         startHeartbeat()
         // 被结束进程（不是正常退出）也要先把系统的还回去再退；卡住了退不掉就 6 秒后直接结束，由守护进程还给系统
@@ -970,11 +970,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                   a != NSRunningApplication.current, !SiriAI.bundleIDs.contains(a.bundleIdentifier ?? "") else { return }   // Siri 的浮窗不算
             self?.lastOtherApp = a
         }
-        // 第一次装好打开：出欢迎页（介绍 + 选哪些接管 + 权限），选完才接管；以后打开一律不弹页面
-        if settings.data.replaceSystem && !settings.data.didTakeOver && inApplications {
+        // 第一次装好打开：出欢迎页（介绍 + 权限），看完介绍才接管；以后打开一律不弹页面
+        if !settings.data.didTakeOver && inApplications {
             showWelcome(replay: false)
         } else {
-            lastReplace = settings.data.replaceSystem
             askLoginIfNeeded()
             askPermissionsIfNeeded()
             showWhatsNewIfUpdated()
@@ -1048,7 +1047,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 AskApp.dryRun = parts[1].hasPrefix("dry:")   // asksend:App身份|dry:/路径/图.png = 走到要贴就停
                 let arg = AskApp.dryRun ? String(parts[1].dropFirst(4)) : parts[1]
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    if arg.hasPrefix("text:") { AskApp.send(app, png: nil, text: String(arg.dropFirst(5))) }
+                    if arg == "copied" { AskApp.send(app, copied: NSPasteboard.general.changeCount) }   // asksend:App身份|copied = 像在启动台里粘贴了文件（贴剪贴板里现有的）
+                    else if arg.hasPrefix("text:") { AskApp.send(app, png: nil, text: String(arg.dropFirst(5))) }
                     else if let d = try? Data(contentsOf: URL(fileURLWithPath: arg)) { AskApp.send(app, png: d, text: nil) }
                 }
             case let t? where t.hasPrefix("key:"):   // key:49 = 在启动台+ 里按一下这个键（只排进启动台+ 自己的事件队列，不动真的键盘）
@@ -1312,7 +1312,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             return
         }
         KeyRemap.restore()
-        if settings.data.replaceSystem && settings.data.didTakeOver { disengage(restartDock: !poweringOff) }
+        if settings.data.didTakeOver { disengage(restartDock: !poweringOff) }
         tellGuard("q")   // 都还好了：守护进程再核对一遍就走，不当成意外退出
     }
 
@@ -2390,8 +2390,6 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func gestureUpdate(_ v: CGFloat) {
-        // 没代替系统启动台时，合拢 / 张开手势归系统（系统的手势这时是开着的，两个一起弹就乱了）
-        guard settings.data.replaceSystem || interactive != nil else { return }
         // 正在截图（框选、编辑）：这一下手势整段不管，不开启动台（截图是前台的事，还没做完）
         if interactive == nil && Shot.shared.isBusy {
             gestureUsed = true   // 抬手后才重新判断
@@ -2431,7 +2429,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                 } else if v < -0.15 {
                     // 没打开时张开：显示桌面（和系统一样）
                     gestureUsed = true
-                    guard settings.data.replaceSystem else { return }
                     SwipeGuard.engage(.pinch)
                     desktopShownAt = Date()
                     Switcher.dock("com.apple.showdesktop.awake")
@@ -3785,8 +3782,6 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     // MARK: 快捷键、接管系统、登录时打开
 
-    private var lastReplace: Bool?
-
     func applyGesture() {
         PinchGesture.start()
     }
@@ -3848,7 +3843,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 「截图」快捷键（默认 ⇧⌘4）：底层钩子接，备用快捷键兜底；和另外几个快捷键设成同一个时不管。
-    /// 和系统截屏的快捷键（⇧⌘3、⇧⌘4、⇧⌘5 这些）撞上时，把系统那个关掉；换成别的键、关掉截图就还回去
+    /// 和系统截屏的快捷键（⇧⌘3、⇧⌘4、⇧⌘5 这些）撞上时，把系统那个关掉；换成别的键就还回去
     func applyShotKey() {
         let d = settings.data
         let on = d.shotKeyLive
@@ -3869,7 +3864,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             registerShotKey()
             // 点进远程 / 虚拟机后交给那边：备用快捷键先撤掉，出来再装回
             KeyTap.shared.onRemoteChange["shot"] = { [weak self] inRemote in
-                guard let self, self.settings.data.shotOn else { return }
+                guard let self else { return }
                 if inRemote { HotKeys.unregister(133) } else { self.registerShotKey() }
             }
             if KeyTap.shared.remoteEngaged { HotKeys.unregister(133) }
@@ -3885,7 +3880,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func applySwitcher() {
-        settings.data.switcherOn ? Switcher.shared.start() : Switcher.shared.stop()
+        Switcher.shared.start()   // 一直开着，没有开关；退出启动台+ 时还给系统
     }
 
     func applyKeyMap() {
@@ -3896,14 +3891,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         SmoothScroll.shared.apply(settings.data.smoothScroll)
         // 启动台那个窗口靠滚轮一格翻一页，要原样的；设置、向导、预览这些窗口照样平滑
         SmoothScroll.shared.keepRaw([win, glassWin].compactMap { $0?.windowNumber })
-    }
-
-    /// 替代 / 还原系统启动台：程序坞图标 + 系统捏合手势（只在装进「应用程序」后才做）
-    func takeOver(_ on: Bool) {
-        lastReplace = on
-        guard inApplications else { return }
-        on ? engage() : disengage(restartDock: true)
-        if on && !settings.data.didTakeOver { settings.data.didTakeOver = true }
     }
 
     private var termSource: DispatchSourceSignal?
@@ -3926,7 +3913,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 程序坞刚重启时偶尔会把自己的旧设置写回去，把换上的图标冲掉（比如退出后马上又打开）：过一会儿检查，没在就再换一次
     private func recheckDockTile(tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-            guard let self, tries > 0, self.settings.data.replaceSystem, self.inApplications else { return }
+            guard let self, tries > 0, self.inApplications else { return }
             if DockTile.install() { DockTile.restartDock(); self.recheckDockTile(tries: tries - 1) }
         }
     }
@@ -4016,8 +4003,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if (tile || dock) && restartDock { DockTile.restartDock() }
     }
 
-    /// 第一次在「应用程序」里打开时问一下要不要替代系统启动台（装在别人电脑上也不会擅自改）
-    /// 欢迎页：第一次装好打开时出来；replay = 设置 → 关于 里点「再看一次介绍」（开关马上生效，和设置里一样）；
+    /// 欢迎页：第一次装好打开时出来；replay = 设置 → 关于 里点「再看一次介绍」；
     /// updated = 换了新版后打开（第一页是本次更新 news）。最后一页都是赞助
     func showWelcome(replay: Bool, updated: String? = nil, news: [(title: String, items: [String])] = [], newsImage: NSImage? = nil, startPage: Int = 0) {
         hide(animated: false, deactivate: false)
@@ -4114,14 +4100,13 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 #endif
 
-    /// 欢迎页各功能选好了（第一次打开、翻到权限页时）：按开关接管
+    /// 欢迎页看完功能介绍（第一次打开、翻到权限页时）：这时才接管系统启动台
     func welcomeChose(login: Bool) {
         var d = settings.data
         d.askedLogin = true
         d.didTakeOver = true
-        let replace = d.replaceSystem
         settings.data = d
-        if replace { takeOver(true) } else { lastReplace = false }
+        engage()
         if login != LoginItem.isOn { LoginItem.set(login) }
         askPermissionsIfNeeded()   // 系统自己要确认的（读取剪贴板）这时弹，第 2 页的列表跟着打勾
     }
@@ -4195,12 +4180,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         let gates = old == nil || old!.clipHotOn != d.clipHotOn
         if gates || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods { applyClipKey() }
-        if gates || old!.shotOn != d.shotOn || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
+        if gates || old!.shotHotCode != d.shotHotCode || old!.shotHotMods != d.shotHotMods
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods
             || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods { applyShotKey() }
         applyKeyMap()
         applySmoothScroll()
-        if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
         if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? AnyScreen.get)   // 列数行数变了：启动台开着的话马上跟着变
         }
@@ -4387,16 +4371,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 菜单里「搜索」「截图」旁边标上启动台+ 自己现在的快捷键（功能关着就不标）
+    /// 菜单里「搜索」「截图」旁边标上启动台+ 自己现在的快捷键
     private func syncMenuKeys() {
         let d = settings.data
-        if let it = searchMenuItem { setMenuKey(it, on: true, code: d.hotKeyCode, mods: d.hotKeyMods) }
-        if let it = shotMenuItem { setMenuKey(it, on: d.shotOn, code: d.shotHotCode, mods: d.shotHotMods) }
+        if let it = searchMenuItem { setMenuKey(it, code: d.hotKeyCode, mods: d.hotKeyMods) }
+        if let it = shotMenuItem { setMenuKey(it, code: d.shotHotCode, mods: d.shotHotMods) }
     }
 
-    private func setMenuKey(_ it: NSMenuItem, on: Bool, code: Int, mods: Int) {
+    private func setMenuKey(_ it: NSMenuItem, code: Int, mods: Int) {
         let key = HotKeyText.key(code)
-        guard on, code == 49 || key.count == 1 else { it.keyEquivalent = ""; return }
+        guard code == 49 || key.count == 1 else { it.keyEquivalent = ""; return }
         it.keyEquivalent = code == 49 ? " " : key.lowercased()
         var f: NSEvent.ModifierFlags = []
         if mods & cmdKey != 0 { f.insert(.command) }
@@ -4705,7 +4689,7 @@ enum GuardDog {
             if newOneRunning() { exit(0) }
             CFPreferencesAppSynchronize("com.apple.dock" as CFString)
             let d = AppSettings.shared.data
-            if tries > 0, d.replaceSystem && d.didTakeOver, DockTile.isInstalled || !PinchGesture.dockGestureOn {
+            if tries > 0, d.didTakeOver, DockTile.isInstalled || !PinchGesture.dockGestureOn {
                 Store.log("程序坞把启动台+ 的图标又写回去了，守护进程再还一次")
                 restoreDock()
                 checkDock(tries: tries - 1, then: done)
@@ -4817,8 +4801,7 @@ enum GuardDog {
 
     /// 程序坞图标、触控板捏合手势还给系统
     private static func restoreDock() {
-        let d = AppSettings.shared.data
-        guard d.replaceSystem && d.didTakeOver else { return }
+        guard AppSettings.shared.data.didTakeOver else { return }
         let tile = DockTile.uninstall()
         PinchBlock.giveBack()   // 触控板捏合按设置文件里用户自己选的改回去
         let dock = !PinchGesture.dockGestureOn
@@ -4963,7 +4946,7 @@ final class WizardWindow: NSWindow {
 extension SettingsData {
     var clipKeyLive: Bool { clipHotOn && !(clipHotCode == hotKeyCode && clipHotMods == hotKeyMods) }
     var shotKeyLive: Bool {
-        shotOn && !(shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
+        !(shotHotCode == hotKeyCode && shotHotMods == hotKeyMods)
             && !(clipKeyLive && shotHotCode == clipHotCode && shotHotMods == clipHotMods)
     }
 }

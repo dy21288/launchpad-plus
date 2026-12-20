@@ -33,7 +33,7 @@
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
 - **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
 - **问 AI**：搜索时打的字、截图、粘贴进启动台的文件，直接交给电脑上的 AI App（ChatGPT、Claude、Gemini、豆包、千问等）
-- **⌘Tab**：只列有窗口的 App（设置里能改成全都列出），下面能预览窗口
+- **⌘Tab**：开着的 App 都列出来，没窗口的切过去会帮它开一个，下面能预览窗口
 - **键盘映射**：把一个键换成另一个键
 - **鼠标平滑滚动**：滚轮像触控板一样顺，触控板不受影响；游戏里可能受影响，玩的时候在设置里关掉
 
@@ -52,7 +52,7 @@ Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, 
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
 - **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
 - **Ask AI**: take what you type in search, a screenshot or a file pasted into Launchpad straight to an AI app on your Mac (ChatGPT, Claude, Gemini and more)
-- **⌘Tab**: only apps with windows (or all running apps, your choice in Settings), with window previews
+- **⌘Tab**: all running apps, with window previews; switching to one without a window opens one
 - **Key mapping**: turn one key into another
 - **Smooth mouse scrolling**: the scroll wheel glides like a trackpad; trackpads are not affected. Games may be affected, so turn it off in Settings while playing
 
@@ -69,10 +69,10 @@ Developed and tested on a MacBook Air (M1, 8 GB). If something doesn’t work on
 启动台+ 免费，所有功能都能用。如果它帮到了你，欢迎支持后续更新 · Launchpad+ is free, every feature included. If it helps you, your support keeps the updates coming.
 
 <details>
-<summary><b>数字币 · Crypto</b>：USDT · TRON · Arbitrum</summary>
+<summary><b>数字币 · Crypto</b>：USDT · USDC</summary>
 
-- **TRON (TRC20)**: `TTWJoriohELeJHr8bcDPHYn15HrZa3faCk`
-- **Arbitrum One**: `0xceba66fbf73875ac80a166026228b574ca4e969d`
+- **USDT · TRON (TRC20)**: `TTWJoriohELeJHr8bcDPHYn15HrZa3faCk`
+- **USDT / USDC · Arbitrum One**: `0xceba66fbf73875ac80a166026228b574ca4e969d`
 
 请按地址对应的网络转账 · Send on the matching network only
 

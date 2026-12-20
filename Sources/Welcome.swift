@@ -116,11 +116,8 @@ enum TourFeature {
     /// 向导里没有开关（2026-12-16 我定的：要关去设置里关）；在设置里关掉的，这一页说一声去哪打开
     func isOn(_ d: SettingsData) -> Bool {
         switch self {
-        case .launchpad: return d.replaceSystem
-        case .search, .clips: return true
-        case .shot: return d.shotOn
+        case .launchpad, .search, .clips, .shot, .switcher: return true
         case .ask: return d.askOn
-        case .switcher: return d.switcherOn
         case .scroll: return d.smoothScroll
         }
     }
@@ -251,7 +248,7 @@ enum Tour {
                 TourRow([.shot], L("截好图点「问 ✦ AI」，图会贴进对话框，你接着打字问", "Take a screenshot and click Ask ✦ AI; it’s pasted into the chat, so just type your question", "Haz una captura y haz clic en Pregunta ✦ IA; se pega en el chat y solo escribes tu pregunta", "التقط لقطة وانقر «اسأل ✦ الذكاء»؛ تُلصق في المحادثة وما عليك إلا كتابة سؤالك")),
                 TourRow([.search], L("打字，选「问 AI」按回车，直接发出去问", "Type, choose Ask AI and press Return; your question is sent right away", "Escribe, elige Preguntar a la IA y pulsa Retorno; la pregunta se envía al momento", "اكتب واختر «اسأل الذكاء الاصطناعي» واضغط رجوع؛ يُرسل سؤالك فورًا")),
                 TourRow([.key("→")], L("选到「问 AI」时换一个 AI；⌘↩ 设为默认", "On Ask AI, pick another AI; ⌘↩ makes it the default", "En Preguntar a la IA, elige otra IA; ⌘↩ la deja como predeterminada", "عند «اسأل الذكاء الاصطناعي»، اختر ذكاءً آخر؛ و\u{2066}⌘↩\u{2069} لجعله الافتراضي")),
-                TourRow([.key("⌘V")], L("拷了文件，在启动台里粘贴：选一个 AI 打开，再按 ⌘V 贴进去", "Copied a file? Paste it in Launchpad, pick an AI to open, then press ⌘V there", "¿Copiaste un archivo? Pégalo en Launchpad, elige una IA y pulsa ⌘V allí", "نسخت ملفًا؟ الصقه في \u{2066}Launchpad\u{2069} واختر ذكاءً لفتحه ثم اضغط \u{2066}⌘V\u{2069} هناك")),
+                TourRow([.key("⌘V")], L("拷了文件，在启动台里粘贴：选一个 AI，文件会贴进对话框，你接着打字问", "Copied a file? Paste it in Launchpad and pick an AI; it’s pasted into the chat, so just type your question", "¿Copiaste un archivo? Pégalo en Launchpad y elige una IA; se pega en el chat y solo escribes tu pregunta", "نسخت ملفًا؟ الصقه في \u{2066}Launchpad\u{2069} واختر ذكاءً؛ يُلصق في المحادثة وما عليك إلا كتابة سؤالك")),
                 TourRow([.text(L("AI App", "AI app", "App de IA", "تطبيق ذكاء"))], L("自动认 ChatGPT、Claude、Gemini、豆包、千问等；别的在上面选「其他 App…」", "Finds ChatGPT, Claude, Gemini and more; for any other, choose Other App… above", "Detecta ChatGPT, Claude, Gemini y más; para otra, elige Otra app… arriba", "يتعرّف على \u{2066}ChatGPT\u{2069} و\u{2066}Claude\u{2069} و\u{2066}Gemini\u{2069} وغيرها؛ ولغيرها اختر «تطبيق آخر…» أعلاه")),
             ]),
         ])
@@ -723,7 +720,7 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}"))
                         .font(.title2.bold())
-                    Text(L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI、⌘Tab 切换和鼠标平滑滚动。花两分钟看看怎么用，不想要的以后在设置里关掉就行。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and smooth mouse scrolling. Take two minutes to see how it works; you can turn off anything you don’t want in Settings.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y desplazamiento suave del ratón. Dedica dos minutos a ver cómo funciona; lo que no quieras lo puedes desactivar en Ajustes.", "يعود \u{2066}Launchpad\u{2069} إلى جهازك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} والتمرير السلس للماوس. خصّص دقيقتين لمعرفة طريقة العمل، ويمكنك إيقاف ما لا تريده من الإعدادات."))
+                    Text(L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI、⌘Tab 切换和鼠标平滑滚动。花两分钟看看怎么用，以后在设置里能调整。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and smooth mouse scrolling. Take two minutes to see how it works; you can adjust things later in Settings.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y desplazamiento suave del ratón. Dedica dos minutos a ver cómo funciona; después podrás ajustarlo en Ajustes.", "يعود \u{2066}Launchpad\u{2069} إلى جهازك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} والتمرير السلس للماوس. خصّص دقيقتين لمعرفة طريقة العمل، ويمكنك تعديلها لاحقًا من الإعدادات."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -879,7 +876,7 @@ struct WelcomeView: View {
             switch k {
             case .search: return hk
             case .clip: return page == .clips || d.clipHotOn ? clipHK : nil
-            case .shot: return page == .shot || d.shotOn ? shotHK : nil
+            case .shot: return shotHK
             case .pinch: return Welcome.pinch
             case .swipe: return Welcome.swipe
             case .space: return Welcome.space

@@ -1,5 +1,5 @@
 // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块屏幕（或点一下截一个窗口），截下来原地出编辑界面，直接在图上画——
-// 单点拖（鼠标、触控板按下去拖、触摸屏单指）：往右下拖 = 圆角框，往别的方向拖 = 箭头，拐了弯 = 弯箭头；双指滑（触控板、触摸屏）画箭头、画圈，来回搓打马赛克。
+// 单点拖（鼠标、触控板按下去拖、触摸屏单指）：沿左上到右下的对角线拖 = 圆角框（推回来就缩小），往别的方向拖 = 箭头，中间拐了弯就认弯箭头、圈、打码；双指滑（触控板、触摸屏）画箭头、画圈，来回搓打马赛克。
 // 截图右下角下面横着一排按钮（框完手正好停在右下角），从左往右：问 AI、置顶、换颜色（红绿蓝轮着换）、✓ 完成（拷贝并存一份进「下载」里的「截图」文件夹，回车、双击、⌘C 也一样），⌘1～⌘4 依次按它们；鼠标停在按钮上才显示名字和快捷键
 import AppKit
 import SwiftUI
@@ -170,7 +170,6 @@ final class Shot: NSObject {
     }
     /// 编辑界面要用的窗口、那排按钮提前备好（闲着时做，不占松手那一下）
     func prewarm() {
-        guard AppSettings.shared.data.shotOn else { return }
         ShotCanvas.prewarm()
         let mouse = NSEvent.mouseLocation
         guard let sc = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
@@ -524,8 +523,16 @@ final class ShotCanvas: NSView {
     private var undone: [ShotMark] = []
     private var points: [CGPoint] = []   // 正在画的这一笔（没放大时这块屏幕里的坐标）
     private enum Source { case pointer, fingers }   // 单点（鼠标、触控板按下去、触摸屏单指）/ 双指
-    private var source: Source?
+    /// 单点画的时候关掉系统的鼠标事件合并（默认会把来不及处理的几下并成一下）：点密，画得快的圈、弯箭头才圆，来回搓才认得准。画完马上开回去
+    private var source: Source? { didSet { NSEvent.isMouseCoalescingEnabled = source != .pointer } }
     private var mosaicOn = false
+    private var scrub = ShotShape.Scrub()   // 单点拖的这一笔最近搓得快不快
+    private var boxedTo = 0                 // 到第几个点为止还是框：推拉框的来回不算打码，只看后面的
+    private var box: CGRect?                // 现在是框的话，框多大（对齐到屏幕像素）
+    private var boxLeft = false             // 刚才是框、现在偏出去了
+    private var boxSince: CFTimeInterval = 0
+    private var lastInk: CFTimeInterval = 0
+    private var inkDue = false
     private var pen = CGPoint.zero       // 双指画的笔尖（没顺过的）
     private var drawn = CGPoint.zero     // 顺过的笔尖（画出来的）
     private var lastT: TimeInterval = 0
@@ -701,7 +708,7 @@ final class ShotCanvas: NSView {
         onFinish?(a)
     }
 
-    // MARK: 单点：按住拖（往右下直着拖 = 框，往别的方向拖 = 箭头，拐了弯 = 弯箭头）
+    // MARK: 单点：按住拖（沿左上到右下的对角线推拉 = 框；往别的方向拖 = 箭头；中间拐了弯 = 弯箭头、圈、打码）
 
     /// 屏幕上的位置（按钮、指针样子用）
     private func viewPoint(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
@@ -794,17 +801,18 @@ final class ShotCanvas: NSView {
         if e.clickCount >= 2 { finishNow(.copy); return }   // 双击 = 拷贝并存好
         guard source == nil else { return }
         begin(point(e), .pointer)
+        scrub.add(points[0], e.timestamp)
     }
     override func mouseDragged(with e: NSEvent) {
         guard source == .pointer else { return }
-        add(point(e))
+        add(point(e), at: e.timestamp)
         // 触控板：按下去拖开了，之后手指不抬起来就一直在画（不用一直按着）
         if !DragLock.on, let f = points.first, let l = points.last, hypot(l.x - f.x, l.y - f.y) >= 4 { DragLock.set(true) }
     }
     override func mouseUp(with e: NSEvent) {
         DragLock.set(false)
         guard source == .pointer else { return }
-        add(point(e))
+        add(point(e), at: e.timestamp)
         end()
     }
     override func rightMouseDown(with e: NSEvent) {}   // 右键不做事
@@ -973,6 +981,11 @@ final class ShotCanvas: NSView {
         source = s
         points = [p]
         mosaicOn = false
+        scrub = ShotShape.Scrub()
+        boxedTo = 0
+        box = nil
+        boxLeft = false
+        lastInk = 0
         preview = nil
         lastPreview = 0
         hold?.cancel()
@@ -985,16 +998,59 @@ final class ShotCanvas: NSView {
         CATransaction.commit()
     }
 
-    private func add(_ p: CGPoint) {
+    /// t：单点拖时这一下是什么时候的（分得出搓得快不快）
+    private func add(_ p: CGPoint, at t: TimeInterval = 0) {
         guard let last = points.last, hypot(p.x - last.x, p.y - last.y) >= 0.7 else { return }
         points.append(p)
+        guard source == .pointer else { ink(); armHold(); return }
+        scrub.add(p, t)
+        // 点全收下，画最快 4 毫秒一次：有的鼠标一秒送 1000 下，每下都画会跟不上手
+        let wait = 0.004 - (CACurrentMediaTime() - lastInk)
+        if wait <= 0 { ink(); return }
+        guard !inkDue else { return }
+        inkDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            self.inkDue = false
+            if self.source == .pointer { self.ink() }
+        }
+    }
+
+    /// 单点拖的这一笔现在是不是框
+    private func judge() {
+        guard source == .pointer, !mosaicOn else { box = nil; return }
+        let now = CACurrentMediaTime(), was = box
+        box = ShotShape.box(points, left: boxLeft).map(crisp)
+        if box != nil {
+            if was == nil { boxSince = now }
+            boxLeft = false
+            if !scrub.strip { boxedTo = points.count - 1 }
+        } else if let was {
+            boxLeft = true
+            // 已经明显是个框了才变成别的：触控板轻轻「嗒」一下，不用盯着看也知道（起笔那一小段不嗒）
+            if now - boxSince > 0.25, hypot(was.width, was.height) >= 80 { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+        }
+    }
+
+    /// 框线的外边对齐到屏幕像素：横线竖线不发虚
+    private func crisp(_ r: CGRect) -> CGRect {
+        let s = window?.backingScaleFactor ?? 2, h = lw / 2
+        func snap(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+        let x0 = snap(r.minX - h) + h, y0 = snap(r.minY - h) + h
+        return CGRect(x: x0, y: y0, width: max(0, snap(r.maxX + h) - h - x0), height: max(0, snap(r.maxY + h) - h - y0))
+    }
+
+    /// 把正在画的这一笔画出来
+    private func ink() {
+        judge()
         let now = CACurrentMediaTime()
+        lastInk = now
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         // 来回搓起来了：这一笔改成马赛克，边搓边盖（每 30 毫秒看一次，只看最近这一段，画得再长也不卡）
         if !mosaicOn, points.count > 12, now - lastCheck > 0.03 {
             lastCheck = now
-            if ShotShape.isScribble(Array(points.suffix(700))) {
+            if box != nil ? scrub.on : ShotShape.isScribble(Array(points[max(boxedTo, points.count - 700)...])) {
                 mosaicOn = true
                 inkLayer.path = nil
                 let m = mosaicLayer()
@@ -1008,8 +1064,8 @@ final class ShotCanvas: NSView {
                 lastMosaic = now
                 (liveMosaic?.mask as? CAShapeLayer)?.path = cells(local(points))
             }
-        } else if source == .pointer, let r = ShotShape.box(points) {
-            // 单点往右下直着拖：边拖边显示成框
+        } else if let r = box {
+            // 单点沿着对角线推拉：边拖边显示成框，推到哪就是多大
             inkLayer.fillColor = nil
             inkLayer.path = CGPath(roundedRect: r, cornerWidth: ShotShape.corner(lw, r.width, r.height), cornerHeight: ShotShape.corner(lw, r.width, r.height), transform: nil)
         } else if source == .pointer, let (path, filled) = arrowPreview(now) {
@@ -1021,7 +1077,6 @@ final class ShotCanvas: NSView {
             inkLayer.path = ShotShape.inkPath(points)
         }
         CATransaction.commit()
-        if source == .fingers { armHold() }
     }
 
     /// 单点拖着的这一笔现在认成箭头的话，箭头的样子（屏幕上的坐标）；每帧最多认一次（按这块屏的刷新率），中间用上一次的
@@ -1031,7 +1086,7 @@ final class ShotCanvas: NSView {
         guard now - lastPreview >= 0.95 / Double(Refresh.fps(window?.screen)) else { return preview }
         lastPreview = now
         preview = nil
-        let shape = ShotShape.recognize(local(points))
+        let shape = ShotShape.recognize(local(ShotShape.unfold(points, cut: boxedTo)))
         switch shape {
         case .arrow, .curvedArrow:
             var t = CGAffineTransform(translationX: imageRect.minX, y: imageRect.minY)
@@ -1061,11 +1116,14 @@ final class ShotCanvas: NSView {
     /// 松手：认出是什么形状，原来那笔淡掉、摆正的形状淡入
     private func end() {
         guard let s = source else { return }
+        judge()   // 松手那一下也算上
+        let box = self.box?.offsetBy(dx: -imageRect.minX, dy: -imageRect.minY)
         source = nil
+        self.box = nil
         hold?.cancel()
         let pts = local(points)
         points = []
-        if mosaicOn || ShotShape.isScribble(pts) {
+        if mosaicOn || (box != nil ? scrub.on : ShotShape.isScribble(Array(pts[min(boxedTo, max(0, pts.count - 1))...]))) {
             let m = liveMosaic ?? mosaicLayer()
             liveMosaic = nil
             let path = cells(pts)
@@ -1078,9 +1136,9 @@ final class ShotCanvas: NSView {
             push(ShotMark(kind: .mosaic(path), layer: m))
             return
         }
-        var shape = ShotShape.recognize(pts)
-        if s == .pointer, let r = ShotShape.box(pts) {
-            // 单点直着拖出来的框：不超出截图
+        var shape = box == nil ? ShotShape.recognize(ShotShape.unfold(pts, cut: boxedTo)) : .none
+        if let r = box {
+            // 单点拖出来的框：不超出截图；收回到起点那么小就是不要了
             let c = r.intersection(CGRect(origin: .zero, size: imageRect.size).insetBy(dx: lw / 2, dy: lw / 2))
             shape = c.width >= 4 && c.height >= 4 ? .rect(CGPoint(x: c.midX, y: c.midY), c.width, c.height, 0) : .none
         }
@@ -1113,6 +1171,8 @@ final class ShotCanvas: NSView {
     }
 
     /// 按了按钮、回车时还在画的那笔不要了
+    deinit { NSEvent.isMouseCoalescingEnabled = true }   // 画到一半编辑界面被收掉：合并也要开回去
+
     private func cancelStroke() {
         source = nil
         hold?.cancel()

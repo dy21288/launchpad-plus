@@ -1048,15 +1048,16 @@ final class AskAI: NSObject {
         AskApp.send(app, png: nil, text: q)
     }
 
-    /// 启动台里粘贴的文件、图片：只打开挑的那个 AI，剪贴板不动，贴不贴、收不收由人和 AI 自己定（2026-12-16 我定的：不替人粘贴）
-    func openOnly(_ id: String) {
-        if let app = AskApp.find(id) { AskApp.open(app) }
+    /// 启动台里粘贴的文件、图片：打开挑的那个 AI，等它的输入框好了贴一次，不发送（2026-12-20 我定的；偶尔没贴上就自己 ⌘V）。
+    /// 剪贴板里本来就是它们，不动；stamp = 粘贴进启动台那一刻剪贴板的编号，之后又拷了别的就只打开、不贴
+    func ask(copied stamp: Int, via id: String) {
+        if let app = AskApp.find(id) { AskApp.send(app, copied: stamp) }
     }
 }
 
 // MARK: - 交给本机装的 AI App（Claude、ChatGPT、豆包等）
 
-/// 截图 / 打的字放进剪贴板，打开那个 App，替人按一下 ⌘V（打的字再按一下回车发出去）。
+/// 截图 / 打的字放进剪贴板（文件本来就在剪贴板里），打开那个 App，替人按一下 ⌘V（打的字再按一下回车发出去）。
 /// 不挑 App，对话框能贴图就行；没给「辅助功能」权限时只打开 App，要自己按 ⌘V
 enum AskApp {
     struct Found: Identifiable, Hashable { let id: String; let name: String; let url: URL }
@@ -1128,15 +1129,11 @@ enum AskApp {
 
     fileprivate static var job = 0   // 连着问两次，前一次还没贴的不贴了
 
-    /// 只打开 App、摆到最前面，不粘贴（前一次还在等着贴的也不贴了）
-    static func open(_ app: Found) {
-        job += 1
-        NSApp.yieldActivation(toApplicationWithBundleIdentifier: app.id)
-        let cfg = NSWorkspace.OpenConfiguration()
-        cfg.activates = true
-        NSWorkspace.shared.openApplication(at: app.url, configuration: cfg) { _, err in
-            if err != nil { DispatchQueue.main.async { NSSound.beep() } }
-        }
+    /// 剪贴板里已经有的文件、图片 → 打开 App → 等它到最前面 → ⌘V，不发送。
+    /// App 是这次才打开的：光标进了输入框再稳 0.6 秒才贴（界面刚出来时网页做的 App 还接不住文件）；本来就开着的马上贴
+    static func send(_ app: Found, copied stamp: Int) {
+        let cold = NSRunningApplication.runningApplications(withBundleIdentifier: app.id).isEmpty
+        deliver(app, stamp: stamp, settle: cold ? 0.6 : 0) { _ in }
     }
 
     /// 图（或字）放进剪贴板 → 打开 App → 等它到最前面 → ⌘V；字再回车发出去
@@ -1149,9 +1146,19 @@ enum AskApp {
         } else if let text {
             pb.setString(text, forType: .string)
         }
+        let stamp = pb.changeCount
+        deliver(app, stamp: stamp, settle: 0) { mine in
+            guard png == nil, let text else { return }
+            // 打的字：等字真的进了输入框再回车（最多 1.5 秒）
+            enterWhenIn(app.id, text: text, job: mine, stamp: stamp, until: Date().addingTimeInterval(1.5))
+        }
+    }
+
+    /// 打开 App，等它的输入框好了按一次 ⌘V，再做 after（给它这一次的编号）。
+    /// stamp = 该贴的东西放进剪贴板时的编号：等 App 出来的这一会儿里人又拷了别的就不贴，免得把别的东西交给 AI
+    private static func deliver(_ app: Found, stamp: Int, settle: TimeInterval, after: @escaping (Int) -> Void) {
         job += 1
         let mine = job
-        let stamp = pb.changeCount   // 等 App 出来的这一会儿里人又拷了别的：不贴了，免得把别的东西发给 AI
         let t0 = Date()
         trace?("开始 \(app.id)")
         NSApp.yieldActivation(toApplicationWithBundleIdentifier: app.id)   // 让它能到最前面（截图编辑界面收起后启动台+ 自己不在前台）
@@ -1162,14 +1169,14 @@ enum AskApp {
                 trace?("打开完成")
                 if err != nil { NSSound.beep(); return }
                 guard AXIsProcessTrusted() else { return }
-                let w = Waiter(id: app.id, job: mine, t0: t0) {
+                let w = Waiter(id: app.id, job: mine, t0: t0, settle: settle) {
                     guard NSPasteboard.general.changeCount == stamp else { Store.log("问 AI：等 App 出来时剪贴板换了内容，没有替人粘贴"); return }
+                    // 就这一眨眼人切走了：不按，免得贴到别的 App 里
+                    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == app.id else { trace?("切走了，没贴"); return }
                     if dryRun { trace?(String(format: "该贴了（试跑，没按 ⌘V）%.2f 秒", Date().timeIntervalSince(t0))); return }
                     key(9, .maskCommand)   // ⌘V
                     trace?(String(format: "粘贴 %.2f 秒", Date().timeIntervalSince(t0)))
-                    guard png == nil, let text else { return }
-                    // 打的字：等字真的进了输入框再回车（最多 1.5 秒）
-                    enterWhenIn(app.id, text: text, job: mine, stamp: stamp, until: Date().addingTimeInterval(1.5))
+                    after(mine)
                 }
                 waitQueue.async { w.tick() }
             }
@@ -1185,19 +1192,22 @@ enum AskApp {
     /// 等 App 的输入框能用了就粘贴，不死等（2026-12-16 我定的）：每 0.05 秒看一次——
     /// 到了最前面、窗口出来了、输入框里有光标就贴（豆包、千问、Claude 这类网页做的 App 要先打开它的无障碍信息才看得到输入框）；
     /// 光标不在输入框里（Gemini 打开时就这样）就在窗口里找输入框，把光标放进去；实在认不出输入框，窗口出来 4 秒后照样贴；
-    /// 窗口 30 秒还没出来、出来 10 秒还没好、或者人切走了，就不贴，图留在剪贴板里
+    /// 窗口 30 秒还没出来、出来 10 秒还没好、人切走了、或者人自己先按了 ⌘V，就不贴，东西留在剪贴板里
     private final class Waiter {
         let id: String, job: Int, t0: Date
+        let settle: TimeInterval   // 光标进了输入框再稳多久才贴
         let fire: () -> Void
+        var readyAt: Date?         // 光标什么时候进的输入框
         var ax: AXUIElement?
         var winAt: Date?
         var nudged = false
         var lastLook = Date.distantPast
         var lastAX = Date.distantPast
         var wasFront = false
+        var selfPasted = false
         var lastRole = ""
         var turnedOn = false   // 这次替它打开了「增强的无障碍界面」，贴完要关回去
-        init(id: String, job: Int, t0: Date, fire: @escaping () -> Void) { self.id = id; self.job = job; self.t0 = t0; self.fire = fire }
+        init(id: String, job: Int, t0: Date, settle: TimeInterval, fire: @escaping () -> Void) { self.id = id; self.job = job; self.t0 = t0; self.settle = settle; self.fire = fire }
 
         /// 在 waitQueue 上跑
         func tick() {
@@ -1205,12 +1215,14 @@ enum AskApp {
             let now = Date()
             // App 启动慢的（电脑忙时网页做的 App 要十来秒）等窗口最多 30 秒；窗口出来以后等输入框最多 10 秒
             if now.timeIntervalSince(t0) > 30 || winAt.map({ now.timeIntervalSince($0) > 10 }) == true {
-                DispatchQueue.main.async { Store.log("问 AI：等 \(self.id) 的输入框没等到，没有替人粘贴（截图还在剪贴板里，可以自己 ⌘V）") }
+                DispatchQueue.main.async { Store.log("问 AI：等 \(self.id) 的输入框没等到，没有替人粘贴（东西还在剪贴板里，可以自己 ⌘V）") }
                 AskApp.trace?("超时")
                 done()
                 return
             }
-            if step(now) {
+            let ready = step(now)
+            if selfPasted { AskApp.trace?("人自己贴了"); done(); return }
+            if ready {
                 DispatchQueue.main.async { self.fire() }
                 // 贴完、回车完再把「增强的无障碍界面」关回去（一直开着，有的 App 拖窗口、动画会变慢）
                 AskApp.waitQueue.asyncAfter(deadline: .now() + 2.5) { self.done() }
@@ -1254,6 +1266,8 @@ enum AskApp {
                 if !nudged, now.timeIntervalSince(winAt!) > 0.3 { nudged = true; ra.activate() }
                 return false
             }
+            // 人等不及、在这个 AI App 里自己按了 ⌘V：不再贴第二遍（在别的 App 里按的不算）
+            if CGEventSource.keyState(.hidSystemState, key: 9), CGEventSource.flagsState(.hidSystemState).contains(.maskCommand) { selfPasted = true; return false }
             if !wasFront { wasFront = true; AskApp.trace?(String(format: "到最前面 %.2f 秒", now.timeIntervalSince(t0))) }
             let f = AskApp.focused(ax)
             if AskApp.trace != nil {
@@ -1261,9 +1275,10 @@ enum AskApp {
                 if r != lastRole { lastRole = r; AskApp.trace?(String(format: "光标在 %@ %.2f 秒", r, now.timeIntervalSince(t0))) }
             }
             if let f, AskApp.isInput(f) {
-                AskApp.trace?(String(format: "输入框有光标 %.2f 秒", now.timeIntervalSince(t0)))
-                return true
+                if readyAt == nil { readyAt = now; AskApp.trace?(String(format: "输入框有光标 %.2f 秒", now.timeIntervalSince(t0))) }
+                return now.timeIntervalSince(readyAt!) >= settle
             }
+            readyAt = nil
             // 光标不在输入框里：隔一会儿在窗口里找输入框，把光标放进去
             if now.timeIntervalSince(lastLook) > 0.5 {
                 lastLook = now
@@ -1369,7 +1384,7 @@ struct AskSettings: View {
                 AskAppPicker(settings: settings) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"))
-                        Text(L("搜索里打的字直接发出去；截图贴进对话框，你接着打字问", "Text from search is sent right away; screenshots are pasted into the chat for you to add a question", "El texto de la búsqueda se envía al momento; las capturas se pegan en el chat para que añadas tu pregunta", "يُرسل نص البحث فورًا؛ أما اللقطات فتُلصق في المحادثة لتضيف سؤالك"))
+                        Text(L("搜索里打的字直接发出去；截图、文件贴进对话框，你接着打字问", "Text from search is sent right away; screenshots and files are pasted into the chat for you to add a question", "El texto de la búsqueda se envía al momento; las capturas y los archivos se pegan en el chat para que añadas tu pregunta", "يُرسل نص البحث فورًا؛ أما اللقطات والملفات فتُلصق في المحادثة لتضيف سؤالك"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
