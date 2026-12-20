@@ -29,6 +29,7 @@ cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护
 cp Info.plist "$OUT/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Delete :NSDocumentsFolderUsageDescription" "$OUT/Contents/Info.plist" 2>/dev/null || true   # 别人的版本不碰文稿文件夹
 cp AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
+cp wechat.png "$OUT/Contents/Resources/wechat.png"   # 赞助页的微信赞赏码
 # App 名字、权限说明：中文系统显示中文，其他语言显示英文
 printf '%s\n' 'CFBundleDisplayName = "启动台+";' 'CFBundleName = "启动台+";' 'NSDownloadsFolderUsageDescription = "截图后把图片存进「下载」里的「截图」文件夹。";' 'NSAppleEventsUsageDescription = "删除 App 时请访达把它移到废纸篓；在搜索里选「清空废纸篓」时请访达清空废纸篓。";' 'NSContactsUsageDescription = "搜索联系人，并在信息结果里显示对方名字。只在本机读取。";' 'NSCalendarsFullAccessUsageDescription = "搜索日历里的日程。只在本机读取。";' 'NSCalendarsUsageDescription = "搜索日历里的日程。只在本机读取。";' 'NSRemindersFullAccessUsageDescription = "搜索提醒事项。只在本机读取。";' 'NSRemindersUsageDescription = "搜索提醒事项。只在本机读取。";' \
     'NSHumanReadableCopyright = "© 2026 启动台+ · 免费使用";' \
@@ -177,7 +178,7 @@ else
 fi
 # 只放源代码和说明；排列、设置、日志、签名证书这些个人文件不上传
 find "$SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-cp -R Sources preview Info.plist AppIcon.icns icon.png alipay.png make_icon.swift README.md LICENSE 编译安装.sh 打包分享.sh "$SRC/"
+cp -R Sources preview Info.plist AppIcon.icns icon.png wechat.png make_icon.swift README.md LICENSE 编译安装.sh 打包分享.sh "$SRC/"
 printf '.DS_Store\nDownloads/\n.layout.json\n.settings.json\n.search_memory.json\n.askai.json\n.signing/\n*.zip\n*.dmg\n' > "$SRC/.gitignore"
 cd "$SRC"
 git add -A

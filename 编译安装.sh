@@ -23,6 +23,7 @@ if xcrun --find swiftc >/dev/null 2>&1; then
     cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
     cp Info.plist "$OUT/Contents/Info.plist"
     cp AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
+    cp wechat.png "$OUT/Contents/Resources/wechat.png"   # 赞助页的微信赞赏码
     # App 名字、权限说明：中文系统显示中文，其他语言显示英文
     printf '%s\n' 'CFBundleDisplayName = "启动台+";' 'CFBundleName = "启动台+";' 'NSDownloadsFolderUsageDescription = "截图后把图片存进「下载」里的「截图」文件夹。";' 'NSAppleEventsUsageDescription = "删除 App 时请访达把它移到废纸篓；在搜索里选「清空废纸篓」时请访达清空废纸篓。";' 'NSContactsUsageDescription = "搜索联系人，并在信息结果里显示对方名字。只在本机读取。";' 'NSCalendarsFullAccessUsageDescription = "搜索日历里的日程。只在本机读取。";' 'NSCalendarsUsageDescription = "搜索日历里的日程。只在本机读取。";' 'NSRemindersFullAccessUsageDescription = "搜索提醒事项。只在本机读取。";' 'NSRemindersUsageDescription = "搜索提醒事项。只在本机读取。";' \
         'NSDocumentsFolderUsageDescription = "用来在搜索结果里显示和打开“文稿”中的文件。";' 'NSHumanReadableCopyright = "© 2026 启动台+ · 免费使用";' \

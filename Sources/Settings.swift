@@ -10,6 +10,8 @@ struct SettingsData: Codable, Equatable {
     var didTakeOver = false      // 第一次运行时已经问过、替换过
     var switcherOn = true        // 代替系统的 ⌘Tab
     var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口
+    var switcherNoWindow = false // ⌘Tab 里也列出还在运行、但一个窗口都没有的 App（访达、关掉了窗口的 App）；默认关 = 只列有窗口的
+    var smoothScroll = true      // 鼠标平滑滚动：滚轮缓起、缓停地滚，触控板不动（有开关、默认开是 Claude 定的）。不认游戏，小字里注明玩的时候自己关（2026-12-20 我定的）
     var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
     var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
@@ -50,6 +52,8 @@ struct SettingsData: Codable, Equatable {
         didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
         switcherOn = try c.decodeIfPresent(Bool.self, forKey: .switcherOn) ?? def.switcherOn
         switcherPreview = try c.decodeIfPresent(Bool.self, forKey: .switcherPreview) ?? def.switcherPreview
+        switcherNoWindow = try c.decodeIfPresent(Bool.self, forKey: .switcherNoWindow) ?? def.switcherNoWindow
+        smoothScroll = try c.decodeIfPresent(Bool.self, forKey: .smoothScroll) ?? def.smoothScroll
         keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
         keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
         // 以前只有「大写锁定键换成…」一项：搬进改键列表
@@ -720,6 +724,20 @@ struct SettingsPaneView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
+                    Toggle(isOn: $settings.data.switcherNoWindow) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("显示没有窗口的 App", "Show apps without windows", "Mostrar apps sin ventanas", "إظهار التطبيقات التي لا نوافذ لها"))
+                            Text(L("比如访达、关掉了窗口还在运行的 App；切过去会帮它打开一个窗口", "Like Finder, or apps still running with their windows closed. Switching to one opens a window for it", "Como Finder o las apps que siguen abiertas sin ventanas. Al cambiar a una, se le abre una ventana", "مثل \u{2066}Finder\u{2069} أو التطبيقات التي ما زالت تعمل بعد إغلاق نوافذها. عند الانتقال إلى أحدها تُفتح له نافذة"))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Toggle(isOn: $settings.data.smoothScroll) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("鼠标平滑滚动", "Smooth mouse scrolling", "Desplazamiento suave del ratón", "تمرير سلس للماوس"))
+                        Text(L("滚轮像触控板一样顺，触控板不受影响。游戏里可能受影响，玩的时候关掉", "The scroll wheel glides like a trackpad; trackpads are not affected. Games may be affected, so turn this off while playing", "La rueda se desliza como un trackpad; los trackpads no cambian. Puede afectar a los juegos: desactívalo al jugar", "تنساب عجلة الماوس كلوحة التعقب، ولا تتأثر لوحات التعقب. قد تتأثر الألعاب، فأوقفه أثناء اللعب"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 // 没有开关：一条「换成它自己」就是不改
                 VStack(alignment: .leading, spacing: 2) {
@@ -848,7 +866,7 @@ enum Permissions {
 
     static let items: [Item] = {
         var list: [Item] = []
-        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键和截图要用它", "Used by ⌘Tab, shortcuts and screenshots", "Lo usan ⌘Tab, los atajos y las capturas", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة"),
+        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键、截图和平滑滚动要用它", "Used by ⌘Tab, shortcuts, screenshots and smooth scrolling", "Lo usan ⌘Tab, los atajos, las capturas y el desplazamiento suave", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة والتمرير السلس"),
                          ok: { AXIsProcessTrusted() },
                          fix: {
                              let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -939,10 +957,19 @@ enum Support {
         ("TRON (TRC20)", "TTWJoriohELeJHr8bcDPHYn15HrZa3faCk"),
         ("Arbitrum One", "0xceba66fbf73875ac80a166026228b574ca4e969d"),
     ]
-    /// 法币：人民币用支付宝收款码（打开支付宝扫一扫）
-    static let alipay = "https://qr.alipay.com/fkx17440hycxoo4878kumce"
-    /// 支付宝 logo：收款码中间那块（和支付宝自己的码一样）
-    static let alipayLogo: NSImage? = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAFQAAABUCAMAAAArteDzAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJxjYGA8wQAELAYMDLl5JUVB7k4KEZFRCuwPGBiBEAwSk4sLGHADoKpv1yBqL+viUYcLcKakFicD6Q9ArFIEtBxopAiQLZIOYWuA2EkQtg2IXV5SUAJkB4DYRSFBzkB2CpCtkY7ETkJiJxcUgdT3ANk2uTmlyQh3M/Ck5oUGA2kOIJZhKGYIYnBncAL5H6IkfxEDg8VXBgbmCQixpJkMDNtbGRgkbiHEVBYwMPC3MDBsO48QQ4RJQWJRIliIBYiZ0tIYGD4tZ2DgjWRgEL7AwMAVDQsIHG5TALvNnSEfCNMZchhSgSKeDHkMyQx6QJYRgwGDIYMZAKbWPz9HbOBQAAAAkFBMVEUgbPIzg+1WldwbbfPh7/4ugOyjz/g5i+cWd/37/f0neOkAAAA4hOlEi+3M5vyGt/Sly/my1vmYxfja8v1vp+9VlevE3v0AVf8advh8tPUGff42gd4WdPoseNwVefwXd/gWgP8leecld+W84ftHhdpkne4kd+ohd/QbbvUAAP8rge8A//8yfeoAqv8uf9w/it9CU4SgAAAAMHRSTlMUzf9B/5nOFv7+/gD+/v////7//////wOW/wb9V/7ZOP+Yzf///1U0/wFbARYDFhig7E3sAAADmElEQVR42s2ZiXKqMBSG094NQ/ZFkVardaltve37v91NQAhCgKjpnf6joyPMZ3JyNhKQlnqdpenxLXuGV2gBn9dvxzSdvZ5goPwwyJcsuUnZS4Fx0FkKbkQmySrJwIkKSubjMomg5WNJtdC/6WMSSY8GVkBn8ZiWOrPQPH1KIurJAMF7ni9jQpcgfwd5miVRlaU5iDv50gAgzVbj97noCRoq+BNwG1ScTAkhG0JDqB9gH3AXIpOTeAh0D9YBd2FZQVkI9Bd4vggaNNI7AOND8XeAsu800oPHpW6FQow6undQz1U0DlVF7Ng3mRqVXye17I/FhZNMlHE0ChWTSyXxGBR+BTTRlM7Ny7wLlV/c7Mvf6sv2ukJXudSWfEs//V/QbYwwbXdg258O2lIwFFEmKjEjwd3qs4bMRYFCoZhc76MxoF4b903fibOunDnU9QvV1ryG6utdqv2ffNhtr4I6m9MkGrTOL0RHg47Nvg8KbZXo68a0HFx7b41CigpeiAmqNG6zoZs9DoNCLc49XxIu1BlYu2WCIVC44/5gJExpdGgtk7wPyVJoqD5JbuoGTA7OnwQch0LMxyLdWsINVAfkU7yp7M+FLWmME9nlksl4vnZQVI6TU12HOMKK8r6MRXRA5i+mxVXHwzT1W4UtxqGFR8+9M0JtNytHKvRizKVof4CY4W6pBys3czyYpezzx+DjDFLc62fKw62gysxnO/YwNfUumOhre2xbRsey04L1OYLQ0AflAxbtJBIvd+fs4KADfpdUFhoUoZV9K+h0DApVHV6Eyz4uo9YQGCRB028wpVpoIXvzjklo6rT6bHih4FyelXrojYdaJyjtz+OtNaq8GVMyBrVR2pcfD7jhS3QxEg8NaFEh/SEFlRuSPL8F7ZgcgJYO46FC3RimnHeTmM+4FbQs5u3Ut9g119nvdZhO+6BVkSyTdNGjoVYq9Ta4pXFZD7T2RGLKiaBCtKrJ4J5MywqNaqqGXI/r4f4IYrpx0EZV0L3ltFtm/FaQXahpoX2DlWwX2MVVVjhve8wkpueeRzjVFzSGEM/NdDtbSKZ8mopfaGqaB31xqwnVb99mF4RYa40xuqIhtloHbctdqD04xod+gNh7ssnKbHXG35R9Se328SryQPP4G91Hs9H9JVvyX3N4EPmYY+YOZPbLGKu1/OEOZCw1z5KbsVnePDqKc8j11DrkKo/jPt/Wd+gBBenhTOY47rNxHPcP3iUJtn1IFiMAAAAASUVORK5CYII=").flatMap { NSImage(data: $0) }
+    /// 法币：人民币用微信赞赏码（打开微信扫一扫）。这种码只有微信画得出来，所以直接放图：App 里的 Resources/wechat.png
+    static let wechatCode: NSImage? = Bundle.main.url(forResource: "wechat", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
+    /// 数字币、法币各有哪些收款码：以后加新的，往对应那组里加一条就行（一组有几个时，点哪个只显示哪个）
+    static var crypto: [PayCode] {
+        wallets.map { PayCode(name: $0.network, text: $0.address, title: "USDT · \($0.network)", address: $0.address) }
+    }
+    static var fiat: [PayCode] {
+        [PayCode(name: L("微信赞赏码", "WeChat Reward Code", "Código de recompensa de WeChat", "رمز مكافأة WeChat"), image: wechatCode,
+                 title: L("微信赞赏码 · 人民币", "WeChat Reward Code · CNY", "Código de recompensa de WeChat · CNY", "رمز مكافأة WeChat · اليوان الصيني"),
+                 hint: L("打开微信，扫一扫", "Scan with the WeChat app", "Escanéalo con la app de WeChat", "امسحه بتطبيق WeChat"))]
+    }
+    /// 每组上次点的是第几个（数字币、法币各记各的）：关掉设置再打开还是那个；只记在内存里
+    static var picked = [0, 0]
 
     /// 「关于」第一张卡片最上面的介绍：先一句说它是什么（字大一点），再一段开发者的话（灰字）；
     /// 系统要求、开发测试、自动更新这些一行一项写在下面（AboutSections），卡片下面不挂小字（2026-12-12 我定的）
@@ -953,60 +980,59 @@ enum Support {
         L("样子和手感尽量和系统一致。每个功能怎么用，看下面的新手引导。", "Made to look and feel as close to macOS as possible. See the Welcome Guide below for how each feature works.", "Hecho para verse y sentirse lo más parecido posible a macOS. En la Guía de bienvenida de abajo verás cómo funciona cada función.", "صُمّم ليكون أقرب ما يمكن إلى النظام شكلًا وإحساسًا. لمعرفة طريقة عمل كل ميزة، انظر «دليل الترحيب» أدناه.")
     }
 
-    /// 收款码的二维码（钱包、支付宝扫一下就能付）：画成普通图片记住；
-    /// 打开设置窗口时就在后台先画好（第一次画要准备图像引擎，放在主线程上会卡一下）。
-    /// high：中间要盖 logo 的用最高纠错，盖住一块照样扫得出
+    /// 收款码的二维码（钱包扫一下就能付）：画成普通图片记住；
+    /// 打开设置窗口时就在后台先画好（第一次画要准备图像引擎，放在主线程上会卡一下）。直接放图的（微信赞赏码）不用画
     private static var qrCache: [String: NSImage] = [:]
-    private static func key(_ text: String, _ high: Bool) -> String { (high ? "H " : "M ") + text }
-    static func qrImage(_ text: String, high: Bool = false) -> NSImage? {
-        if let img = qrCache[key(text, high)] { return img }
-        guard let img = drawQR(text, high: high) else { return nil }
-        qrCache[key(text, high)] = img
+    static func qrImage(_ text: String) -> NSImage? {
+        if let img = qrCache[text] { return img }
+        guard let img = drawQR(text) else { return nil }
+        qrCache[text] = img
         return img
     }
-    private static func drawQR(_ text: String, high: Bool) -> NSImage? {
+    private static func drawQR(_ text: String) -> NSImage? {
         guard let f = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         f.setValue(Data(text.utf8), forKey: "inputMessage")
-        f.setValue(high ? "H" : "M", forKey: "inputCorrectionLevel")
+        f.setValue("M", forKey: "inputCorrectionLevel")
         guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
               let cg = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(out, from: out.extent) else { return nil }
         return NSImage(cgImage: cg, size: out.extent.size)
     }
     static func prepareQR() {
-        let need = (wallets.map { ($0.address, false) } + [(alipay, true)]).filter { qrCache[key($0.0, $0.1)] == nil }
+        let need = (crypto + fiat).filter { $0.image == nil }.map(\.text).filter { qrCache[$0] == nil }
         guard !need.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async {
-            let drawn = need.compactMap { p in drawQR(p.0, high: p.1).map { (key(p.0, p.1), $0) } }
+            let drawn = need.compactMap { t in drawQR(t).map { (t, $0) } }
             DispatchQueue.main.async { for (k, img) in drawn where qrCache[k] == nil { qrCache[k] = img } }
         }
     }
 }
 
-/// 一个收款码：白底二维码；logo 不为空时中间垫一块白底放 logo（和支付宝自己的码一样）
+/// 一个收款码，白底圆角：给了图（微信赞赏码）就放那张图，没给就把 text 画成二维码。
+/// 两种外框一样大：二维码四周垫 7 点白边；图自己带着一圈白边，就不再垫
 struct QRCode: View {
-    let text: String
-    var logo: NSImage? = nil
+    var text: String = ""
+    var image: NSImage? = nil
     var side: CGFloat = 104
 
     var body: some View {
-        if let qr = Support.qrImage(text, high: logo != nil) {
-            Image(nsImage: qr).interpolation(.none).resizable().frame(width: side, height: side)
-                .overlay {
-                    if let logo {
-                        Image(nsImage: logo).resizable().interpolation(.high)
-                            .frame(width: (side * 0.22).rounded(), height: (side * 0.22).rounded())
-                            .padding((side * 0.025).rounded())
-                            .background(RoundedRectangle(cornerRadius: side * 0.06, style: .continuous).fill(.white))
-                    }
-                }
-                .padding(7).background(Color.white).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().interpolation(.high).frame(width: side + 14, height: side + 14)
+            } else if let qr = Support.qrImage(text) {
+                Image(nsImage: qr).interpolation(.none).resizable().frame(width: side, height: side).padding(7)
+            }
         }
+        .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
 /// 赞助方式：数字币、法币平时收着，点一下才展开（一次只开一个）；「更多」= 下面紧跟着的「联系开发者」。设置「赞助」、向导最后一页共用
 struct SponsorWays: View {
     @State private var open: Int?
+    @State private var pick = Support.picked
+
+    /// open：一开始就展开第几行（0 数字币、1 法币），平时不给 = 都收着
+    init(open: Int? = nil) { _open = State(initialValue: open) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1014,7 +1040,7 @@ struct SponsorWays: View {
             if open == 0 { crypto.padding(.top, 4).padding(.bottom, 14) }
             Divider()
             row(1, "chineseyuanrenminbisign.circle.fill", .blue, L("法币", "Fiat", "Moneda fiat", "العملات الورقية"),
-                L("人民币 · 支付宝", "CNY · Alipay", "CNY · Alipay", "اليوان الصيني · Alipay"))
+                L("人民币 · 微信赞赏码", "CNY · WeChat Reward Code", "CNY · Código de recompensa de WeChat", "اليوان الصيني · رمز مكافأة WeChat"))
             if open == 1 { fiat.padding(.top, 4).padding(.bottom, 14) }
             Divider()
             HStack(spacing: 10) {
@@ -1026,6 +1052,7 @@ struct SponsorWays: View {
             }
             .padding(.vertical, 9)
         }
+        .onChange(of: pick) { Support.picked = pick }
     }
 
     private func icon(_ name: String, _ color: Color) -> some View {
@@ -1051,24 +1078,16 @@ struct SponsorWays: View {
     }
 
     private var crypto: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(Support.wallets, id: \.address) { w in WalletCard(network: w.network, address: w.address) }
-            }
+        VStack(spacing: 10) {
+            PayCodes(codes: Support.crypto, pick: $pick[0])
             Text(L("请按地址对应的网络转账，选错网络将无法找回。", "Send on the matching network only. Funds sent on another network can’t be recovered.",
                    "Envía solo por la red que corresponde a cada dirección. Lo enviado por otra red no se puede recuperar.", "أرسل عبر الشبكة المطابقة للعنوان فقط. لا يمكن استرداد ما يُرسل عبر شبكة أخرى."))
-                .font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var fiat: some View {
-        VStack(spacing: 8) {
-            QRCode(text: Support.alipay, logo: Support.alipayLogo, side: 132)
-            Text(L("支付宝 · 人民币", "Alipay · CNY", "Alipay · CNY", "Alipay · اليوان الصيني")).font(.callout.weight(.semibold))
-            Text(L("打开支付宝，扫一扫", "Scan with the Alipay app", "Escanéalo con la app de Alipay", "امسحه بتطبيق Alipay")).font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.orange).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity)
     }
+
+    private var fiat: some View { PayCodes(codes: Support.fiat, pick: $pick[1]) }
 }
 
 /// 设置里「赞助」那一栏：赞助方式（点一下才展开）、联系开发者
@@ -1169,19 +1188,39 @@ struct CopyButton: View {
     }
 }
 
-/// 一个 USDT 收款码：二维码、哪个网络、地址、拷贝
-struct WalletCard: View {
-    let network: String
-    let address: String
+/// 一个收款码。name：一组有几个时按钮上的字；text：二维码内容；image：现成的码图（有它就不画二维码）；title：码下面那行；address：有就写出来、带拷贝按钮；hint：灰色小字
+struct PayCode {
+    let name: String
+    var text: String = ""
+    var image: NSImage? = nil
+    let title: String
+    var address: String? = nil
+    var hint: String? = nil
+}
+
+/// 一组收款码（数字币、法币）：有几个时上面一排系统分段按钮，点哪个只显示哪个的码和地址，不并排全摆出来；只有一个就不出按钮
+struct PayCodes: View {
+    let codes: [PayCode]
+    @Binding var pick: Int
 
     var body: some View {
+        let c = codes[min(max(pick, 0), codes.count - 1)]
         VStack(spacing: 8) {
-            QRCode(text: address)
-            Text("USDT · \(network)").font(.callout.weight(.semibold))
-            Text(address).font(.system(size: 10.5, design: .monospaced)).textSelection(.enabled)
-                .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
-            CopyButton(title: L("拷贝地址", "Copy Address", "Copiar dirección", "نسخ العنوان"), text: address)
-                .controlSize(.small)
+            if codes.count > 1 {
+                Picker("", selection: $pick) {
+                    ForEach(codes.indices, id: \.self) { Text(codes[$0].name).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.bottom, 4)
+            }
+            QRCode(text: c.text, image: c.image, side: 132)
+            Text(c.title).font(.callout.weight(.semibold))
+            if let a = c.address {
+                Text(a).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                    .lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.secondary)
+                CopyButton(title: L("拷贝地址", "Copy Address", "Copiar dirección", "نسخ العنوان"), text: a)
+                    .controlSize(.small).id(a)   // 换了一个码，「已拷贝 ✓」不跟过去
+            }
+            if let h = c.hint { Text(h).font(.footnote).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity)
     }

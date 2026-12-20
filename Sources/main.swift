@@ -909,6 +909,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self?.openSettings()
         }
         applyKeyMap()
+        applySmoothScroll()
         appliedData = settings.data
         ClipboardHistory.shared.start()
         // 每次启动都接管（退出时会还给系统）
@@ -1007,6 +1008,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                 self.show()
                 if let f = self.state.pages.joined().compactMap({ $0.folder }).first { self.state.openFolder(f.id) }
             case "switcher": Switcher.shared.peek()
+            case "switchlist":   // 现在 ⌘Tab 会列出哪些 App：写进临时文件夹的 qdt-switcher.txt
+                try? Switcher.shared.listText().write(toFile: NSTemporaryDirectory() + "qdt-switcher.txt", atomically: true, encoding: .utf8)
+            case let t? where t.hasPrefix("switchpick:"):   // switchpick:文本编辑 = 像在 ⌘Tab 里选中它再松手那样切过去
+                Switcher.shared.pick(String(t.dropFirst(11)))
             case let t? where t.hasPrefix("forcequit:"):   // forcequit:App 的 bundle id = 和在 ⌘Tab 里选中它按 Q 一样
                 if let a = NSRunningApplication.runningApplications(withBundleIdentifier: String(t.dropFirst(10))).first(where: { $0.activationPolicy == .regular }) { Switcher.forceQuit(a) }
             case "clips": self.showClipboard()   // 和按「最近拷贝」快捷键一样
@@ -1092,6 +1097,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                 try? "result=\(r.rawValue) buttons=\(a.buttons.map { "\($0.title):\($0.tag):\($0.keyEquivalent == "\u{1b}" ? "esc" : $0.keyEquivalent == "\r" ? "ret" : "-")" }) after=\(String(format: "%.2f", Date().timeIntervalSince(started)))".write(toFile: NSTemporaryDirectory() + "qdt-alert.txt", atomically: true, encoding: .utf8)
                 self.returnFocus()
             case "select": Shot.shared.start()   // 和按截图快捷键一样出框选的十字线
+            case let t? where t.hasPrefix("sponsorpng:"):   // sponsorpng:1:dark = 把赞助方式画成图片（展开第 2 行法币，0 是数字币），存进临时文件夹的 qdt-sponsor.png
+                let parts = t.dropFirst(11).split(separator: ":")
+                MainActor.assumeIsolated { self.renderSponsor(open: Int(parts.first ?? "") ?? 1, dark: parts.contains("dark")) }
             case let t? where t.hasPrefix("welcomepng:"):   // welcomepng:3:dark = 把介绍页第 4 页画成图片（不开窗口、不动屏幕），存进临时文件夹的 qdt-welcome-3.png
                 let parts = t.dropFirst(11).split(separator: ":")
                 MainActor.assumeIsolated { self.renderWelcome(page: Int(parts.first ?? "") ?? 0, dark: parts.contains("dark"), updated: parts.contains("news") ? Self.version : nil) }
@@ -1113,6 +1121,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             case "edit": self.state.setEditing(true)
             case "editoff": self.state.setEditing(false)
             case "folderclose": self.state.closeFolder()
+            case "scrollstate":   // 鼠标平滑滚动接没接上、吞了几格、发了几帧：写进临时文件夹的 qdt-scroll.txt
+                SmoothScroll.shared.stateText { try? $0.write(toFile: NSTemporaryDirectory() + "qdt-scroll.txt", atomically: true, encoding: .utf8) }
             case "siri": self.askSiri(nil)   // 和启动台里双指下拉一样交给 Siri AI
             case "siriclose": SiriAI.dismissBar()
             case "front": try? "front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-") active=\(NSApp.isActive) key=\(self.win.isKeyWindow) fr=\(String(describing: self.win.firstResponder)) vis=\(self.visible) ql=\(self.previewOpen) wiz=\(self.welcomeWindow?.isVisible == true) settings=\(self.settingsWindow?.isVisible == true) pane=\(SettingsNav.shared.pane?.rawValue ?? "-")".write(toFile: NSTemporaryDirectory() + "qdt-front.txt", atomically: true, encoding: .utf8)
@@ -3871,6 +3881,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         KeyRemap.apply(settings.data.keyMapOn, settings.data.keyMaps)
     }
 
+    func applySmoothScroll() {
+        SmoothScroll.shared.apply(settings.data.smoothScroll)
+        // 启动台那个窗口靠滚轮一格翻一页，要原样的；设置、向导、预览这些窗口照样平滑
+        SmoothScroll.shared.keepRaw([win, glassWin].compactMap { $0?.windowNumber })
+    }
+
     /// 替代 / 还原系统启动台：程序坞图标 + 系统捏合手势（只在装进「应用程序」后才做）
     func takeOver(_ on: Bool) {
         lastReplace = on
@@ -4172,6 +4188,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             || old!.hotKeyCode != d.hotKeyCode || old!.hotKeyMods != d.hotKeyMods
             || old!.clipHotCode != d.clipHotCode || old!.clipHotMods != d.clipHotMods { applyShotKey() }
         applyKeyMap()
+        applySmoothScroll()
         if let last = lastReplace, last != d.replaceSystem { takeOver(d.replaceSystem) }
         if old == nil || old!.showMenuBar != d.showMenuBar || old!.moreIcons != d.moreIcons {
             updateGeo(for: win?.screen ?? AnyScreen.get)   // 列数行数变了：启动台开着的话马上跟着变

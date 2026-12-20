@@ -13,6 +13,7 @@ struct SwitchItem: Identifiable {
     let name: String
     let icon: NSImage
     var badge: String?
+    var noWindow = false   // 还在运行、但一个窗口都没有（设置里打开「显示没有窗口的 App」才会列出来）
 }
 
 final class SwitcherModel: ObservableObject {
@@ -433,19 +434,19 @@ final class Switcher {
     }
 
     private func buildItems() -> [SwitchItem] {
-        let me = ProcessInfo.processInfo.processIdentifier
-        // 只列有窗口的 App：后台跑着、没有窗口的（比如 Python、关掉窗口的终端 / Chrome / Claude）不出现
+        // 平时只列有窗口的 App：后台跑着、没有窗口的（比如 Python、关掉窗口的终端 / Chrome / Claude）不出现；
+        // 设置里打开了「显示没有窗口的 App」，就和系统的 ⌘Tab 一样，开着的都列出来。
+        // 启动台+ 自己什么时候都不出现，设置窗口开着也一样（runningRegular 里已经去掉了）
         let running = Self.runningRegular()
-        var withWindows = takePrefetched() ?? Self.appsWithWindows(running)
-        // 启动台+ 自己也照窗口算：平时没窗口不出现；设置窗口开着（或缩在程序坞里）时和别的 App 一样出现
-        if Self.ownWindows.isEmpty == false { withWindows.insert(me) }
-        var apps = (running + [NSRunningApplication.current]).filter { withWindows.contains($0.processIdentifier) }
+        let withWindows = takePrefetched() ?? Self.appsWithWindows(running)
+        let all = AppSettings.shared.data.switcherNoWindow
+        var apps = running.filter { all || withWindows.contains($0.processIdentifier) }
         let rank = Dictionary(mru.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         apps.sort { (rank[$0.processIdentifier] ?? Int.max) < (rank[$1.processIdentifier] ?? Int.max) }
         return apps.map { a in
             SwitchItem(id: a.processIdentifier, app: a, name: a.localizedName ?? "",
                        icon: a.icon ?? NSWorkspace.shared.icon(forFile: a.bundleURL?.path ?? "/"),
-                       badge: Badges.label(for: a))
+                       badge: Badges.label(for: a), noWindow: !withWindows.contains(a.processIdentifier))
         }
     }
 
@@ -503,8 +504,8 @@ final class Switcher {
         switch id {
         case 110, 119:
             // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
-            // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）。启动台+ 自己不理（2026-12-14 我定的：只从菜单里点、或在设置窗口按 ⌘Q 退）
-            if let it = current, it.app != NSRunningApplication.current { Self.forceQuit(it.app) }
+            // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）
+            if let it = current { Self.forceQuit(it.app) }
         case 112, 121: finish()
         case 113, 117: move(-1)
         case 114, 118: move(1)
@@ -677,7 +678,7 @@ final class Switcher {
     private func commit() {
         let it = current
         finish()
-        if let it { Self.activate(it.app) }
+        if let it { Self.activate(it.app, reopen: it.noWindow) }
     }
 
     /// 截图开始了：面板摆着的就原样定住，让它能被截进去；还没摆出来的直接作罢
@@ -761,6 +762,17 @@ final class Switcher {
     }
 #endif
 
+#if PERSONAL
+    /// 自己电脑上测试用：现在 ⌘Tab 会列出哪些 App（没窗口的后面标出来）
+    func listText() -> String {
+        buildItems().map { $0.name + ($0.noWindow ? "  （没有窗口）" : "") }.joined(separator: "\n") + "\n"
+    }
+    /// 自己电脑上测试用：像在面板里选中这个 App 再松手那样切过去
+    func pick(_ name: String) {
+        if let it = buildItems().first(where: { $0.name == name }) { Self.activate(it.app, reopen: it.noWindow) }
+    }
+#endif
+
     private func hidePanel() {
         guard shown else { return }
         shown = false
@@ -787,31 +799,29 @@ final class Switcher {
         if getPSN(pid, &psn) == noErr { _ = setFront(&psn, 0, 0x200) }
     }
 
-    /// 启动台+ 自己的正经窗口（设置窗口这些，带标题栏的）；启动台界面、⌘Tab 面板不算
-    static var ownWindows: [NSWindow] {
-        NSApp.windows.filter { $0.styleMask.contains(.titled) && ($0.isVisible || $0.isMiniaturized) }
-    }
-
-    static func activate(_ app: NSRunningApplication, restore: Bool = true) {
-        // 切到启动台+ 自己：把设置窗口拿到前面（缩在程序坞里的放出来）
-        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            NSApp.activate(ignoringOtherApps: true)
-            for w in ownWindows {
-                if w.isMiniaturized { w.deminiaturize(nil) }
-                w.makeKeyAndOrderFront(nil)
-            }
-            return
-        }
+    /// reopen：这个 App 一个窗口都没有，切过去的同时请它开一个窗口（不然切过去了只有菜单栏）
+    static func activate(_ app: NSRunningApplication, restore: Bool = true, reopen: Bool = false) {
         if app.isHidden { app.unhide() }
         // 新系统不让后台程序把别的 App 切到前台（普通的切换请求被拒）：直接用系统底层的方法切，不再先等 0.05 秒看普通的成没成
         forceFront(app.processIdentifier)
         app.activate(options: [.activateAllWindows])
         if restore { restoreMinimized(app) }
+        if reopen { reopenWindow(app) }
         // 万一还没到前台，过一下再切一次
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier else { return }
             forceFront(app.processIdentifier)
         }
+    }
+
+    /// 像点它的程序坞图标那样，请没有窗口的 App 开一个窗口（访达开一个新窗口，Claude 这类把主窗口摆回来）。
+    /// 同一个 App 开着好几份时（比如四开的测试浏览器）分不清请的是哪一份，就只切过去
+    private static func reopenWindow(_ app: NSRunningApplication) {
+        guard let url = app.bundleURL, url.pathExtension == "app",
+              NSWorkspace.shared.runningApplications.filter({ $0.bundleURL == url }).count == 1 else { return }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, _ in }
     }
 
     /// 窗口全都缩到程序坞里了（点了黄色按钮）：切过去时放出一个来，不然切过去了也看不到窗口。
@@ -1409,12 +1419,14 @@ final class KeyTap {
     private var remoteCache: [pid_t: Bool] = [:]
     private func isRemote(_ app: NSRunningApplication) -> Bool {
         if let v = remoteCache[app.processIdentifier] { return v }
-        var remote = false
-        if let path = app.bundleURL?.path, let info = AppScanner.info(path: path) {
-            remote = info.tags.contains { ["远程", "远程控制", "远程桌面", "虚拟机"].contains($0) }
-        }
+        let remote = Self.remoteKind(app)
         remoteCache[app.processIdentifier] = remote
         return remote
+    }
+    /// 现查一遍，不记（哪个线程都能调；平滑滚动在自己的线程上用，自己记）
+    static func remoteKind(_ app: NSRunningApplication) -> Bool {
+        guard let path = app.bundleURL?.path, let info = AppScanner.info(path: path) else { return false }
+        return info.tags.contains { ["远程", "远程控制", "远程桌面", "虚拟机"].contains($0) }
     }
 
     /// 交给主线程去做；主线程卡住那会儿攒下的不再补做（那时守护进程已经交给系统处理了）

@@ -1,5 +1,5 @@
 // 欢迎向导和功能介绍：新装打开时出来，以后在 设置 → 关于 →「新手引导」能再看。
-// 新装、再看一次：欢迎（6 个功能，点哪个翻到哪页）→ 每个功能一页（配图、快捷键、怎么用）→ 权限 → 赞助；
+// 新装、再看一次：欢迎（每个功能一个格子，点哪个翻到哪页）→ 每个功能一页（配图、快捷键、怎么用）→ 权限 → 赞助；
 // 换了新版：本次更新 → 权限 → 赞助
 import AppKit
 import SwiftUI
@@ -89,7 +89,7 @@ struct NewsItems: View {
 
 /// 介绍页讲的功能：一页一个；⌘Tab 和键盘映射在同一页
 enum TourFeature {
-    case launchpad, search, clips, shot, ask, switcher
+    case launchpad, search, clips, shot, ask, switcher, scroll
 
     var symbol: String {
         switch self {
@@ -99,6 +99,7 @@ enum TourFeature {
         case .shot: return "camera.viewfinder"
         case .ask: return "sparkles"
         case .switcher: return "command"
+        case .scroll: return "computermouse.fill"
         }
     }
     var color: Color {
@@ -109,6 +110,7 @@ enum TourFeature {
         case .shot: return .red
         case .ask: return .purple
         case .switcher: return .green
+        case .scroll: return .teal
         }
     }
     /// 向导里没有开关（2026-12-16 我定的：要关去设置里关）；在设置里关掉的，这一页说一声去哪打开
@@ -119,6 +121,7 @@ enum TourFeature {
         case .shot: return d.shotOn
         case .ask: return d.askOn
         case .switcher: return d.switcherOn
+        case .scroll: return d.smoothScroll
         }
     }
     var pane: SettingsPane {
@@ -162,7 +165,7 @@ struct TourPage {
 
 /// 每个功能一页的内容（四种语言）：只讲最常用的几样，一行一句大白话（2026-12-16 我定的：普通人看得懂、别写没必要的）；改了功能记得跟着改这里
 enum Tour {
-    static var pages: [TourPage] { [launchpad, search, clips, shot, ask, switcher] }
+    static var pages: [TourPage] { [launchpad, search, clips, shot, ask, switcher, scroll] }
 
     static var launchpad: TourPage {
         TourPage(feature: .launchpad, title: L("启动台", "Launchpad", "Launchpad", "\u{2066}Launchpad\u{2069}"),
@@ -269,6 +272,21 @@ enum Tour {
             ], keymap: true),
         ])
     }
+
+    // 鼠标平滑滚动：只管鼠标滚轮；不认游戏，这里提一句玩的时候自己关（2026-12-20 我定的）
+    static var scroll: TourPage {
+        TourPage(feature: .scroll, title: L("鼠标平滑滚动", "Smooth Mouse Scrolling", "Desplazamiento suave del ratón", "تمرير سلس للماوس"),
+                 pitch: L("鼠标滚轮像触控板一样顺，不再一格一跳", "The mouse wheel glides like a trackpad instead of jumping notch by notch", "La rueda del ratón se desliza como un trackpad, sin ir a saltos", "تنساب عجلة الماوس كلوحة التعقب بدل القفز درجة درجة"),
+                 groups: [
+            TourGroup(heading: "", rows: [
+                TourRow([.text(L("滚轮", "Scroll wheel", "Rueda del ratón", "عجلة الماوس"))], L("慢慢起步、慢慢停下；连着滚，越滚越快", "Eases in and out; keep rolling and it goes faster", "Arranca y se detiene con suavidad; si sigues girando, va más rápido", "تبدأ وتتوقف بنعومة، ومع استمرار التدوير تزداد السرعة")),
+                TourRow([.text(L("⇧ 滚轮", "⇧-scroll", "⇧ + rueda", "\u{2066}⇧\u{2069} + العجلة"))], L("左右滚", "Scroll sideways", "Desplaza hacia los lados", "مرّر أفقيًا")),
+                TourRow([.text(L("触控板", "Trackpad", "Trackpad", "لوحة التعقب")), .text(L("妙控鼠标", "Magic Mouse", "Magic Mouse", "\u{2066}Magic Mouse\u{2069}"))], L("和原来一样，不受影响", "Work as before; not affected", "Funcionan como siempre; no les afecta", "تعملان كما كانتا دون أي تغيير")),
+            ]),
+        ], tips: [
+            L("游戏里可能受影响，玩的时候在设置里关掉", "Games may be affected; turn it off in Settings while you play", "Los juegos pueden verse afectados; desactívalo en Ajustes mientras juegas", "قد تتأثر الألعاب؛ أوقفه من الإعدادات أثناء اللعب"),
+        ])
+    }
 }
 
 // MARK: - 每页上面的示意图：照现在的界面用代码画（不是截图）：四种语言都对、多大屏幕都清楚，图标用这台电脑上苹果自带的 App
@@ -301,6 +319,7 @@ struct TourPicture: View {
             case .shot: shot
             case .ask: ask
             case .switcher: switcher
+            case .scroll: wheel
             }
         }
         .frame(maxWidth: .infinity).frame(height: Self.height)
@@ -564,6 +583,38 @@ struct TourPicture: View {
             .frame(width: 54, height: 48)
             .background { panel(RoundedRectangle(cornerRadius: 9, style: .continuous)) }
     }
+
+    // 鼠标平滑滚动：左边是原来的滚轮（一格一跳，像台阶），右边是平滑以后（缓起缓停的一条线）
+    private var wheel: some View {
+        HStack(spacing: 18) {
+            Image(systemName: "computermouse.fill").font(.system(size: 38))
+            track(smooth: false)
+            Image(systemName: "arrow.right").font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+            track(smooth: true)
+        }
+    }
+    private func track(smooth: Bool) -> some View {
+        Path { p in
+            let w: CGFloat = 132, h: CGFloat = 68
+            p.move(to: CGPoint(x: 0, y: h))
+            if smooth {
+                p.addCurve(to: CGPoint(x: w, y: 0), control1: CGPoint(x: w * 0.45, y: h), control2: CGPoint(x: w * 0.55, y: 0))
+            } else {
+                var y = h
+                for i in 0..<4 {
+                    let x = w * (CGFloat(i) + 0.5) / 4
+                    p.addLine(to: CGPoint(x: x, y: y))
+                    y -= h / 4
+                    p.addLine(to: CGPoint(x: x, y: y))
+                }
+                p.addLine(to: CGPoint(x: w, y: 0))
+            }
+        }
+        .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+        .frame(width: 132, height: 68)
+        .padding(.horizontal, 20).padding(.vertical, 18)
+        .background { panel(RoundedRectangle(cornerRadius: 12, style: .continuous)) }
+    }
 }
 
 // MARK: - 向导窗口
@@ -592,7 +643,7 @@ struct WelcomeView: View {
         _page = State(initialValue: max(0, min(startPage, Self.steps(updated).count - 1)))
     }
 
-    /// 有哪几页：新装、再看一次是 欢迎 → 6 个功能 → 权限 → 赞助；换了新版是 本次更新 → 6 个功能 → 权限 → 赞助（2026-12-13 我定的：本次更新在点更新时已经看过，更新完还要把每个功能怎么用再讲一遍）
+    /// 有哪几页：新装、再看一次是 欢迎 → 每个功能一页 → 权限 → 赞助；换了新版是 本次更新 → 每个功能一页 → 权限 → 赞助（2026-12-13 我定的：本次更新在点更新时已经看过，更新完还要把每个功能怎么用再讲一遍）
     private enum Step: Equatable { case news, welcome, feature(Int), permissions, sponsor }
     private static func steps(_ updated: String?) -> [Step] {
         updated == nil ? [.welcome] + Tour.pages.indices.map { .feature($0) } + [.permissions, .sponsor]
@@ -651,7 +702,7 @@ struct WelcomeView: View {
         page = p
     }
 
-    // MARK: 欢迎：一句话介绍，6 个功能各一个格子（点了翻到那一页）
+    // MARK: 欢迎：一句话介绍，每个功能一个格子（点了翻到那一页）
 
     private func welcomePage(_ pages: [TourPage]) -> some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -660,7 +711,7 @@ struct WelcomeView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("欢迎使用启动台+", "Welcome to Launchpad+", "Te damos la bienvenida a Launchpad+", "مرحبًا بك في \u{2066}Launchpad+\u{2069}"))
                         .font(.title2.bold())
-                    Text(L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI 和 ⌘Tab 切换。花两分钟看看怎么用，不想要的以后在设置里关掉就行。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab switching. Take two minutes to see how it works; you can turn off anything you don’t want in Settings.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA y cambio de apps con ⌘Tab. Dedica dos minutos a ver cómo funciona; lo que no quieras lo puedes desactivar en Ajustes.", "يعود \u{2066}Launchpad\u{2069} إلى جهازك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069}. خصّص دقيقتين لمعرفة طريقة العمل، ويمكنك إيقاف ما لا تريده من الإعدادات."))
+                    Text(L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI、⌘Tab 切换和鼠标平滑滚动。花两分钟看看怎么用，不想要的以后在设置里关掉就行。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and smooth mouse scrolling. Take two minutes to see how it works; you can turn off anything you don’t want in Settings.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y desplazamiento suave del ratón. Dedica dos minutos a ver cómo funciona; lo que no quieras lo puedes desactivar en Ajustes.", "يعود \u{2066}Launchpad\u{2069} إلى جهازك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} والتمرير السلس للماوس. خصّص دقيقتين لمعرفة طريقة العمل، ويمكنك إيقاف ما لا تريده من الإعدادات."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -742,7 +793,7 @@ struct WelcomeView: View {
             setupRow(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام")) {
                 AskAppPicker(settings: settings) { EmptyView() }.labelsHidden().fixedSize()
             }
-        case .launchpad, .switcher:
+        case .launchpad, .switcher, .scroll:
             EmptyView()
         }
     }
@@ -1014,6 +1065,17 @@ extension Controller {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("qdt-welcome-\(page).png")
         guard let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
         try? png.write(to: url)
+    }
+
+    /// 测试用：把赞助方式画成图片存进临时文件夹的 qdt-sponsor.png，open = 展开第几行（0 数字币、1 法币），看收款码显示得对不对
+    @MainActor func renderSponsor(open: Int, dark: Bool) {
+        let v = SponsorWays(open: open).frame(width: 420).padding(20)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .background(dark ? Color(white: 0.16) : Color(white: 0.93))
+        let r = ImageRenderer(content: v)
+        r.scale = 2
+        guard let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
+        try? png.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("qdt-sponsor.png"))
     }
 }
 #endif

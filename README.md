@@ -33,8 +33,9 @@
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
 - **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
 - **问 AI**：搜索时打字、截图后点一下都能问，直接交给电脑上的 AI App（豆包、ChatGPT 等）
-- **⌘Tab**：只列有窗口的 App，下面能预览窗口
+- **⌘Tab**：只列有窗口的 App（设置里能改成全都列出），下面能预览窗口
 - **键盘映射**：把一个键换成另一个键
+- **鼠标平滑滚动**：滚轮像触控板一样顺，触控板不受影响；游戏里可能受影响，玩的时候在设置里关掉
 
 退出就全部还给系统，不收集任何数据。
 
@@ -51,8 +52,9 @@ Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI a
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
 - **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
 - **Ask AI**: type in search or click below a screenshot, and it goes straight to an AI app on your Mac (ChatGPT, Gemini, Claude and more)
-- **⌘Tab**: only apps with windows, with window previews
+- **⌘Tab**: only apps with windows (or all running apps, your choice in Settings), with window previews
 - **Key mapping**: turn one key into another
+- **Smooth mouse scrolling**: the scroll wheel glides like a trackpad; trackpads are not affected. Games may be affected, so turn it off in Settings while playing
 
 Quit to undo everything. No data collection.
 
@@ -77,11 +79,11 @@ Developed and tested on a MacBook Air (M1, 8 GB). If something doesn’t work on
 </details>
 
 <details>
-<summary><b>法币 · Fiat</b>：人民币 · 支付宝 · CNY · Alipay</summary>
+<summary><b>法币 · Fiat</b>：人民币 · 微信赞赏码 · CNY · WeChat Reward Code</summary>
 
-<img src="alipay.png" width="180" alt="支付宝 · Alipay">
+<img src="wechat.png" width="180" alt="微信赞赏码 · WeChat Reward Code">
 
-打开支付宝，扫一扫 · Scan with Alipay
+打开微信，扫一扫 · Scan with WeChat
 
 </details>
 
