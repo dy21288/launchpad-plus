@@ -568,6 +568,8 @@ struct SettingsView: View {
         // 窗口背景用系统默认的（和系统设置 App 一样：左边栏是系统玻璃，右边是系统窗口底色），不另外铺玻璃：
         // 整块铺液态玻璃时，系统液态玻璃调成「透明」的电脑上背后的东西全透出来，字都看不清
         .frame(minWidth: 680, minHeight: 420)
+        // 每一页搭好就一直留着，所以感谢榜要在这里看：每次切到「赞助」都看一眼名单
+        .onChange(of: nav.pane, initial: true) { if nav.pane == .donate { Sponsors.shared.refresh() } }
     }
 }
 
@@ -866,7 +868,7 @@ enum Permissions {
 
     static let items: [Item] = {
         var list: [Item] = []
-        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键、截图和平滑滚动要用它", "Used by ⌘Tab, shortcuts, screenshots and smooth scrolling", "Lo usan ⌘Tab, los atajos, las capturas y el desplazamiento suave", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة والتمرير السلس"),
+        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键、截图、问 AI 和平滑滚动要用它", "Used by ⌘Tab, shortcuts, screenshots, Ask AI and smooth scrolling", "Lo usan ⌘Tab, los atajos, las capturas, Preguntar a la IA y el desplazamiento suave", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة وسؤال الذكاء الاصطناعي والتمرير السلس"),
                          ok: { AXIsProcessTrusted() },
                          fix: {
                              let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -974,7 +976,7 @@ enum Support {
     /// 「关于」第一张卡片最上面的介绍：先一句说它是什么（字大一点），再一段开发者的话（灰字）；
     /// 系统要求、开发测试、自动更新这些一行一项写在下面（AboutSections），卡片下面不挂小字（2026-12-12 我定的）
     static var lead: String {
-        L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI 和 ⌘Tab 切换。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab switching.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA y cambio de apps con ⌘Tab.", "يعود \u{2066}Launchpad\u{2069} إلى جهاز \u{2066}Mac\u{2069} لديك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069}.")
+        L("启动台回来了，还带上了搜索、最近拷贝、截图、问 AI、⌘Tab 切换和鼠标平滑滚动。", "Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab switching and smooth mouse scrolling.", "Launchpad vuelve a tu Mac, con búsqueda, Copias recientes, capturas, Preguntar a la IA, cambio de apps con ⌘Tab y desplazamiento suave del ratón.", "يعود \u{2066}Launchpad\u{2069} إلى جهاز \u{2066}Mac\u{2069} لديك، ومعه البحث والنسخ الأخيرة ولقطات الشاشة وسؤال الذكاء الاصطناعي والتبديل بـ \u{2066}⌘Tab\u{2069} والتمرير السلس للماوس.")
     }
     static var note: String {
         L("样子和手感尽量和系统一致。每个功能怎么用，看下面的新手引导。", "Made to look and feel as close to macOS as possible. See the Welcome Guide below for how each feature works.", "Hecho para verse y sentirse lo más parecido posible a macOS. En la Guía de bienvenida de abajo verás cómo funciona cada función.", "صُمّم ليكون أقرب ما يمكن إلى النظام شكلًا وإحساسًا. لمعرفة طريقة عمل كل ميزة، انظر «دليل الترحيب» أدناه.")
@@ -1007,6 +1009,76 @@ enum Support {
     }
 }
 
+/// 感谢榜：名单是 GitHub 上单独一个小仓库里的 sponsors.json，只有名字和总额；谁能上榜由我在群里发 /zanzhu 决定，App 只管读。
+/// 打开菜单、赞助页、向导时，还有每小时，去看一眼（5 分钟内看过就不再问），不用等 App 出新版；读到的记在本机，没联网就显示上次的
+final class Sponsors: ObservableObject {
+    static let shared = Sponsors()
+    struct Person: Equatable {
+        let name: String   // 空的 = 匿名（不留名的都加在这一行）
+        let total: Double  // 美元
+        var shown: String { name.isEmpty ? L("匿名", "Anonymous", "Anónimo", "مجهول") : "\u{2068}\(name)\u{2069}" }   // 前后两个看不见的字：阿语界面里名字和金额不会前后颠倒
+        var money: String {
+            // 有零头才写小数：$5、$1.5、$14.9
+            total.formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(0...2)).locale(Locale(identifier: Lang.zh ? "zh_CN" : Lang.code)))
+        }
+    }
+    /// 小标题。不写一共几个人：「匿名」那一行是好多人加在一起的
+    static var title: String { L("感谢榜", "Supporters", "Agradecimientos", "الداعمون") }
+    /// 前三名的奖牌：苹果自带的表情图案（菜单栏、设置、向导都用它）
+    static let medals = ["🥇", "🥈", "🥉"]
+    @Published private(set) var list: [Person] = []
+    private static let api = URL(string: "https://api.github.com/repos/dy21288/launchpad-plus-sponsors/contents/sponsors.json")!
+    private static let cacheKey = "sponsors.cache"
+    private static let every: TimeInterval = 300
+    private var asked: Date?
+
+    private init() {
+        if let d = UserDefaults.standard.data(forKey: Self.cacheKey) { list = Self.parse(d) ?? [] }
+    }
+
+    func refresh() {
+        if let asked, -asked.timeIntervalSinceNow < Self.every { return }
+        asked = Date()
+        var r = URLRequest(url: Self.api, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        r.setValue("application/vnd.github.raw+json", forHTTPHeaderField: "Accept")
+        r.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: r) { data, resp, _ in
+            let code = (resp as? HTTPURLResponse)?.statusCode
+            let got = code == 200 ? data.flatMap(Self.parse) : nil
+            DispatchQueue.main.async {
+                if let got, let data { self.use(got, data) }
+                if code == nil { self.asked = nil }   // 没联网：下次打开再看，不用等 5 分钟
+            }
+        }.resume()
+    }
+
+    private func use(_ got: [Person], _ data: Data) {
+        UserDefaults.standard.set(data, forKey: Self.cacheKey)
+        if got != list { list = got }
+    }
+
+    /// 总额从多到少排。名字里的换行、看不见的控制字去掉，太长的截断：万一名单写错了，也不会把菜单撑坏
+    private static func parse(_ data: Data) -> [Person]? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = obj["list"] as? [[String: Any]] else { return nil }
+        return rows.compactMap { row -> Person? in
+            guard let total = (row["total"] as? NSNumber)?.doubleValue, total > 0, total.isFinite else { return nil }
+            let bad = CharacterSet.controlCharacters.union(.newlines)
+            let name = String(String.UnicodeScalarView((row["name"] as? String ?? "").unicodeScalars.filter { !bad.contains($0) }))
+            return Person(name: String(name.trimmingCharacters(in: .whitespaces).prefix(24)), total: total)
+        }
+        .enumerated().sorted { ($1.element.total, $0.offset) < ($0.element.total, $1.offset) }.map(\.element)
+    }
+
+    #if PERSONAL
+    /// 测试用：直接换成给的名单（不存、不联网），看排版
+    func fake(_ json: String) {
+        asked = Date()
+        list = Self.parse(Data(json.utf8)) ?? []
+    }
+    #endif
+}
+
 /// 一个收款码，白底圆角：给了图（微信赞赏码）就放那张图，没给就把 text 画成二维码。
 /// 两种外框一样大：二维码四周垫 7 点白边；图自己带着一圈白边，就不再垫
 struct QRCode: View {
@@ -1026,7 +1098,7 @@ struct QRCode: View {
     }
 }
 
-/// 赞助方式：数字币、法币平时收着，点一下才展开（一次只开一个）；「更多」= 下面紧跟着的「联系开发者」。设置「赞助」、向导最后一页共用
+/// 赞助方式：数字币、法币平时收着，点一下才展开（一次只开一个）；「更多」= 上面的「联系开发者」。设置「赞助」、向导最后一页共用
 struct SponsorWays: View {
     @State private var open: Int?
     @State private var pick = Support.picked
@@ -1090,21 +1162,79 @@ struct SponsorWays: View {
     private var fiat: some View { PayCodes(codes: Support.fiat, pick: $pick[1]) }
 }
 
-/// 设置里「赞助」那一栏：赞助方式（点一下才展开）、联系开发者
+/// 设置里「赞助」那一栏，从上到下：联系开发者、赞助方式（点一下才展开）、感谢榜
 struct SponsorSections: View {
     var body: some View {
-        // 「赞助」只在页标题说一次（2026-12-12 我说这页提到太多次赞助）：开头一句和赞助方式放一张卡片，不另起小标题，下面不挂小字
+        ContactSection()
+        // 「赞助」只在页标题说一次：开头一句和赞助方式放一张卡片，不另起小标题，下面不挂小字；排名叫「感谢榜」
         Section {
             Text(L("启动台+ 免费，所有功能都能用。如果它帮到了你，欢迎支持后续更新。", "Launchpad+ is free, every feature included. If it helps you, your support keeps the updates coming.", "Launchpad+ es gratis, con todas las funciones. Si te resulta útil, tu apoyo ayuda a que sigan llegando actualizaciones.", "\u{2066}Launchpad+\u{2069} مجاني بكل ميزاته. إذا كان مفيدًا لك، فدعمك يساعد على استمرار التحديثات."))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 2)
             SponsorWays()
         }
-        ContactSection()
+        Section {
+            SponsorBoard()
+        } header: {
+            Text(Sponsors.title)
+        }
     }
 }
 
-/// 设置「赞助」里的「联系开发者」：GitHub、邮箱（拷贝）、小红书（2026-12-12 我定的顺序）；下面不挂小字（反馈、其他支付方式上面都说过了）
+/// 感谢榜的内容：先放前 10 名，多了点「显示全部」；最后一行写怎么上榜。一行一个人，外面套什么（设置的表单、向导的卡片）由外面定
+struct SponsorBoard: View {
+    var card = false   // 向导里：不是表单，自己画分隔线、留上下边距
+    @ObservedObject private var sponsors = Sponsors.shared
+    @State private var all = false
+    private static let first = 10
+
+    var body: some View {
+        let list = sponsors.list
+        let shown = all ? list : Array(list.prefix(Self.first))
+        Group {
+            ForEach(shown.indices, id: \.self) { i in
+                line {
+                    HStack(spacing: 10) {
+                        rank(i + 1)
+                        Text(shown[i].shown).lineLimit(1).textSelection(.enabled)
+                        Spacer(minLength: 8)
+                        Text(shown[i].money).monospacedDigit().foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+            }
+            if list.count > shown.count {
+                line { Button(L("显示全部", "Show All", "Mostrar todo", "عرض الكل")) { all = true } }
+            }
+            Text(L("名字和付款截图发给开发者，会公开显示，支持叠加多次赞助。", "Send the developer your name and a payment screenshot to be listed publicly. Multiple contributions add up.",
+                   "Envía tu nombre y una captura del pago al desarrollador para aparecer aquí públicamente. Las aportaciones se suman.", "أرسل اسمك ولقطة للدفع إلى المطوّر ليظهر اسمك هنا للجميع. تُجمع المساهمات المتعددة."))
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, card ? 8 : 0)
+        }
+        .onAppear { sponsors.refresh() }
+    }
+
+    @ViewBuilder private func line<V: View>(@ViewBuilder _ v: () -> V) -> some View {
+        if card {
+            v().padding(.vertical, 8)
+            Divider()
+        } else {
+            v()
+        }
+    }
+
+    /// 前三名是奖牌，后面是灰的带圈数字；50 名以后系统没有带圈的数字，直接写数字
+    @ViewBuilder private func rank(_ n: Int) -> some View {
+        if n <= Sponsors.medals.count {
+            Text(Sponsors.medals[n - 1]).font(.system(size: 22)).frame(width: 26)
+        } else if n <= 50 {
+            Image(systemName: "\(n).circle.fill").font(.system(size: 19)).foregroundStyle(Color.secondary.opacity(0.5)).frame(width: 26)
+        } else {
+            Text("\(n)").font(.callout).monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 26)
+        }
+    }
+}
+
+/// 设置「赞助」最上面的「联系开发者」：GitHub、邮箱（拷贝）、小红书（我定的顺序）；下面不挂小字
 struct ContactSection: View {
     var body: some View {
         Section {
@@ -1275,7 +1405,7 @@ struct AboutSections: View {
                 Text(L("不收集任何数据", "No data collected", "No recopila datos", "لا يجمع أي بيانات"))
             } label: {
                 rowLabel(L("隐私", "Privacy", "Privacidad", "الخصوصية"),
-                         L("只有检查更新时才联网", "Launchpad+ goes online only to check for updates", "Launchpad+ solo se conecta para buscar actualizaciones", "لا يتصل \u{2066}Launchpad+\u{2069} بالإنترنت إلا للتحقق من التحديثات"))
+                         L("只有检查更新、读取感谢榜时才联网", "Launchpad+ goes online only to check for updates and load the Supporters list", "Launchpad+ solo se conecta para buscar actualizaciones y cargar los Agradecimientos", "لا يتصل \u{2066}Launchpad+\u{2069} بالإنترنت إلا للتحقق من التحديثات وتحميل قائمة الداعمين"))
             }
             LabeledContent(L("新手引导", "Welcome Guide", "Guía de bienvenida", "دليل الترحيب")) {
                 Button(L("再看一次…", "Show Again…", "Ver otra vez…", "عرض مجددًا…")) { controller.showWelcome(replay: true) }

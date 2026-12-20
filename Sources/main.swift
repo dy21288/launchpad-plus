@@ -4,6 +4,7 @@ import SwiftUI
 import Carbon
 import ServiceManagement
 import Quartz
+import Combine
 
 /// 启动台背景玻璃单独的窗口：按「当前窗口」的样子画玻璃（和系统「应用程序」窗口一样清亮；不这样系统按没激活的窗口画，发灰发雾）
 final class GlassWindow: NSWindow {
@@ -114,6 +115,12 @@ final class ComposeTextView: NSTextView {
         guard hasMarkedText(), r.location != NSNotFound, let m = Range(r, in: string) else { return string }
         return string.replacingCharacters(in: m, with: string[m].filter { $0 != " " && $0 != "'" })
     }
+}
+
+/// 菜单一点开就叫一声（菜单栏的菜单用它去看感谢榜有没有变）
+final class MenuOpened: NSObject, NSMenuDelegate {
+    var run: () -> Void = {}
+    func menuWillOpen(_ menu: NSMenu) { run() }
 }
 
 final class MenuAction: NSObject {
@@ -1097,6 +1104,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 try? "result=\(r.rawValue) buttons=\(a.buttons.map { "\($0.title):\($0.tag):\($0.keyEquivalent == "\u{1b}" ? "esc" : $0.keyEquivalent == "\r" ? "ret" : "-")" }) after=\(String(format: "%.2f", Date().timeIntervalSince(started)))".write(toFile: NSTemporaryDirectory() + "qdt-alert.txt", atomically: true, encoding: .utf8)
                 self.returnFocus()
             case "select": Shot.shared.start()   // 和按截图快捷键一样出框选的十字线
+            case let t? where t.hasPrefix("sponsorlist:"):   // sponsorlist:{"list":[{"name":"小鱼","total":300}]} = 感谢榜换成给的名单看排版（不存，重开就没了）
+                Sponsors.shared.fake(String(t.dropFirst(12)))
             case let t? where t.hasPrefix("sponsorpng:"):   // sponsorpng:1:dark = 把赞助方式画成图片（展开第 2 行法币，0 是数字币），存进临时文件夹的 qdt-sponsor.png
                 let parts = t.dropFirst(11).split(separator: ":")
                 MainActor.assumeIsolated { self.renderSponsor(open: Int(parts.first ?? "") ?? 1, dark: parts.contains("dark")) }
@@ -1177,6 +1186,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 检查更新：开机后 1 分钟查一次，之后每 6 小时看一眼（一天最多真的去问一次 GitHub）
         DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.checkUpdates() }
         Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in self?.checkUpdates() }
+        // 感谢榜：每小时看一次名单，菜单一打开就是新的（打开菜单、赞助页时也会看）
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in Sponsors.shared.refresh() }
         // 记下已经允许的权限，换新版时好认出失效的（在后台问，不占主线程）
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
             let clipboard = Permissions.clipboardOK   // 剪贴板那项只能在主线程问
@@ -4199,6 +4210,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     @objc func openSettings() {
         hide(animated: false, deactivate: false)
+        Sponsors.shared.refresh()   // 上次就停在「赞助」页的，再打开不算换页，要在这里看名单
         if settingsWindow == nil {
             // 和系统设置一样：左边分类、右边内容，窗口大小固定（屏幕小就矮一点），内容多了右边上下滚动
             let hc = NSHostingController(rootView: SettingsView(settings: settings, controller: self))
@@ -4364,6 +4376,16 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private weak var searchMenuItem: NSMenuItem?
     private weak var shotMenuItem: NSMenuItem?
+    private var rankMenuItems: [NSMenuItem] = []   // 菜单最后三栏（权限、赞助、关于）：右边依次是感谢榜前三名
+    private var rankWatch: AnyCancellable?
+    private let menuOpened = MenuOpened()
+
+    /// 感谢榜前三名写在「权限、赞助、关于」三行右边（系统菜单自带的角标），没有那么多人就空着
+    private func syncMenuRank(_ list: [Sponsors.Person]) {
+        for (i, it) in rankMenuItems.enumerated() {
+            it.badge = i < min(list.count, Sponsors.medals.count) ? NSMenuItemBadge(string: "\(Sponsors.medals[i]) \(list[i].shown) \(list[i].money)") : nil
+        }
+    }
 
     /// 菜单里「搜索」「截图」旁边标上启动台+ 自己现在的快捷键（功能关着就不标）
     private func syncMenuKeys() {
@@ -4418,6 +4440,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
         }
         syncMenuKeys()
+        rankMenuItems = Array(m.items.suffix(3))
+        rankWatch = Sponsors.shared.$list.sink { [weak self] in self?.syncMenuRank($0) }
+        menuOpened.run = { Sponsors.shared.refresh() }
+        m.delegate = menuOpened
+        Sponsors.shared.refresh()
         m.addItem(.separator())
         add(m, L("退出启动台+", "Quit Launchpad+", "Salir de Launchpad+", "إنهاء \u{2066}Launchpad+\u{2069}")) { Controller.quit() }
         item.menu = m   // 和别的 App 一样：点一下出菜单

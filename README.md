@@ -26,13 +26,13 @@
 
 ---
 
-把熟悉的「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI 和 ⌘Tab。
+把熟悉的「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI、⌘Tab 和鼠标平滑滚动。
 
 - **启动台**：按 ⌘空格，或拇指和三四指合拢打开；拖动排序、建文件夹
 - **搜索**：打开启动台直接打字，找 App、文件、设置，也能计算、换算、查词典
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
 - **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
-- **问 AI**：搜索时打字、截图后点一下都能问，直接交给电脑上的 AI App（豆包、ChatGPT 等）
+- **问 AI**：搜索时打的字、截图、粘贴进启动台的文件，直接交给电脑上的 AI App（ChatGPT、Claude、Gemini、豆包、千问等）
 - **⌘Tab**：只列有窗口的 App（设置里能改成全都列出），下面能预览窗口
 - **键盘映射**：把一个键换成另一个键
 - **鼠标平滑滚动**：滚轮像触控板一样顺，触控板不受影响；游戏里可能受影响，玩的时候在设置里关掉
@@ -45,13 +45,13 @@
 
 ---
 
-Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab.
+Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab and smooth mouse scrolling.
 
 - **Launchpad**: press ⌘Space, or pinch with your thumb and three or four fingers; drag to arrange and make folders
 - **Search**: just start typing in Launchpad to find apps, files and settings, do maths, convert units or look up words
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
 - **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
-- **Ask AI**: type in search or click below a screenshot, and it goes straight to an AI app on your Mac (ChatGPT, Gemini, Claude and more)
+- **Ask AI**: take what you type in search, a screenshot or a file pasted into Launchpad straight to an AI app on your Mac (ChatGPT, Claude, Gemini and more)
 - **⌘Tab**: only apps with windows (or all running apps, your choice in Settings), with window previews
 - **Key mapping**: turn one key into another
 - **Smooth mouse scrolling**: the scroll wheel glides like a trackpad; trackpads are not affected. Games may be affected, so turn it off in Settings while playing
@@ -88,6 +88,8 @@ Developed and tested on a MacBook Air (M1, 8 GB). If something doesn’t work on
 </details>
 
 **更多 · More**：联系开发者 · Contact the developer
+
+**感谢榜 · Supporters**：名字和付款截图发给开发者，会公开显示，支持叠加多次赞助 · Send the developer your name and a payment screenshot to be listed publicly in the app. Multiple contributions add up
 
 ## 联系开发者 · Contact
 

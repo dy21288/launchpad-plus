@@ -184,7 +184,7 @@ cd "$SRC"
 git add -A
 git -c user.name="$LOGIN" -c user.email="$UID_NUM+$LOGIN@users.noreply.github.com" \
     commit -q -m "启动台+ $VER" || echo "源代码没有变化"
-DESC="启动台+ · Launchpad+ — 把启动台带回 Mac，带 ⌘Tab 切换和 ⌘空格 搜索 · Launchpad, ⌘Tab and ⌘Space search for macOS 26+ (Apple silicon)"
+DESC="启动台+ · Launchpad+ — 把启动台带回 Mac，另带搜索、最近拷贝、截图、问 AI、⌘Tab 和鼠标平滑滚动 · Launchpad is back, with search, Recent Copies, screenshots, Ask AI, ⌘Tab and smooth mouse scrolling. macOS 26+ (Apple silicon)"
 if [ "$CREATE" = 1 ]; then
     gh repo create "$REPO" "--$VIS" --source . --push --description "$DESC"
 else
@@ -199,13 +199,13 @@ if gh release view "$TAG" >/dev/null 2>&1; then
     gh release upload "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --clobber
 else
     gh release create "$TAG" "$ASSET#$NAME $VER 安装包 / Installer（Apple 芯片 / Apple silicon）" "$PKG#$PKGNOTE" --title "$NAME (Launchpad+) $VER" --notes "$(cat <<NOTES
-把「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI 和 ⌘Tab。
+把「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI、⌘Tab 和鼠标平滑滚动。
 
 **安装**：下载 LaunchpadPlus-$VER.dmg，把「启动台+」拖进「应用程序」。提示无法验证开发者时，到「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ---
 
-Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI and ⌘Tab.
+Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab and smooth mouse scrolling.
 
 **Install:** download LaunchpadPlus-$VER.dmg and drag Launchpad+ to Applications. If macOS blocks it: System Settings → Privacy & Security → Open Anyway.
 

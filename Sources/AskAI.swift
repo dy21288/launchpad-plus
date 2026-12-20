@@ -1361,7 +1361,7 @@ struct AskSettings: View {
             Toggle(isOn: $settings.data.askOn) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"))
-                    Text(L("搜索时选「问 AI」，或者截图后点「问 ✦ AI」", "Choose Ask AI when searching, or click Ask ✦ AI after a screenshot", "Elige Preguntar a la IA al buscar, o haz clic en Pregunta ✦ IA tras una captura", "اختر «اسأل الذكاء الاصطناعي» أثناء البحث، أو انقر «اسأل ✦ الذكاء» بعد لقطة الشاشة"))
+                    Text(L("搜索时选「问 AI」、截图后点「问 ✦ AI」，或者在启动台里粘贴文件", "Choose Ask AI when searching, click Ask ✦ AI after a screenshot, or paste a file in Launchpad", "Elige Preguntar a la IA al buscar, haz clic en Pregunta ✦ IA tras una captura o pega un archivo en Launchpad", "اختر «اسأل الذكاء الاصطناعي» أثناء البحث، أو انقر «اسأل ✦ الذكاء» بعد لقطة الشاشة، أو الصق ملفًا في \u{2066}Launchpad\u{2069}"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -1369,7 +1369,7 @@ struct AskSettings: View {
                 AskAppPicker(settings: settings) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L("用什么问", "Ask with", "Preguntar con", "اسأل باستخدام"))
-                        Text(L("截图会贴进它的对话框，你接着打字问", "Screenshots are pasted into its chat; just type your question", "Las capturas se pegan en su chat; solo escribe tu pregunta", "تُلصق لقطات الشاشة في محادثته؛ ما عليك إلا كتابة سؤالك"))
+                        Text(L("搜索里打的字直接发出去；截图贴进对话框，你接着打字问", "Text from search is sent right away; screenshots are pasted into the chat for you to add a question", "El texto de la búsqueda se envía al momento; las capturas se pegan en el chat para que añadas tu pregunta", "يُرسل نص البحث فورًا؛ أما اللقطات فتُلصق في المحادثة لتضيف سؤالك"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

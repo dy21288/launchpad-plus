@@ -245,13 +245,14 @@ enum Tour {
     // 问 AI：交给本机的 AI App（设置 → 搜索 →「用什么问」）
     static var ask: TourPage {
         TourPage(feature: .ask, title: L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"),
-                 pitch: L("截图或一句话，直接拿去问 AI", "Ask AI about a screenshot or anything you type", "Pregunta a la IA sobre una captura o lo que escribas", "اسأل الذكاء الاصطناعي عن لقطة شاشة أو أي شيء تكتبه"),
+                 pitch: L("截图、文字、文件，直接交给电脑上的 AI App", "Take screenshots, text and files straight to an AI app on your Mac", "Lleva capturas, texto y archivos directamente a una app de IA de tu Mac", "أرسل اللقطات والنصوص والملفات مباشرة إلى تطبيق ذكاء اصطناعي على جهازك"),
                  groups: [
             TourGroup(heading: "", rows: [
-                TourRow([.shot], L("截好图，点下面的「问 ✦ AI」", "Take a screenshot, then click Ask ✦ AI below it", "Haz una captura y haz clic en Pregunta ✦ IA debajo", "التقط لقطة ثم انقر «اسأل ✦ الذكاء» أسفلها")),
-                TourRow([.search], L("打字，选「问 AI」按回车；按 → 能换一个 AI", "Type, choose Ask AI and press Return; → picks another AI", "Escribe, elige Preguntar a la IA y pulsa Retorno; → elige otra IA", "اكتب واختر «اسأل الذكاء الاصطناعي» واضغط رجوع؛ و\u{2066}→\u{2069} لاختيار ذكاء آخر")),
+                TourRow([.shot], L("截好图点「问 ✦ AI」，图会贴进对话框，你接着打字问", "Take a screenshot and click Ask ✦ AI; it’s pasted into the chat, so just type your question", "Haz una captura y haz clic en Pregunta ✦ IA; se pega en el chat y solo escribes tu pregunta", "التقط لقطة وانقر «اسأل ✦ الذكاء»؛ تُلصق في المحادثة وما عليك إلا كتابة سؤالك")),
+                TourRow([.search], L("打字，选「问 AI」按回车，直接发出去问", "Type, choose Ask AI and press Return; your question is sent right away", "Escribe, elige Preguntar a la IA y pulsa Retorno; la pregunta se envía al momento", "اكتب واختر «اسأل الذكاء الاصطناعي» واضغط رجوع؛ يُرسل سؤالك فورًا")),
+                TourRow([.key("→")], L("选到「问 AI」时换一个 AI；⌘↩ 设为默认", "On Ask AI, pick another AI; ⌘↩ makes it the default", "En Preguntar a la IA, elige otra IA; ⌘↩ la deja como predeterminada", "عند «اسأل الذكاء الاصطناعي»، اختر ذكاءً آخر؛ و\u{2066}⌘↩\u{2069} لجعله الافتراضي")),
                 TourRow([.key("⌘V")], L("拷了文件，在启动台里粘贴：选一个 AI 打开，再按 ⌘V 贴进去", "Copied a file? Paste it in Launchpad, pick an AI to open, then press ⌘V there", "¿Copiaste un archivo? Pégalo en Launchpad, elige una IA y pulsa ⌘V allí", "نسخت ملفًا؟ الصقه في \u{2066}Launchpad\u{2069} واختر ذكاءً لفتحه ثم اضغط \u{2066}⌘V\u{2069} هناك")),
-                TourRow([.text(L("AI App", "AI app", "App de IA", "تطبيق ذكاء"))], L("电脑上装的 Claude、ChatGPT、豆包等，不用设置。截图会贴进它的对话框，你接着打字问", "Claude, ChatGPT or another AI app on this Mac, no setup needed. Screenshots are pasted into its chat; just type your question", "Claude, ChatGPT u otra app de IA de este Mac, sin configurar nada. Las capturas se pegan en su chat; solo escribe tu pregunta", "\u{2066}Claude\u{2069} أو \u{2066}ChatGPT\u{2069} أو تطبيق آخر على جهازك دون إعداد. تُلصق اللقطات في محادثته؛ ما عليك إلا كتابة سؤالك")),
+                TourRow([.text(L("AI App", "AI app", "App de IA", "تطبيق ذكاء"))], L("自动认 ChatGPT、Claude、Gemini、豆包、千问等；别的在上面选「其他 App…」", "Finds ChatGPT, Claude, Gemini and more; for any other, choose Other App… above", "Detecta ChatGPT, Claude, Gemini y más; para otra, elige Otra app… arriba", "يتعرّف على \u{2066}ChatGPT\u{2069} و\u{2066}Claude\u{2069} و\u{2066}Gemini\u{2069} وغيرها؛ ولغيرها اختر «تطبيق آخر…» أعلاه")),
             ]),
         ])
     }
@@ -279,9 +280,8 @@ enum Tour {
                  pitch: L("鼠标滚轮像触控板一样顺，不再一格一跳", "The mouse wheel glides like a trackpad instead of jumping notch by notch", "La rueda del ratón se desliza como un trackpad, sin ir a saltos", "تنساب عجلة الماوس كلوحة التعقب بدل القفز درجة درجة"),
                  groups: [
             TourGroup(heading: "", rows: [
-                TourRow([.text(L("滚轮", "Scroll wheel", "Rueda del ratón", "عجلة الماوس"))], L("慢慢起步、慢慢停下；连着滚，越滚越快", "Eases in and out; keep rolling and it goes faster", "Arranca y se detiene con suavidad; si sigues girando, va más rápido", "تبدأ وتتوقف بنعومة، ومع استمرار التدوير تزداد السرعة")),
-                TourRow([.text(L("⇧ 滚轮", "⇧-scroll", "⇧ + rueda", "\u{2066}⇧\u{2069} + العجلة"))], L("左右滚", "Scroll sideways", "Desplaza hacia los lados", "مرّر أفقيًا")),
-                TourRow([.text(L("触控板", "Trackpad", "Trackpad", "لوحة التعقب")), .text(L("妙控鼠标", "Magic Mouse", "Magic Mouse", "\u{2066}Magic Mouse\u{2069}"))], L("和原来一样，不受影响", "Work as before; not affected", "Funcionan como siempre; no les afecta", "تعملان كما كانتا دون أي تغيير")),
+                TourRow([.text(L("鼠标滚轮", "Mouse wheel", "Rueda del ratón", "عجلة الماوس"))], L("支持了平滑滚动", "Now scrolls smoothly", "Ahora se desplaza con suavidad", "صار تمريرها سلسًا")),
+                TourRow([.text(L("触控板", "Trackpad", "Trackpad", "لوحة التعقب")), .text(L("妙控鼠标", "Magic Mouse", "Magic Mouse", "\u{2066}Magic Mouse\u{2069}"))], L("不影响", "Not affected", "No les afecta", "لا تتأثران")),
             ]),
         ], tips: [
             L("游戏里可能受影响，玩的时候在设置里关掉", "Games may be affected; turn it off in Settings while you play", "Los juegos pueden verse afectados; desactívalo en Ajustes mientras juegas", "قد تتأثر الألعاب؛ أوقفه من الإعدادات أثناء اللعب"),
@@ -584,35 +584,47 @@ struct TourPicture: View {
             .background { panel(RoundedRectangle(cornerRadius: 9, style: .continuous)) }
     }
 
-    // 鼠标平滑滚动：左边是原来的滚轮（一格一跳，像台阶），右边是平滑以后（缓起缓停的一条线）
+    // 鼠标平滑滚动：一页字上下滚。左边是原来的滚轮（一格一跳：上下的箭头断成一截一截），右边是平滑以后（箭头连成一条，字到上下两头慢慢淡掉）
     private var wheel: some View {
         HStack(spacing: 18) {
             Image(systemName: "computermouse.fill").font(.system(size: 38))
-            track(smooth: false)
+            scrolling(smooth: false)
             Image(systemName: "arrow.right").font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
-            track(smooth: true)
+            scrolling(smooth: true)
         }
     }
-    private func track(smooth: Bool) -> some View {
-        Path { p in
-            let w: CGFloat = 132, h: CGFloat = 68
-            p.move(to: CGPoint(x: 0, y: h))
-            if smooth {
-                p.addCurve(to: CGPoint(x: w, y: 0), control1: CGPoint(x: w * 0.45, y: h), control2: CGPoint(x: w * 0.55, y: 0))
-            } else {
-                var y = h
-                for i in 0..<4 {
-                    let x = w * (CGFloat(i) + 0.5) / 4
-                    p.addLine(to: CGPoint(x: x, y: y))
-                    y -= h / 4
-                    p.addLine(to: CGPoint(x: x, y: y))
+    private func scrolling(smooth: Bool) -> some View {
+        let h: CGFloat = 84
+        return HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(([70, 96, 84, 52, 96, 78, 60] as [CGFloat]).enumerated()), id: \.offset) { _, w in
+                    Capsule().fill(.white.opacity(0.38)).frame(width: w, height: 6)
                 }
-                p.addLine(to: CGPoint(x: w, y: 0))
             }
+            .frame(width: 96, height: h, alignment: .leading)
+            .mask {
+                if smooth {
+                    LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.3), .init(color: .black, location: 0.7), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                } else { Rectangle() }
+            }
+            Path { p in
+                let x: CGFloat = 7
+                if smooth {
+                    p.move(to: CGPoint(x: x, y: 1)); p.addLine(to: CGPoint(x: x, y: h - 1))
+                } else {
+                    let n = 4, gap: CGFloat = 9, top: CGFloat = 5, len = (h - 10 - gap * CGFloat(n - 1)) / CGFloat(n)
+                    for i in 0..<n {
+                        let y = top + (len + gap) * CGFloat(i)
+                        p.move(to: CGPoint(x: x, y: y)); p.addLine(to: CGPoint(x: x, y: y + len))
+                    }
+                }
+                p.move(to: CGPoint(x: x - 6, y: 7.5)); p.addLine(to: CGPoint(x: x, y: 1)); p.addLine(to: CGPoint(x: x + 6, y: 7.5))               // 上箭头
+                p.move(to: CGPoint(x: x - 6, y: h - 7.5)); p.addLine(to: CGPoint(x: x, y: h - 1)); p.addLine(to: CGPoint(x: x + 6, y: h - 7.5))   // 下箭头
+            }
+            .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            .frame(width: 14, height: h)
         }
-        .stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-        .frame(width: 132, height: 68)
-        .padding(.horizontal, 20).padding(.vertical, 18)
+        .padding(.horizontal, 20).padding(.vertical, 12)
         .background { panel(RoundedRectangle(cornerRadius: 12, style: .continuous)) }
     }
 }
@@ -937,7 +949,7 @@ struct WelcomeView: View {
         }
     }
 
-    // MARK: 赞助（最后一页）：「更多」用下面的联系开发者；不赞助也能用全部功能
+    // MARK: 赞助（最后一页）：「更多」用上面的联系开发者；不赞助也能用全部功能
 
     private var sponsor: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -954,14 +966,21 @@ struct WelcomeView: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            // 「赞助」只在页标题说一次（2026-12-12 我说提到太多次赞助）：上面一句已经说了欢迎支持，这里不再起「赞助方式」的小标题
+            // 和设置「赞助」那页一样的顺序：联系开发者、赞助方式、感谢榜。「赞助」只在页标题说一次，不起「赞助方式」的小标题
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("联系开发者", "Contact the Developer", "Contactar con el desarrollador", "التواصل مع المطوّر")).font(.body.weight(.semibold))
+                ContactRows()
+            }
+            .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
             SponsorWays()
             .padding(.horizontal, 14).padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
             VStack(alignment: .leading, spacing: 4) {
-                Text(L("联系开发者", "Contact the Developer", "Contactar con el desarrollador", "التواصل مع المطوّر")).font(.body.weight(.semibold))
-                ContactRows()
+                Text(Sponsors.title).font(.body.weight(.semibold))
+                VStack(alignment: .leading, spacing: 0) { SponsorBoard(card: true) }
             }
             .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
