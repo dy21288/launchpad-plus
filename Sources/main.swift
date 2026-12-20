@@ -1762,6 +1762,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                     guard let self, gen == self.siriWatch, !self.visible else { return }
                     if up { seen = true; check(); return }
                     if !seen && Date().timeIntervalSince(start) < 1.5 { check(); return }
+                    if !seen { Store.log("双指下拉叫 Siri AI：1.5 秒都没出来（多半是系统的 Siri AI 卡住了，在终端运行 killall \"Siri AI\" 重启它）") }
                     self.stopSiriDragWatch()
                     if seen { self.alignSiriBar() }   // 收起了：刚才被拖走过就现在归位
                     if NSApp.isActive, self.settingsWindow?.isVisible != true { self.returnFocus() }
@@ -2272,27 +2273,40 @@ final class Controller: NSObject, NSApplicationDelegate {
             fadeLayer(backdrop, to: 0, spring: 0.22)
             handoffGen += 1
             let gen = handoffGen, start = Date()
+            var giveUp = false   // Siri AI 迟迟没来，搜索框已经在慢慢淡了
+            // 只淡两个窗口，搜索框那层不再乘一遍：看到的是整屏透明度，不是平方
+            func fadeOut(_ d: Double) {
+                rootFader.fade(to: 0, spring: d, except: overlay) { [weak self] in
+                    guard let self, gen == self.handoffGen, !self.visible else { return }
+                    finish()
+                    self.endHandoff()
+                }
+            }
             func wait() {
                 DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + 0.004) { [weak self] in
                     let up = SiriAI.shown
                     DispatchQueue.main.async {
                         guard let self, gen == self.handoffGen, !self.visible else { return }
-                        if !up && Date().timeIntervalSince(start) < 0.9 { wait(); return }
+                        if !up {
+                            // Siri AI 一般 0.2 秒左右就出来（量过 0.17～0.2 秒）。过了 0.3 秒还没来，多半是叫不起来了（系统的 Siri AI 卡住）：
+                            // 搜索框不原地干等，跟在图标后面顺着系统平滑曲线慢慢淡掉。
+                            // 淡的半路它来了，照下面一样接上；一直没来，淡完就收好
+                            let waited = Date().timeIntervalSince(start)
+                            if !giveUp && waited >= 0.3 {
+                                giveUp = true
+                                fadeOut(0.35)
+                            }
+                            if waited < 0.9 { wait() }
+                            return
+                        }
                         // Siri AI 的输入条出场时比搜索框大一圈、往下落一点再缩回，玻璃也是慢慢变实（它自己的动画）：
                         // 它一出来，搜索框里的字和光标马上藏掉（不然两行字错开叠着），玻璃再淡 0.14 秒垫在它下面（不然它半透明那几帧发亮）
-                        if up {
-                            var t = Transaction()
-                            t.disablesAnimations = true
-                            withTransaction(t) { self.state.handoffText = true }
-                            self.state.searchField?.alphaValue = 0   // 字和光标这一帧就藏，不等 SwiftUI 下一轮
-                            CATransaction.flush()
-                        }
-                        // 只淡两个窗口，搜索框那层不再乘一遍：这一下垫在 Siri AI 输入条下面的就只剩搜索框的玻璃，照原来调好的样子淡（看到的是整屏透明度，不是平方）
-                        self.rootFader.fade(to: 0, spring: up ? 0.14 : 0.12, except: self.overlay) { [weak self] in
-                            guard let self, gen == self.handoffGen, !self.visible else { return }
-                            finish()
-                            self.endHandoff()
-                        }
+                        var t = Transaction()
+                        t.disablesAnimations = true
+                        withTransaction(t) { self.state.handoffText = true }
+                        self.state.searchField?.alphaValue = 0   // 字和光标这一帧就藏，不等 SwiftUI 下一轮
+                        CATransaction.flush()
+                        fadeOut(0.14)   // 正在慢慢淡的：从现在看到的样子接着淡完
                     }
                 }
             }
@@ -3512,7 +3526,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             let al = NSAlert()
             al.messageText = L("没能清空废纸篓", "Couldn’t empty the Trash", "No se pudo vaciar la Papelera", "تعذّر إفراغ سلة المهملات")
             al.informativeText = msg.contains("-1743")
-                ? L("要在「系统设置 → 隐私与安全 → 自动化」里允许启动台+ 控制「访达」。", "Allow Launchpad+ to control Finder in System Settings → Privacy & Security → Automation.", "Permite que Launchpad+ controle Finder en Ajustes del Sistema → Privacidad y seguridad → Automatización.", "اسمح لـ \u{2066}Launchpad+\u{2069} بالتحكم في Finder من إعدادات النظام ← الخصوصية والأمن ← التحكم التلقائي.")
+                ? L("要在「系统设置 → 隐私与安全性 → 自动化」里允许启动台+ 控制「访达」。", "Allow Launchpad+ to control Finder in System Settings → Privacy & Security → Automation.", "Permite que Launchpad+ controle Finder en Ajustes del Sistema → Privacidad y seguridad → Automatización.", "اسمح لـ \u{2066}Launchpad+\u{2069} بالتحكم في Finder من إعدادات النظام ← الخصوصية والأمن ← التحكم التلقائي.")
                 : L("可以在程序坞里右键点废纸篓，选「清空废纸篓」。", "You can right-click the Trash in the Dock and choose Empty Trash.", "Puedes hacer clic derecho en la Papelera del Dock y elegir Vaciar Papelera.", "يمكنك النقر بزر الماوس الأيمن على سلة المهملات في Dock واختيار إفراغ سلة المهملات.")
             NSApp.activate()
             _ = al.runModalEsc()
@@ -4297,10 +4311,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 设置里的「默认布局」：给新电脑、新用户，不看使用记录
     func resetLayout() -> String {
         guard ask(L("换成默认布局？", "Switch to the default layout?", "¿Cambiar a la disposición predeterminada?", "هل تريد التبديل إلى الترتيب الافتراضي؟"),
-                  L("适合新电脑、刚开始用：搜索里屏蔽的 App、实用工具和不常用的系统 App 放进一个「其他工具」文件夹（放满一页）；终端、快捷指令和其余 App 摆在外面，系统自带的在前，按名称排列。",
-                    "Best for a new Mac: apps hidden from search, utilities and rarely used Apple apps fill one “Other Tools” folder (one full page); Terminal, Shortcuts and all other apps stay outside, Apple apps first, sorted by name.",
-                    "Ideal para un Mac nuevo: las apps ocultas en la búsqueda, las utilidades y las apps de Apple poco usadas llenan una carpeta “Otras herramientas” (una página completa); Terminal, Atajos y el resto de apps quedan fuera, primero las de Apple, por nombre.",
-                    "مناسب لجهاز Mac جديد: تُوضع التطبيقات المخفية من البحث والأدوات المساعدة وتطبيقات Apple قليلة الاستخدام في مجلد واحد باسم «أدوات أخرى» (صفحة كاملة)، ويبقى Terminal والاختصارات وبقية التطبيقات خارجه، تطبيقات Apple أولًا، مرتبة حسب الاسم.") + "\n" + savedNote,
+                  L("适合新电脑：搜索里屏蔽的 App、实用工具和不常用的系统 App 收进「其他工具」文件夹；终端、快捷指令和其余 App 摆在外面，系统自带的在前，按名称排。",
+                    "Best for a new Mac: apps hidden from search, utilities and rarely used Apple apps go into an “Other Tools” folder; Terminal, Shortcuts and all other apps stay outside, Apple apps first, sorted by name.",
+                    "Ideal para un Mac nuevo: las apps ocultas en la búsqueda, las utilidades y las apps de Apple poco usadas van a una carpeta “Otras herramientas”; Terminal, Atajos y el resto de apps quedan fuera, primero las de Apple, por nombre.",
+                    "مناسب لجهاز Mac جديد: تُوضع التطبيقات المخفية من البحث والأدوات المساعدة وتطبيقات Apple قليلة الاستخدام في مجلد «أدوات أخرى»، ويبقى Terminal والاختصارات وبقية التطبيقات خارجه، تطبيقات Apple أولًا، مرتبة حسب الاسم.") + "\n" + savedNote,
                   L("换成默认布局", "Use Default", "Usar predeterminada", "استخدام الافتراضي")) else { return "" }
         state.resetToDefault()
         return L("已换成默认布局 ✅", "Default layout applied ✅", "Disposición predeterminada aplicada ✅", "تم تطبيق الترتيب الافتراضي ✅")
@@ -4319,7 +4333,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let shown = plan.shown, folded = plan.folded
         let pagesText = plan.pages.count > 1 ? L("两页", "two pages", "dos páginas", "صفحتين") : L("一页", "one page", "una página", "صفحة واحدة")
         guard ask(L("按使用情况重新排列？", "Arrange by how much you use each app?", "¿Ordenar según cuánto usas cada app?", "هل تريد الترتيب حسب مدى استخدامك لكل تطبيق؟"),
-                  L("适合用了一阵的电脑。排完是这样：第一个是「其他」文件夹，放 \(folded) 个最近一个月几乎没用过的 App 和搜索里屏蔽的 App；后面 \(shown) 个按用得多少排，最常用的在最前面，一共\(pagesText)。自己建的文件夹原样保留。",
+                  L("适合用了一阵的电脑：第一个是「其他」文件夹，放 \(folded) 个最近一个月几乎没用过的和搜索里屏蔽的 App；后面 \(shown) 个按用得多少排，最常用的在最前面，一共\(pagesText)。自己建的文件夹不动。",
                     "Best for a Mac you’ve used for a while. First comes an “Other” folder with \(folded) apps you’ve hardly used in the past month or hidden from search; then \(shown) apps by how much you use them, most used first, on \(pagesText). Your own folders stay as they are.",
                     "Ideal para un Mac que ya llevas tiempo usando. Primero va una carpeta “Otros” con \(folded) apps que casi no has usado en el último mes u ocultas en la búsqueda; después \(shown) apps según cuánto las usas, las más usadas primero, en \(pagesText). Tus carpetas se quedan como están.",
                     "مناسب لجهاز Mac تستخدمه منذ مدة. يأتي أولًا مجلد «أخرى» فيه \(folded) تطبيقًا بالكاد استخدمتها في الشهر الماضي أو مخفية من البحث، ثم \(shown) تطبيقًا حسب مدى استخدامها، الأكثر استخدامًا أولًا، في \(pagesText). مجلداتك تبقى كما هي.")

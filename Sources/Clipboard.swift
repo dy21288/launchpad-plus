@@ -373,7 +373,7 @@ struct ClipboardLayer: View {
 
                 if lay.rows.isEmpty {
                     Text(ClipboardHistory.readAllowed ? L("还没有拷贝过东西，拷贝后会出现在这里", "Nothing copied yet. Things you copy will show up here.", "Aún no has copiado nada. Lo que copies aparecerá aquí.", "لم تنسخ شيئًا بعد. ما تنسخه سيظهر هنا.")
-                         : L("要在「系统设置 → 隐私与安全 → 从其他 App 粘贴」里允许启动台+，才能记住拷贝的内容", "Allow Launchpad+ in System Settings → Privacy & Security → Paste from Other Apps to remember what you copy.", "Permite Launchpad+ en Ajustes del Sistema → Privacidad y seguridad → Pegar desde otras apps para que recuerde lo que copias.", "اسمح لـ \u{2066}Launchpad+\u{2069} في إعدادات النظام ← الخصوصية والأمن ← اللصق من تطبيقات أخرى ليتذكر ما تنسخه."))
+                         : L("在「系统设置 → 隐私与安全性 → 从其他 App 粘贴」里允许启动台+，才能记住拷过的东西", "Allow Launchpad+ in System Settings → Privacy & Security → Paste from Other Apps to remember what you copy.", "Permite Launchpad+ en Ajustes del Sistema → Privacidad y seguridad → Pegar desde otras apps para que recuerde lo que copias.", "اسمح لـ \u{2066}Launchpad+\u{2069} في إعدادات النظام ← الخصوصية والأمن ← اللصق من تطبيقات أخرى ليتذكر ما تنسخه."))
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
                         .frame(width: lay.empty.width - 20, height: lay.empty.height, alignment: .leading)

@@ -228,13 +228,13 @@ enum Tour {
                 TourRow([.text(L("点一下", "Click", "Clic", "نقرة")), .key("↩")], L("不拖：截鼠标下面的窗口，在桌面上就截整个屏幕", "Without dragging: capture the window under the pointer, or the whole screen over the desktop", "Sin arrastrar: captura la ventana bajo el puntero, o toda la pantalla sobre el escritorio", "دون سحب: التقط النافذة تحت المؤشر، أو الشاشة كلها فوق سطح المكتب")),
             ]),
             TourGroup(heading: L("在图上画", "Draw on it", "Dibuja encima", "ارسم عليها"), rows: [
-                TourRow([.text(L("拖动", "Drag", "Arrastrar", "سحب"))], L("往右下拖是框，往别的方向拖是箭头", "Down-right makes a box, any other direction an arrow", "Hacia abajo a la derecha, un recuadro; en otra dirección, una flecha", "لأسفل اليمين لمربع، وبأي اتجاه آخر لسهم")),
+                TourRow([.text(L("拖动", "Drag", "Arrastrar", "سحب"))], L("往右下拖画框，往别的方向拖画箭头", "Down-right makes a box, any other direction an arrow", "Hacia abajo a la derecha, un recuadro; en otra dirección, una flecha", "لأسفل اليمين لمربع، وبأي اتجاه آخر لسهم")),
                 TourRow([.text(L("双指画", "Two fingers", "Dos dedos", "بإصبعين"))], L("画线变箭头，画圈变圆圈，来回搓打马赛克", "Lines become arrows, loops become circles, scrubbing pixelates", "Las líneas se vuelven flechas, los trazos cerrados círculos, y frotar pixela", "الخطوط تصبح أسهمًا، والحلقات دوائر، والفرك للتمويه")),
                 TourRow([.key("⌘Z")], L("撤回；整张不要了按 Esc", "Undo; press Esc to discard the shot", "Deshacer; pulsa Esc para descartar la captura", "تراجع؛ واضغط \u{2066}Esc\u{2069} لإلغاء اللقطة")),
             ]),
             TourGroup(heading: L("画好了", "When you’re done", "Al terminar", "عند الانتهاء"), rows: [
                 TourRow([.key("↩"), .text(L("双击", "Double-click", "Doble clic", "نقر مزدوج"))], L("拷贝，也存一份进「下载」里的「截图」文件夹", "Copy it, and save it to the Screenshots folder in Downloads", "Cópiala y guárdala en la carpeta Capturas de pantalla de Descargas", "انسخها واحفظها في مجلد «لقطات الشاشة» داخل التنزيلات")),
-                TourRow([.text(L("图钉", "Pin", "Chincheta", "الدبوس"))], L("让截图一直浮在最上面，双击关掉", "Keep the shot floating on top; double-click to close it", "Deja la captura flotando encima; doble clic para cerrarla", "أبقِ اللقطة عائمة فوق كل شيء، وانقر مرتين لإغلاقها")),
+                TourRow([.text(L("置顶", "Pin", "Fijar", "تثبيت"))], L("让截图一直浮在最上面，双击关掉", "Keep the shot floating on top; double-click to close it", "Deja la captura flotando encima; doble clic para cerrarla", "أبقِ اللقطة عائمة فوق كل شيء، وانقر مرتين لإغلاقها")),
             ]),
         ])
     }

@@ -81,10 +81,10 @@ final class Shot: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = L("截图要「录屏与系统录音」权限", "Screenshots need Screen & System Audio Recording", "Las capturas necesitan Grabación de pantalla y audio del sistema", "لقطات الشاشة تحتاج إذن «تسجيل الشاشة وصوت النظام»")
-        a.informativeText = L("在系统设置里打开「启动台+」的开关，再按一次快捷键就能截。不想用启动台+ 截图，可以在设置 → 通用里关掉，⇧⌘4 就还给系统。",
-                              "Turn on Launchpad+ in System Settings, then press the shortcut again. If you’d rather not use it, turn Screenshot off in Settings → General and ⇧⌘4 goes back to macOS.",
-                              "Activa Launchpad+ en Ajustes del Sistema y vuelve a pulsar el atajo. Si prefieres no usarlo, desactiva Captura de pantalla en Ajustes → General y ⇧⌘4 vuelve a macOS.",
-                              "شغّل \u{2066}Launchpad+\u{2069} في إعدادات النظام ثم اضغط الاختصار مجددًا. وإن لم ترد استخدامه فأوقف «لقطة الشاشة» من الإعدادات ← عام ليعود \u{2066}⇧⌘4\u{2069} إلى النظام.")
+        a.informativeText = L("在系统设置里打开「启动台+」的开关，再按一次快捷键就能截。",
+                              "Turn on Launchpad+ in System Settings, then press the shortcut again.",
+                              "Activa Launchpad+ en Ajustes del Sistema y vuelve a pulsar el atajo.",
+                              "شغّل \u{2066}Launchpad+\u{2069} في إعدادات النظام ثم اضغط الاختصار مجددًا.")
         a.addButton(withTitle: L("去允许", "Open Settings", "Abrir Ajustes", "فتح الإعدادات"))
         a.addButton(withTitle: L("取消", "Cancel", "Cancelar", "إلغاء"))
         guard a.runModalEsc() == .alertFirstButtonReturn else { return }
@@ -484,7 +484,7 @@ struct ShotTip: View {
 struct ShotHint: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(L("往右下拖画框，往别的方向拖是箭头 · 双指画箭头、画圈，来回搓打码",
+            Text(L("往右下拖画框，往别的方向拖画箭头 · 双指画箭头、画圈，来回搓打马赛克",
                    "Drag down-right for a box, any other way for an arrow · Two fingers draw arrows and circles, scrub to pixelate",
                    "Arrastra hacia abajo a la derecha para un recuadro y en otra dirección para una flecha · Con dos dedos, flechas y círculos; frota para pixelar",
                    "اسحب لأسفل اليمين لمربع، وبأي اتجاه آخر لسهم · بإصبعين ارسم الأسهم والدوائر، وافرك للتمويه"))
