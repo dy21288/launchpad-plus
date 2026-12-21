@@ -16,7 +16,7 @@
 
 <p align="center">
   <img src="preview/screenshot.webp" width="100%" alt="截图 · Screenshot"><br>
-  <sub><b>截图 · Screenshot</b>：按 ⇧⌘4，直接在上面画</sub>
+  <sub><b>截图 · Screenshot</b>：按 ⇧⌘4，直接在上面画、打字</sub>
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 - **启动台**：按 ⌘空格，或拇指和三四指合拢打开；拖动排序、建文件夹
 - **搜索**：打开启动台直接打字，找 App、文件、设置，也能计算、换算、查词典
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
-- **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，回车就拷贝好
+- **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，也能直接打字，回车就拷贝好
 - **问 AI**：搜索时打的字、截图、粘贴进启动台的文件，直接交给电脑上的 AI App（ChatGPT、Claude、Gemini、豆包、千问等）
 - **⌘Tab**：开着的 App 都列出来，没窗口的切过去会帮它开一个，下面能预览窗口
 - **键盘映射**：把一个键换成另一个键
@@ -50,7 +50,7 @@ Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, 
 - **Launchpad**: press ⌘Space, or pinch with your thumb and three or four fingers; drag to arrange and make folders
 - **Search**: just start typing in Launchpad to find apps, files and settings, do maths, convert units or look up words
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
-- **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it; Return to copy
+- **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it, or just type; Return to copy
 - **Ask AI**: take what you type in search, a screenshot or a file pasted into Launchpad straight to an AI app on your Mac (ChatGPT, Claude, Gemini and more)
 - **⌘Tab**: all running apps, with window previews; switching to one without a window opens one
 - **Key mapping**: turn one key into another

@@ -230,6 +230,7 @@ enum Tour {
             TourGroup(heading: L("在图上画", "Draw on it", "Dibuja encima", "ارسم عليها"), rows: [
                 TourRow([.text(L("拖动", "Drag", "Arrastrar", "سحب"))], L("往右下拖画框，往别的方向拖画箭头", "Down-right makes a box, any other direction an arrow", "Hacia abajo a la derecha, un recuadro; en otra dirección, una flecha", "لأسفل اليمين لمربع، وبأي اتجاه آخر لسهم")),
                 TourRow([.text(L("双指画", "Two fingers", "Dos dedos", "بإصبعين"))], L("画线变箭头，画圈变圆圈，来回搓打马赛克", "Lines become arrows, loops become circles, scrubbing pixelates", "Las líneas se vuelven flechas, los trazos cerrados círculos, y frotar pixela", "الخطوط تصبح أسهمًا، والحلقات دوائر، والفرك للتمويه")),
+                TourRow([.text(L("打字", "Type", "Escribir", "اكتب"))], L("指针在哪，字就从哪开始写；回车换行，停一下自动写完", "Text starts right at the pointer; Return for a new line, pause to finish", "El texto empieza en el puntero; Retorno para otra línea, haz una pausa para terminar", "يبدأ النص عند المؤشر؛ رجوع لسطر جديد، وتوقّف قليلًا للإنهاء")),
                 TourRow([.key("⌘Z")], L("撤回；整张不要了按 Esc", "Undo; press Esc to discard the shot", "Deshacer; pulsa Esc para descartar la captura", "تراجع؛ واضغط \u{2066}Esc\u{2069} لإلغاء اللقطة")),
             ]),
             TourGroup(heading: L("画好了", "When you’re done", "Al terminar", "عند الانتهاء"), rows: [
@@ -469,7 +470,6 @@ struct TourPicture: View {
             .overlay { if lit { Capsule().strokeBorder(.white.opacity(0.9), lineWidth: 1.2) } }
             if !lit {
                 round(Image(systemName: "pin").font(.system(size: 11, weight: .semibold)))
-                round(Circle().fill(.red).overlay { Circle().strokeBorder(.white.opacity(0.9), lineWidth: 1) }.frame(width: 12, height: 12))
                 round(Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)))
             }
         }
@@ -486,7 +486,7 @@ struct TourPicture: View {
             }
         }
     }
-    /// 画好的框、箭头、马赛克
+    /// 画好的框、箭头、马赛克、一段字
     private var marks: some View {
         let ink = Color(red: 0.95, green: 0.28, blue: 0.25)
         return ZStack(alignment: .topLeading) {
@@ -505,6 +505,7 @@ struct TourPicture: View {
                 }
             }
             .offset(x: 22, y: 84)
+            Text(L("看这里", "Look here", "Mira aquí", "انظر هنا")).font(.system(size: 9)).foregroundStyle(ink).fixedSize().offset(x: 104, y: 96)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

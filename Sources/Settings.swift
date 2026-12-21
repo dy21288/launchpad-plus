@@ -1,4 +1,4 @@
-// 设置：只留必须由人决定的几项：快捷键、⌘Tab 窗口预览和平滑滚动要不要、键盘映射、登录时打开、排列
+// 设置：只留必须由人决定的几项：快捷键、截图标记颜色、⌘Tab 窗口预览和平滑滚动要不要、键盘映射、登录时打开、排列
 import AppKit
 import SwiftUI
 import Carbon
@@ -26,9 +26,10 @@ struct SettingsData: Codable, Equatable {
     var clipHotCode = 9          // 最近拷贝的快捷键：按键（9 = V）
     var clipHotMods = 2048       // 最近拷贝的快捷键：修饰键（Carbon 写法，2048 = ⌥）
     var askOn = true             // 问 AI（新装默认开，以前关着的人照旧关着）：搜索框里选「问 AI」、截图后点「问 ✦ AI」
-    // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块或点一个窗口，原地画框、箭头、圈、马赛克，好了拷贝并存进「下载」里的「截图」文件夹。一直开着，没有开关，只有快捷键能改（2026-12-20 我定的）
+    // 截图（默认 ⇧⌘4，代替系统的「截取所选部分」）：框一块或点一个窗口，原地画框、箭头、圈、马赛克、打字，好了拷贝并存进「下载」里的「截图」文件夹。一直开着，没有开关，只能改快捷键和标记颜色（2026-12-20、12-21 我定的）
     var shotHotCode = 21         // 截图的快捷键：按键（21 = 4）
     var shotHotMods = 768        // 截图的快捷键：修饰键（768 = ⇧⌘）
+    var shotInk = ""             // 截图画框、箭头的颜色：空 = 自动挑（一般红，图里红的多换蓝或绿）；"#RRGGBB" = 设置里用系统取色器选的，一直用它
     var askApp = ""              // 问 AI 用本机哪个 AI App（App 的身份）；空 = 没挑过，自动用装了的第一个
     var askFirst = false         // 搜索框里打的字：false =「在网上搜索」排在「问 AI」上面，true = 反过来
     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
@@ -79,6 +80,7 @@ struct SettingsData: Codable, Equatable {
         if askApp == "api" { askApp = "" }   // 以前指定用 API 小窗的：小窗已经没有了，改成自动
         shotHotCode = try c.decodeIfPresent(Int.self, forKey: .shotHotCode) ?? def.shotHotCode
         shotHotMods = try c.decodeIfPresent(Int.self, forKey: .shotHotMods) ?? def.shotHotMods
+        shotInk = try c.decodeIfPresent(String.self, forKey: .shotInk) ?? def.shotInk
         // 以前能自己选几列几行：比 7×5 多的算「更多」
         let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
         moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
@@ -693,6 +695,22 @@ struct SettingsPaneView: View {
                         Text(L("框一块或点一个窗口，画好按回车就拷贝", "Drag an area or click a window, mark it up, then press Return to copy", "Arrastra una zona o haz clic en una ventana, dibuja encima y pulsa Retorno para copiar", "اسحب منطقة أو انقر نافذة، ثم ارسم عليها واضغط رجوع للنسخ"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                }
+                // 截图画框、箭头的颜色：不选就自动挑；点色块用系统取色器选一个，一直用它（2026-12-21 我定的）
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        if settings.data.shotInk.isEmpty {
+                            Text(L("自动", "Auto", "Automático", "تلقائي")).foregroundStyle(.secondary)
+                        } else {
+                            Button(L("自动", "Auto", "Automático", "تلقائي")) { settings.data.shotInk = "" }
+                        }
+                        ColorPicker("", selection: Binding(get: { Color(cgColor: ShotInk.hex(settings.data.shotInk) ?? ShotInk.color(0)) },
+                                                           set: { settings.data.shotInk = ShotInk.hex(NSColor($0).cgColor) }),
+                                    supportsOpacity: false)
+                            .labelsHidden()
+                    }
+                } label: {
+                    Text(L("截图标记颜色", "Screenshot markup color", "Color de las marcas en capturas", "لون التعليقات على لقطة الشاشة"))
                 }
                 Toggle(isOn: $settings.data.switcherPreview) {
                     VStack(alignment: .leading, spacing: 2) {

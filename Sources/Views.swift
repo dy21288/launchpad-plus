@@ -56,6 +56,14 @@ enum SiriGlass {
     static let panel = make("searchResults")
     /// Siri AI 的输入条（「Search or Ask」那条）：搜索框
     static let field = make("spotlightField")
+    /// 系统里有没有 Siri AI 的玻璃（macOS 26 没有，上面两块就是普通系统玻璃）
+    static let real: Bool = {
+        let p = UnsafeMutablePointer<Glass>.allocate(capacity: 1)
+        defer { p.deallocate() }
+        guard lp_make_glass(p, "siri", "searchResults") else { return false }
+        p.deinitialize(count: 1)
+        return true
+    }()
     private static func make(_ sub: String) -> Glass {
         let p = UnsafeMutablePointer<Glass>.allocate(capacity: 1)
         defer { p.deallocate() }

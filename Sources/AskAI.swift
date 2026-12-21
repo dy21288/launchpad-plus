@@ -505,6 +505,27 @@ enum AreaPicker {
         else { captureNote = "，现列窗口"; SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { list, _ in go(list) } }
     }
 
+    /// 按屏幕上现在看到的样子取一块，什么窗口都不去掉（截图上写好的字连同底下苹果的透明玻璃就是这样取下来存进图里的：系统的玻璃没法直接画进图片）。
+    /// 和截图本身走同一条路（10 位），颜色对得上，贴回图里看不出一块
+    static func captureSeen(_ rect: NSRect, on screen: NSScreen, done: @escaping (CGImage?) -> Void) {
+        let display = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        let frame = screen.frame
+        let src = CGRect(x: rect.minX - frame.minX, y: frame.maxY - rect.maxY, width: rect.width, height: rect.height)   // 这块屏幕里、左上角为原点（点）
+        let go: (SCShareableContent?) -> Void = { list in
+            guard let d = list?.displays.first(where: { $0.displayID == display }) else { DispatchQueue.main.async { done(nil) }; return }
+            let filter = SCContentFilter(display: d, excludingWindows: [])
+            let c = SCStreamConfiguration()
+            let scale = CGFloat(filter.pointPixelScale)
+            c.sourceRect = src
+            c.width = max(1, Int((src.width * scale).rounded()))
+            c.height = max(1, Int((src.height * scale).rounded()))
+            c.captureResolution = .best
+            c.showsCursor = false
+            shoot(filter, c, display: d.displayID) { image, _ in DispatchQueue.main.async { done(image) } }
+        }
+        if let list = content { go(list) } else { SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { list, _ in go(list) } }
+    }
+
     /// 按屏幕画面的原样取图（2026-12-13 我定的：要原图效果，有多高用多高）：系统合成画面用的是 10 位，
     /// 普通取图接口只给 8 位，这里直接要 10 位的原始画面，转成 16 位的图（颜色照屏幕自己的色彩配置，不换算）。
     /// 哪一步不行就照原来的 8 位取

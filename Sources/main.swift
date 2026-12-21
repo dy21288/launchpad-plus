@@ -1074,9 +1074,17 @@ final class Controller: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.state.query = q }
             case let t? where t.hasPrefix("shotzoom:"): Shot.shared.testZoom(CGFloat(Double(t.dropFirst(9)) ?? 1))   // 正在编辑的截图放大到几倍
             case "shotedit": Shot.shared.testEdit()   // 不框选，直接截主屏幕中间一块进编辑界面
+            case let t? where t.hasPrefix("shotedit:"):   // shotedit:1200,700 = 截主屏幕中间这么大一块
+                let n = t.dropFirst(9).split(separator: ",").compactMap { Double($0) }
+                if n.count == 2 { Shot.shared.testEdit(n[0], n[1]) }
+            case let t? where t.hasPrefix("shottype:"): Shot.shared.testType(String(t.dropFirst(9)))   // shottype:文字 = 一个字一个字打进去（中文也行）
+            case let t? where t.hasPrefix("shotlook:"): Shot.shared.testLook(String(t.dropFirst(9)))   // shotlook:浅 / 深 / 抬 = 之后打的字一律垫这种玻璃（量玻璃用），shotlook:auto 恢复自动
             case "shotwin": Shot.shared.testEditWindow()   // 像点一下截窗口那样截启动台+ 自己最前面的窗口（设置、向导）
             case let t? where t.hasPrefix("shotwin:"): Shot.shared.testEditWindow(String(t.dropFirst(8)))   // shotwin:Finder = 截那个程序最前面的窗口（菜单栏是 Window Server）
             case let t? where t.hasPrefix("shotdump:"): Shot.shared.testDump(String(t.dropFirst(9)))   // shotdump:/路径/a.png = 把正在编辑的那张截图原样存下来
+            case let t? where t.hasPrefix("shotout:"): Shot.shared.testOut(String(t.dropFirst(8)))   // shotout:/路径/a.png = 正在编辑的截图连同画的、写的存下来（和点完成时一样）
+            case "shotink": Shot.shared.testInk()   // 正在编辑的截图自动挑了什么颜色（记进日志）
+            case let t? where t.hasPrefix("shotkeys:"): Shot.shared.testKeys(String(t.dropFirst(9)))   // shotkeys:nihao ↩ = 在编辑界面里一个一个按键（走输入法）；↩ 回车、⇧ 带 Shift、⎋ Esc、⌫ 删除
             case let t? where t.hasPrefix("fadeat:"):   // fadeat:0.5 = 打开启动台，停在淡到一半的样子（看搜索框、图标淡到半路各是什么样）；发 hide 收起
                 self.show()
                 let v = CGFloat(Double(t.dropFirst(7)) ?? 0.5)
