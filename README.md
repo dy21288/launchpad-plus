@@ -15,7 +15,8 @@
 </p>
 
 <p align="center">
-  <img src="preview/screenshot.webp" width="100%" alt="截图 · Screenshot"><br>
+  <img src="preview/screenshot-markup.webp" width="42.3%" alt="截图上画框、箭头、圈、马赛克和打字 · Screenshot markup">
+  <img src="preview/screenshot-select.webp" width="56%" alt="截图 · Screenshot"><br>
   <sub><b>截图 · Screenshot</b>：按 ⇧⌘4，直接在上面画、打字</sub>
 </p>
 
