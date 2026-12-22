@@ -882,6 +882,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 常驻待命：不让系统把它判成闲置程序而降速（App Nap），手势和快捷键随时秒响应
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                                                          reason: "随时响应手势和快捷键")
+        // 问别的 App 窗口的事（辅助功能）每一句最多等 0.3 秒。系统默认等 1.5 秒（macOS 27 实测）：对方卡住或很忙时，一连问几句就是好几秒，
+        // 在主线程上问整个启动台+ 就跟着卡。这里定的是全局的；各处给 App 本身另定的（0.1～0.3 秒）照旧，这一条管的是从 App 身上拿到的窗口、按钮这些
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.3)
         DockControl.cleanupOldReveal()
         SwipeGuard.restoreIfNeeded()
         NSApp.setActivationPolicy(.regular)
@@ -1009,6 +1012,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 rows.append("geo size=\(g.size) top=\(g.top) left=\(g.left) right=\(g.right) bottom=\(g.bottom) \(g.cols)x\(g.rows) 图标=\(g.iconSize) 名字=\(g.labelFont) 网格=\(g.gridRect) 搜索框=\(g.searchRect) 页数=\(self.state.pages.count)")
                 try? rows.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-geo.txt", atomically: true, encoding: .utf8)
             case "hide": self.hide()
+            case let t? where t.hasPrefix("stall:"):   // stall:3 = 让主线程原地卡 3 秒（试守护进程：把按键手势还给系统、往日志里记「卡了几秒」「卡在哪」）
+                Thread.sleep(forTimeInterval: Double(t.dropFirst(6)) ?? 3)
             case "search": self.show(search: true)
             case "folder":
                 self.show()
@@ -2576,6 +2581,32 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 上面的监听里，handle 返回 nil 时事件其实还会接着传下去（现在的手感都是照这样调的，不改）；
     /// 个别真的不能再传的键（粘贴文件的 ⌘V：传下去文件名会贴进搜索框）设一下这个
     private var eatKey = false
+    private var keyCount = 0      // 启动台开着时一共按了几下键
+    private var pasteReading = 0  // 后台正在读剪贴板的有几次
+    /// 启动台里 ⌘V。剪贴板放后台读：远程控制同步过来的内容，对方迟迟不给，会把读的人卡住两分钟，在主线程读就是整个卡死。
+    /// 读好时启动台关了、又按了别的键、又拷了别的、等了 5 秒以上：不贴了
+    private func pasteKey() {
+        guard pasteReading < 4 else { return }
+        pasteReading += 1
+        let files = state.pasteWantsFiles, opened = shownAt, keys = keyCount, began = Date()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let raw = PastedFiles.fetch(files: files)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.pasteReading -= 1
+                guard self.visible, self.shownAt == opened, self.keyCount == keys, self.state.draggingID == nil, !self.state.renaming,
+                      Date().timeIntervalSince(began) < 5, NSPasteboard.general.changeCount == raw.stamp else { return }
+                if let p = raw.files {   // 文件、图片：列出来挑一个 AI 打开
+                    self.state.pasteForAI(p)
+                    self.closePreview(refocus: false)
+                    self.enterSearch()
+                } else if raw.text?.isEmpty == false {   // 文字：贴进搜索框
+                    self.enterSearch()
+                    if let tv = self.state.searchField?.currentEditor() as? NSTextView { PastedFiles.paste(raw, into: tv) }
+                }
+            }
+        }
+    }
     private func handle(_ e: NSEvent) -> NSEvent? {
         guard visible else { return e }
         let mine = e.window === win
@@ -2584,6 +2615,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 窗口还没完全拿到焦点时，按键可能不带窗口：也算启动台的，免得落空响提示音。
             // 落到预览窗口上的也算启动台的（回车打开、空格 / Esc 关预览、方向键换）
             guard e.window === win || e.window is QLPreviewPanel || (e.window == nil && settingsWindow?.isKeyWindow != true) else { return e }
+            keyCount += 1
             let r = keyDown(e)
             if r == nil, [49, 36, 76].contains(e.keyCode) { win.dropInput() }   // 空格、回车被启动台用掉了：别让输入法再补进搜索框
             return r
@@ -3189,9 +3221,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                     closePreview(refocus: false); s.spotCopy(); return nil
                 }
                 return e
-            case 9 where f.isDisjoint(with: [.shift, .option, .control]) && s.draggingID == nil && s.pasteForAI():
-                closePreview(refocus: false); enterSearch(); eatKey = true; return nil   // ⌘V 拷的文件、图片：列出来挑一个 AI 打开
-            case 9 where !s.searchActive: enterSearch(); return e   // ⌘V 文字：直接粘贴进搜索框
+            case 9 where f.isDisjoint(with: [.shift, .option, .control]) && s.draggingID == nil:
+                pasteKey(); eatKey = true; return nil   // ⌘V：拷的文件、图片列出来挑一个 AI 打开，文字贴进搜索框
+            case 9 where !s.searchActive: enterSearch(); return e
             case 0 where !s.searchActive && s.draggingID == nil && !f.contains(.shift) && !f.contains(.option) && !(e.window is QLPreviewPanel):
                 s.pickAll(); return nil   // ⌘A：全选这一页（打开的文件夹里就是文件夹里的全部），接着拖就是一起拖；点进预览里时是全选预览里的字
             default: return e
@@ -4625,6 +4657,7 @@ enum GuardDog {
                 if gap >= 2 {
                     let kept = snapped
                     Store.log(String(format: "启动台+ 卡了 %.1f 秒：卡住时 ⌘Tab、⌘空格、手势先交给了系统，缓过来已接回", gap) + (kept ? "（卡在哪记在日志旁边的「卡住现场.txt」）" : ""))
+                    if let w = stuckAt { Store.log("卡在：" + w); stuckAt = nil } else { wantStuckAt = stallSeq }   // 现场还没写完的，写完再补这一行
                 } else if snapped {
                     let f = stallFile   // 一晃就过去的不留（sample 还要一两秒才写完，等它写完再删）
                     DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if !gaveBack { try? FileManager.default.removeItem(at: f) } }
@@ -4652,15 +4685,59 @@ enum GuardDog {
     /// 卡住时主程序正在干什么：用系统的 sample 看 1 秒，记在日志旁边的「卡住现场.txt」（只留最近一次；卡了不到 2 秒的缓过来就删）
     private static var stallFile: URL { Store.logURL.deletingLastPathComponent().appendingPathComponent("卡住现场.txt") }
     private static var snapped = false
+    private static var stallSeq = 0          // 第几次卡住
+    private static var stuckAt: String?      // 这一次卡在哪（现场写完才有）
+    private static var wantStuckAt = 0       // 这一次已经缓过来、日志也记了，就差「卡在哪」那一行
     private static func snapshotStall() {
         snapped = true
+        stallSeq += 1
+        stuckAt = nil
+        let seq = stallSeq
         try? FileManager.default.createDirectory(at: stallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
         p.arguments = ["\(parent)", "1", "-mayDie", "-file", stallFile.path]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
+        // 现场只留最近一次，所以每次都把「卡在哪」摘一行记进日志：以后翻日志就知道每一次是卡在什么上
+        p.terminationHandler = { _ in
+            let w = (try? String(contentsOf: stallFile, encoding: .utf8)).flatMap(stuckSummary)
+            DispatchQueue.main.async {
+                guard let w, seq == stallSeq else { return }
+                if wantStuckAt == seq { wantStuckAt = 0; Store.log("卡在：" + w) }             // 已经缓过来了：补上
+                else if gaveBack { Store.log("启动台+ 卡住了还没缓过来，卡在：" + w) }          // 还卡着：先记下（一直不缓过来、被强制退出的也留得下）
+                else { stuckAt = w }                                                           // 刚缓过来、还没轮到记日志：留给那一行
+            }
+        }
         try? p.run()
+    }
+
+    /// 从 sample 写的现场里摘出主线程卡在哪：我们自己的最后一步 → 它叫的系统那一步 → 最里面等着的那一步
+    static func stuckSummary(_ text: String) -> String? {
+        var path: [(name: String, mine: Bool)] = []
+        var total = 0, inMain = false
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !inMain {
+                guard line.contains("com.apple.main-thread") else { continue }
+                inMain = true
+                total = Int(line.split(separator: " ").first ?? "") ?? 0
+                continue
+            }
+            guard line.hasPrefix("    +") else { break }   // 下一个线程了
+            // 一行：「+ 空格 次数 名字  (in 哪个库) + 偏移  [地址]」；只要占了一多半次数的那条路（主线程一直停在上面的）
+            let body = line.dropFirst(5).drop { $0 == " " || $0 == "!" || $0 == ":" || $0 == "|" || $0 == "+" }
+            guard let sp = body.firstIndex(of: " "), let n = Int(body[..<sp]), n * 2 > total else { continue }
+            let rest = body[body.index(after: sp)...]
+            guard let cut = rest.range(of: "  (in ") else { continue }
+            let name = String(rest[..<cut.lowerBound].prefix(90))
+            path.append((name, rest[cut.upperBound...].hasPrefix("QiDongTai)")))
+        }
+        guard let last = path.last else { return nil }
+        let i = path.lastIndex { $0.mine && $0.name != "main" && !$0.name.hasPrefix("<") } ?? path.lastIndex { $0.mine } ?? 0
+        var parts = [path[i].name]
+        if i + 1 < path.count { parts.append(path[i + 1].name) }
+        if i + 2 < path.count { parts.append(last.name) }
+        return parts.joined(separator: " → ")
     }
 
     // MARK: 主程序没了

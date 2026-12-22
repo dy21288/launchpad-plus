@@ -233,19 +233,52 @@ struct PastedFiles {
     let title: String
     let icon: NSImage
 
-    /// nil = 拷的不是文件、也不是图片（照常当文字粘贴）
-    static func read(_ pb: NSPasteboard = .general) -> PastedFiles? {
-        let stamp = pb.changeCount
-        let urls = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .fileURL).flatMap { URL(string: $0) } }
-            .map { ($0 as NSURL).filePathURL ?? $0 }   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有文件名
-        if let first = urls.first {
-            let n = urls.count, name = FileManager.default.displayName(atPath: first.path)
-            return PastedFiles(stamp: stamp, title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
-                               icon: n == 1 ? NSWorkspace.shared.icon(forFile: first.path) : NSWorkspace.shared.icon(forFiles: urls.map(\.path)) ?? NSWorkspace.shared.icon(forFile: first.path))
+    /// 从剪贴板读出来的东西
+    struct Raw {
+        let stamp: Int
+        var files: PastedFiles?   // 文件、图片（名字、图标在后台就取好了）
+        var text: String?
+        var smart = false         // 拷的是整个词：贴进去时系统会自己补空格
+    }
+    private static let smartType = NSPasteboard.PasteboardType("NeXT smart paste pasteboard type")
+
+    /// 读剪贴板，只在后台线程叫：远程控制同步过来的内容，对方迟迟不给，会把读的人卡住两分钟。
+    /// 文件的名字、图标也在这里取：文件在断了线的网络盘上时，问一句就要等很久。
+    /// files = 认不认文件、图片（问 AI 关着、本机没有 AI App 时不认，一律当文字）
+    static func fetch(files: Bool) -> Raw {
+        let pb = NSPasteboard.general
+        var raw = Raw(stamp: pb.changeCount)
+        if files {
+            let urls = (pb.pasteboardItems ?? []).compactMap { $0.string(forType: .fileURL).flatMap { URL(string: $0) } }
+                .map { ($0 as NSURL).filePathURL ?? $0 }   // 访达拷的是「file:///.file/id=…」这种引用：换成真正的路径，才有文件名
+            if let first = urls.first {
+                let n = urls.count, name = FileManager.default.displayName(atPath: first.path), ws = NSWorkspace.shared
+                let icon = n == 1 ? ws.icon(forFile: first.path) : ws.icon(forFiles: urls.map(\.path)) ?? ws.icon(forFile: first.path)
+                raw.files = PastedFiles(stamp: raw.stamp, title: n == 1 ? name : L("\(name) 等 \(n) 个文件", "\(name) and \(n - 1) more", "\(name) y \(n - 1) más", "\(name) و\(n - 1) أخرى"),
+                                        icon: IconStore.small(icon, side: 64))
+                return raw
+            }
+            // 图片本身（截图、网页里拷的图）。Word、表格里拷的字也会带一张图：有字就当文字
+            if pb.availableType(from: [.string]) == nil, NSImage.canInit(with: pb), let img = NSImage(pasteboard: pb) {
+                _ = img.representations   // 图在这里就读完，回到主线程不再碰剪贴板
+                raw.files = PastedFiles(stamp: raw.stamp, title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img)
+                return raw
+            }
         }
-        // 图片本身（截图、网页里拷的图）。Word、表格里拷的字也会带一张图：有字就当文字
-        guard pb.availableType(from: [.string]) == nil, NSImage.canInit(with: pb), let img = NSImage(pasteboard: pb) else { return nil }
-        return PastedFiles(stamp: stamp, title: L("拷贝的图片", "Copied image", "Imagen copiada", "الصورة المنسوخة"), icon: img)
+        raw.text = pb.string(forType: .string)
+        raw.smart = pb.types?.contains(smartType) ?? false
+        return raw
+    }
+
+    /// 把后台读好的字贴进字框：放到一块自己的剪贴板上，让系统照平常的粘贴贴进去（换行、撤销都归系统管）
+    static func paste(_ raw: Raw, into tv: NSTextView) {
+        guard let text = raw.text, !text.isEmpty else { return }
+        let pb = NSPasteboard.withUniqueName()
+        pb.declareTypes(raw.smart ? [.string, smartType] : [.string], owner: nil)
+        pb.setString(text, forType: .string)
+        if raw.smart { pb.setData(Data(), forType: smartType) }
+        _ = tv.readSelection(from: pb, type: .string)
+        pb.releaseGlobally()
     }
 }
 
@@ -2355,9 +2388,10 @@ final class LauncherState: ObservableObject {
         }
     }
 
-    /// 启动台里 ⌘V：剪贴板里是文件、图片就列出来挑 AI，默认那个先选好，回车就打开它；是文字返回 false，照常粘贴进搜索框（2026-12-16 我定的）
-    func pasteForAI() -> Bool {
-        guard settings.data.askOn, !askChoices.isEmpty, let p = PastedFiles.read() else { return false }
+    /// 启动台里 ⌘V 认不认文件、图片：问 AI 开着、本机有 AI App 才认，不然一律当文字贴进搜索框
+    var pasteWantsFiles: Bool { settings.data.askOn && !askChoices.isEmpty }
+    /// 启动台里 ⌘V 的是文件、图片：列出来挑 AI，默认那个先选好，回车就打开它（2026-12-16 我定的）
+    func pasteForAI(_ p: PastedFiles) {
         selected = nil
         if !picked.isEmpty { picked = [] }
         if openFolderID != nil { finishRename(); openFolderID = nil }
@@ -2369,7 +2403,6 @@ final class LauncherState: ObservableObject {
         spotSelected = 0
         spotKeyed = true    // 只有一个 AI、右边没有列表时，空格也能打开
         pastePick()
-        return true
     }
     /// 粘贴文件时一直停在右边的 AI 列表里：先选好默认的那个
     func pastePick() {

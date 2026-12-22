@@ -1364,7 +1364,16 @@ final class ShotCanvas: NSView {
                 endTyping()
             case "a": tv.selectAll(nil); return true
             case "x": tv.cut(nil); return true
-            case "v": tv.pasteAsPlainText(nil); return true
+            case "v":   // 剪贴板放后台读（远程控制同步过来的内容，对方不给会卡住读的人）；读好时还在打这一段、没再拷别的才贴
+                let began = Date()
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let raw = PastedFiles.fetch(files: false)
+                    DispatchQueue.main.async {
+                        guard let self, self.typing?.tv === tv, Date().timeIntervalSince(began) < 5, NSPasteboard.general.changeCount == raw.stamp else { return }
+                        PastedFiles.paste(raw, into: tv)
+                    }
+                }
+                return true
             case "c" where tv.selectedRange().length > 0: tv.copy(nil); return true
             default: break
             }
