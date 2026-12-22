@@ -488,7 +488,8 @@ struct ClipRowView: View {
             let n = item.files.first!.lastPathComponent
             return item.files.count > 1 ? L("\(n) 等 \(item.files.count) 个文件", "\(n) and \(item.files.count - 1) more", "\(n) y \(item.files.count - 1) más", "\(n) و\(item.files.count - 1) أخرى") : n
         }
-        if let t = item.text { return t.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ") }
+        // 只拿开头一小段排这一行（反正只显示一行）：一次拷了几百万字的，整段交给 Text 每排一次要零点几秒到一秒
+        if let t = item.text { return String(t.drop(while: { $0.isWhitespace }).prefix(300)).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) }
         if let sz = item.imageSize { return L("图片 ", "Image ", "Imagen ", "صورة ") + "\(Int(sz.width))×\(Int(sz.height))" }
         return L("内容", "Content", "Contenido", "محتوى")
     }

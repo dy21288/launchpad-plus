@@ -1007,7 +1007,7 @@ struct SpotRowView: View {
         case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")
         case .file(let f):
             // 文件：回车拷贝；文件夹：回车在访达里打开它
-            let first = FileOpen.isFolder(f.id) ? L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح") : L("↩ 拷贝", "↩ Copy", "↩ Copiar", "↩ نسخ")
+            let first = f.isFolder ? L("↩ 打开", "↩ Open", "↩ Abrir", "↩ فتح") : L("↩ 拷贝", "↩ Copy", "↩ Copiar", "↩ نسخ")
             let preview = keyed ? L("空格 预览", "Space Preview", "Espacio Previsualizar", "مسافة معاينة")
                                 : L("⌘Y 预览", "⌘Y Preview", "⌘Y Previsualizar", "\u{2066}⌘Y\u{2069} معاينة")
             return first + "   " + L("⌘↩ 在访达中显示", "⌘↩ Show in Finder", "⌘↩ Mostrar en Finder", "\u{2066}⌘↩\u{2069} إظهار في Finder") + "   " + preview

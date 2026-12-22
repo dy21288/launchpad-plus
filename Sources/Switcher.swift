@@ -503,7 +503,7 @@ final class Switcher {
         case 110, 119:
             // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
             // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）
-            if let it = current { Self.forceQuit(it.app) }
+            if let it = current { quitPids.insert(it.id); Self.forceQuit(it.app) }
         case 112, 121: finish()
         case 113, 117: move(-1)
         case 114, 118: move(1)
@@ -519,26 +519,39 @@ final class Switcher {
     }
 
     /// 强制退出一个 App，连它留下的菜单栏图标一起结束（2026-12-12 我定的：比如 AnyDesk 主程序退了还剩菜单栏图标）。
-    /// 认法：程序文件在这个 .app 里面的进程都算它的；里面自己单独有窗口、在 ⌘Tab 里另算一个的 App 不动（比如 Xcode 里的模拟器）；
+    /// 认法：程序文件在这个 .app 里面的进程都算它的；在 ⌘Tab 里另算一个的不动，它们带起来的进程也不动
+    /// （里面自己单独有窗口的 App，比如 Xcode 里的模拟器；同一个 App 开着的另外几份，比如四开的测试浏览器）；
     /// 系统一直开着的后台服务和它带的进程不动（UU远程、StarDesk 的远程服务：结束了也马上被拉起来，还会让别人连不进这台电脑）；
     /// 系统自带的（/System 下的访达、终端这些）照旧只结束主程序；别的账号、系统账号的进程结束不了，自然跳过
     static func forceQuit(_ app: NSRunningApplication) {
-        let main = app.processIdentifier, bid = app.bundleIdentifier
+        let main = app.processIdentifier
         if !app.forceTerminate() { app.terminate() }
         guard let bundle = app.bundleURL?.resolvingSymlinksInPath().path, bundle.hasSuffix(".app"), !bundle.hasPrefix("/System/") else { return }
         let inside = bundle + "/", me = getpid()
         // 系统认得的（菜单栏图标、帮手 App）：按它属于哪个 .app 认
         var family: [pid_t] = []
         var registered: Set<pid_t> = []
+        var others: Set<pid_t> = []   // 在 ⌘Tab 里另算一个的
         for a in NSWorkspace.shared.runningApplications {
             let p = a.processIdentifier
             registered.insert(p)
             guard p != main, p != me, let path = a.bundleURL?.resolvingSymlinksInPath().path,
                   path == bundle || path.hasPrefix(inside) else { continue }
-            if a.activationPolicy == .regular && a.bundleIdentifier != bid { continue }
+            if a.activationPolicy == .regular { others.insert(p); continue }
             family.append(p)
         }
         DispatchQueue.global(qos: .userInitiated).async {
+            func parent(_ p: pid_t) -> pid_t {
+                var info = proc_bsdinfo()
+                let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+                return proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, size) == size ? pid_t(info.pbi_ppid) : -1
+            }
+            /// 是另外那几份带起来的（它们的帮手进程、菜单栏图标）
+            func underOther(_ p: pid_t) -> Bool {
+                var up = parent(p), hops = 0
+                while up > 1 && hops < 32 { if others.contains(up) { return true }; up = parent(up); hops += 1 }
+                return false
+            }
             // 系统认不得的后台进程：按程序文件在不在这个 .app 里认
             var pids = [pid_t](repeating: 0, count: Int(max(proc_listallpids(nil, 0), 0)) + 256)
             let n = Int(max(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)), 0))
@@ -547,14 +560,10 @@ final class Switcher {
             for p in pids.prefix(n) where p > 1 && p != main && p != me && !registered.contains(p) {
                 if proc_pidpath(p, &buf, UInt32(buf.count)) > 0, String(cString: buf).hasPrefix(inside) { loose.insert(p) }
             }
+            if !others.isEmpty { family.removeAll(where: underOther); loose = loose.filter { !underOther($0) } }
             // 只算这个 App 自己带起来的：一路往上都是它家的进程，到头是系统（主程序刚被结束，它带的进程归到系统名下）。
             // 终端里敲命令跑起来的（Xcode 里的 git、Docker 的命令、数据库）上面是 shell，不动
             let own = Set(family).union(loose).union([main])
-            func parent(_ p: pid_t) -> pid_t {
-                var info = proc_bsdinfo()
-                let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-                return proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, size) == size ? pid_t(info.pbi_ppid) : -1
-            }
             for p in loose {
                 var up = parent(p), hops = 0
                 while up > 1 && own.contains(up) && hops < 32 { up = up == main ? 1 : parent(up); hops += 1 }
@@ -673,8 +682,14 @@ final class Switcher {
         return model.items.indices.contains(i) ? i : nil
     }
 
+    private var quitPids: Set<pid_t> = []   // 这一轮里按 Q 结束过的
     private func commit() {
-        let it = current
+        var it = current
+        // 刚按 Q 退掉的那个（「它退了」的消息还没到、列表还没刷新就松了 ⌘）：不切给它，不然会把它又打开；切给补上来的下一个
+        if let c = it, quitPids.contains(c.id) || c.app.isTerminated {
+            let live = model.items.enumerated().filter { !quitPids.contains($0.element.id) && !$0.element.app.isTerminated }
+            it = (live.first { $0.offset > model.selected } ?? live.last)?.element
+        }
         finish()
         if let it { Self.activate(it.app, reopen: it.noWindow) }
     }
@@ -694,6 +709,7 @@ final class Switcher {
     private func finish() {
         frozen = false
         active = false
+        quitPids = []
         KeyTap.shared.whileSwitchingActive = false
         poll?.invalidate()
         poll = nil
@@ -1188,7 +1204,8 @@ extension Switcher {
 /// 远程控制（UU远程等）、虚拟机：鼠标在哪就归哪。前台是它，鼠标也正在它的窗口里（它全屏着，或者用鼠标点进过它的窗口）：
 /// ⌘Tab、⌘空格 这些原样放过去，给被控的那台电脑用；鼠标移出它的窗口、滑到别的桌面，马上回到这台电脑。
 /// 手势只在它全屏、鼠标在它画面里时不管（见 inRemote）。
-/// 窗口模式下只是切过去、还没点进去时照常由启动台+ 处理，还能 ⌘Tab 切回别的 App
+/// 窗口模式下只是切过去、还没点进去时照常由启动台+ 处理，还能 ⌘Tab 切回别的 App。
+/// 远程软件自己的面板（设备列表、输入识别码那种，见 isPanel）不是远程画面：点它不算点进去，鼠标在它上面时快捷键照常归这台电脑
 final class KeyTap {
     static let shared = KeyTap()
 
@@ -1196,6 +1213,40 @@ final class KeyTap {
     private var armedPid: pid_t = 0 { didSet { if armedPid != oldValue { sync() } } }
     /// 前台的远程 / 虚拟机 App（前台不是这类 App 就是 0）：钩子线程拿它去看鼠标在不在它的窗口里
     private var frontRemote: pid_t = 0 { didSet { if frontRemote != oldValue { sync() } } }
+    /// 查出来是远程软件自己面板的窗口（不是远程画面）：鼠标在它上面时快捷键不交出去
+    private var panels: Set<CGWindowID> = [] { didSet { if panels != oldValue { sync() } } }
+    private var pictures: Set<CGWindowID> = []   // 查过、是远程画面的窗口：再点马上算点进去（后台照样再查一遍，窗口会变）
+    private var clickSeq = 0                     // 一共点了几下：查窗口的那一会儿又点了别处，查回来的就不算数
+    private static let kindQueue = DispatchQueue(label: "qdt.remote.kind", qos: .userInitiated)
+    private typealias AXGetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let axWindowID: AXGetWindow? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
+        .map { unsafeBitCast($0, to: AXGetWindow.self) }
+
+    /// 这个窗口是不是远程软件自己的面板：带标题栏的普通窗口，大小固定、也没有全屏键（远程画面都能拉大拉小）。
+    /// 要问那个 App，只在后台线程叫；问不到、对不上号的都当远程画面，和不查一样
+    private static func isPanel(pid: pid_t, window wid: CGWindowID, bounds r: CGRect) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        func value(_ e: AXUIElement, _ a: String) -> CFTypeRef? {
+            var v: CFTypeRef?
+            return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+        }
+        guard let wins = value(app, kAXWindowsAttribute) as? [AXUIElement] else { return false }
+        let win = wins.first { w in
+            var id: CGWindowID = 0
+            if let f = axWindowID, f(w, &id) == .success { return id == wid }
+            // 取不到窗口编号：按位置、大小对
+            var pos = CGPoint.zero, size = CGSize.zero
+            guard let pv = value(w, kAXPositionAttribute), let sv = value(w, kAXSizeAttribute),
+                  CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID(),
+                  AXValueGetValue(pv as! AXValue, .cgPoint, &pos), AXValueGetValue(sv as! AXValue, .cgSize, &size) else { return false }
+            return abs(pos.x - r.minX) < 3 && abs(pos.y - r.minY) < 3 && abs(size.width - r.width) < 3 && abs(size.height - r.height) < 3
+        }
+        guard let win, value(win, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole as String else { return false }
+        var canResize: DarwinBoolean = true
+        guard AXUIElementIsAttributeSettable(win, kAXSizeAttribute as CFString, &canResize) == .success, !canResize.boolValue else { return false }
+        return value(win, "AXFullScreenButton") == nil
+    }
 
     /// 「远程 / 虚拟机接着键盘」变了就通知（前台是它，全屏着或点进去过，不看鼠标在哪）：
     /// 接着时 ⌘Tab、⌘空格 的备用快捷键要撤掉（不然照样被这边截走，那边收不到），出来再装回
@@ -1273,9 +1324,9 @@ final class KeyTap {
         return CGPoint(x: m.x, y: (NSScreen.screens.first?.frame.maxY ?? 0) - m.y)
     }
 
-    /// 鼠标（p）是不是在 pid 这个远程 / 虚拟机 App 的窗口里：点进去过（armed）的，它的哪个窗口都算；
+    /// 鼠标（p）是不是在 pid 这个远程 / 虚拟机 App 的窗口里：点进去过（armed）的，它的哪个窗口都算（它自己的面板 panels 除外）；
     /// 没点进去过的，要它正全屏着（有铺满整块屏幕的窗口）。只看系统的窗口列表，钩子线程、主线程都能调
-    static func pointerInRemote(pid: pid_t, armed: Bool, at p: CGPoint) -> Bool {
+    static func pointerInRemote(pid: pid_t, armed: Bool, at p: CGPoint, panels: Set<CGWindowID> = []) -> Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
@@ -1284,36 +1335,49 @@ final class KeyTap {
         func fills(_ r: CGRect) -> Bool { screens.contains { abs($0.width - r.width) < 2 && abs($0.height - r.height) < 2 } }
         let me = getpid()
         var full = armed
-        var top: pid_t?   // 鼠标底下最上面那个窗口是谁的
+        var top: pid_t?, topID: CGWindowID = 0   // 鼠标底下最上面那个窗口是谁的、是哪个
         for w in list {
             guard let owner = w[kCGWindowOwnerPID as String] as? pid_t, owner != me,
                   let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) else { continue }
             // 只看普通窗口那一层：系统的鼠标指针、菜单栏、程序坞盖在上面的整屏透明层都排在窗口列表最前面，不能算「挡在上面」
             guard (w[kCGWindowLayer as String] as? Int ?? 0) == 0 else { continue }
             if owner == pid, fills(r) { full = true }
-            if top == nil, r.contains(p), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 { top = owner }
+            if top == nil, r.contains(p), (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 {
+                top = owner
+                topID = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            }
         }
-        return full && top == pid
+        return full && top == pid && !panels.contains(topID)
     }
 
-    /// 测试用（通知 remote）：现在的判断写成一句；带「:进程号:x,y:1」就按假设的鼠标位置、点没点进去过来算
+    /// 测试用（通知 remote）：现在的判断写成一句；带「:进程号:x,y:1」就按假设的鼠标位置、点没点进去过来算；
+    /// 「:click」当作在鼠标这里点了一下，「:click:x,y」当作在 (x,y) 点了一下（查那个窗口是面板还是远程画面，过半秒再发 remote 看结果）
     func remoteTest(_ arg: String) -> String {
         let parts = arg.split(separator: ":").map(String.init)
+        if parts.first == "click" {
+            let xy = parts.count > 1 ? parts[1].split(separator: ",").compactMap { Double($0) } : []
+            let p = xy.count == 2 ? CGPoint(x: xy[0], y: xy[1]) : pointer
+            clicked(at: p)
+            return "远程：当作在 (\(Int(p.x)),\(Int(p.y))) 点了一下"
+        }
         if parts.count >= 2, let pid = pid_t(parts[0]) {
             let xy = parts[1].split(separator: ",").compactMap { Double($0) }
             guard xy.count == 2 else { return "远程：位置写成 x,y" }
             let armed = parts.count > 2 && parts[2] == "1"
-            let hit = Self.pointerInRemote(pid: pid, armed: armed, at: CGPoint(x: xy[0], y: xy[1]))
+            let hit = Self.pointerInRemote(pid: pid, armed: armed, at: CGPoint(x: xy[0], y: xy[1]), panels: panels)
             return "远程：进程 \(pid)，鼠标假设在 (\(Int(xy[0])),\(Int(xy[1])))\(armed ? "，点进去过" : "") → \(hit ? "在它的窗口里" : "不在")"
         }
         let p = pointer
-        let keys = frontRemote != 0 && Self.pointerInRemote(pid: frontRemote, armed: frontRemote == armedPid, at: p)
-        return "远程：前台的远程 App \(frontRemote)，点进去过的 \(armedPid)，备用快捷键撤掉 \(remoteEngaged)，鼠标 (\(Int(p.x)),\(Int(p.y)))：按键交给它 \(keys)，手势交给它 \(inRemote)"
+        let keys = frontRemote != 0 && Self.pointerInRemote(pid: frontRemote, armed: frontRemote == armedPid, at: p, panels: panels)
+        return "远程：前台的远程 App \(frontRemote)，点进去过的 \(armedPid)，备用快捷键撤掉 \(remoteEngaged)，鼠标 (\(Int(p.x)),\(Int(p.y)))：按键交给它 \(keys)，手势交给它 \(inRemote)；它自己的面板窗口 \(panels.sorted())，远程画面窗口 \(pictures.sorted())"
     }
 
-    /// 点到的是远程 / 虚拟机 App 的窗口，就算点进去了
-    private func clicked() {
-        let p = pointer
+    /// 点到的是远程 / 虚拟机 App 的窗口，就算点进去了；点的是它自己的面板不算。
+    /// 是不是面板要问那个 App，放后台查：第一次点要等查完才算点进去（一般几毫秒），查过是远程画面的马上算
+    private func clicked(at point: CGPoint? = nil) {
+        let p = point ?? pointer
+        clickSeq += 1
+        let seq = clickSeq
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let me = ProcessInfo.processInfo.processIdentifier
         for w in list {
@@ -1322,11 +1386,30 @@ final class KeyTap {
                   let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd), r.contains(p),
                   (w[kCGWindowAlpha as String] as? Double ?? 1) > 0.01, (w[kCGWindowOwnerPID as String] as? pid_t) != me else { continue }
             if let pid = w[kCGWindowOwnerPID as String] as? pid_t, let app = NSRunningApplication(processIdentifier: pid), isRemote(app) {
-                armedPid = pid
-                remoteMaybeChanged()   // 本来就在前台：马上算进去了；不在前台的等它切到前台时再算
+                let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+                if pictures.contains(wid) { arm(pid) }
+                Self.kindQueue.async { [weak self] in
+                    let panel = Self.isPanel(pid: pid, window: wid, bounds: r)
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if self.panels.count + self.pictures.count > 200 { self.panels = []; self.pictures = [] }
+                        if panel {
+                            self.pictures.remove(wid)
+                            self.panels.insert(wid)
+                        } else {
+                            self.panels.remove(wid)
+                            self.pictures.insert(wid)
+                            if seq == self.clickSeq { self.arm(pid) }
+                        }
+                    }
+                }
             }
             return
         }
+    }
+    private func arm(_ pid: pid_t) {
+        armedPid = pid
+        remoteMaybeChanged()   // 本来就在前台：马上算进去了；不在前台的等它切到前台时再算
     }
     var onCmdTab: ((Int) -> Void)? { didSet { sync() } }                 // 1 往后，-1 往前
     var whileSwitching: ((Int, Bool) -> Bool)?                           // 切换中按的其他键（Q Esc 方向键 `）
@@ -1357,10 +1440,12 @@ final class KeyTap {
         var shotCode: Int64 = 20, shotFlags: CGEventFlags = [.maskShift, .maskCommand], shot = false, shotSystem: Int32?
         var recording = false, switching = false, cmdTab = false, cmdSpace = false, clip = false, shotBusy = false
         var remotePid: pid_t = 0, remoteArmed = false   // 前台的远程 / 虚拟机 App（没有是 0）、点没点进去过
+        var panels: Set<CGWindowID> = []                // 远程软件自己的面板窗口（不是远程画面）
     }
     private var snap = Snap()                // 主线程改设置时更新，钩子线程读
     private let snapLock = NSLock()
     private var swallowUp: Set<Int64> = []   // 只在钩子线程用
+    private var dropped = false              // 权限没了、钩子已经拆掉（钩子线程也读：拆掉的不再打开）
     private var tabHeld = false              // 只在钩子线程用：⌘Tab 吞下后 ⌘ 还按着（主线程还没把面板开起来时，Q Esc 方向键也归切换器）
     private var cmdDown = false              // 只在钩子线程用：⌘ 现在是不是按着（按下那一下提前准备 ⌘Tab 的列表）
 
@@ -1370,13 +1455,13 @@ final class KeyTap {
                     shotCode: shotCode, shotFlags: shotFlags, shot: onShot != nil, shotSystem: shotSystem,
                     recording: recording,
                     switching: whileSwitchingActive, cmdTab: onCmdTab != nil, cmdSpace: onCmdSpace != nil, clip: onClip != nil,
-                    shotBusy: shotBusy, remotePid: frontRemote, remoteArmed: frontRemote != 0 && frontRemote == armedPid)
+                    shotBusy: shotBusy, remotePid: frontRemote, remoteArmed: frontRemote != 0 && frontRemote == armedPid, panels: panels)
         snapLock.unlock()
     }
 
     /// 钩子线程上现查：按这一下时是不是正在操作远程 / 虚拟机（前台是它，鼠标也在它的窗口里）
     private func remoteNow(_ s: Snap, _ e: CGEvent) -> Bool {
-        s.remotePid != 0 && Self.pointerInRemote(pid: s.remotePid, armed: s.remoteArmed, at: CGEvent(source: nil)?.location ?? e.location)
+        s.remotePid != 0 && Self.pointerInRemote(pid: s.remotePid, armed: s.remoteArmed, at: CGEvent(source: nil)?.location ?? e.location, panels: s.panels)
     }
 
     /// 没权限时每 5 秒再试一次：在系统设置里打开「辅助功能」后自动生效
@@ -1390,6 +1475,49 @@ final class KeyTap {
         }
     }
 
+    // 「辅助功能」用到一半被关掉、或者从名单里删掉了：钩子还挂在系统里的话，整台电脑的键盘可能跟着卡住
+    // （苹果开发者论坛 735204、844416 有人报过；这种情况没法在自己电脑上放心实测）。所以每 10 秒、系统说权限有变、
+    // 钩子被系统关掉时各看一眼，不行了马上拆掉（鼠标滚轮的钩子也一起），回到每 5 秒再试，权限回来自动接上；
+    // 这期间 ⌘Tab、⌘空格 走备用的快捷键。
+    // 光问系统「允许没有」不够（从名单里删掉时那句话不一定跟着变），所以再试着建一个钩子（0.25 毫秒，放后台）：
+    // 试的那个只要写字板的事件（平时根本没有，不碰真的按键），建不出来就是不让了；锁着屏、这个账号不在前台时建不出来不算
+    private static let probeQueue = DispatchQueue(label: "qdt.keytap.probe", qos: .utility)
+    func checkLost() {
+        guard running else { return }
+        Self.probeQueue.async {
+            guard !Self.allowed() else { return }
+            DispatchQueue.main.async { self.drop() }
+        }
+    }
+    private static func allowed() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        if let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
+                                     eventsOfInterest: CGEventMask(1 << CGEventType.tabletProximity.rawValue),
+                                     callback: { _, _, e, _ in Unmanaged.passUnretained(e) }, userInfo: nil) {
+            CGEvent.tapEnable(tap: t, enable: false)
+            CFMachPortInvalidate(t)
+            return true
+        }
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return d["CGSSessionScreenIsLocked"] as? Bool == true || d["kCGSSessionOnConsoleKey"] as? Bool == false
+    }
+    private func drop() {
+        guard running, let t = tap else { return }
+        dropped = true
+        CGEvent.tapEnable(tap: t, enable: false)
+        CFMachPortInvalidate(t)   // 端口一作废，钩子线程的事件源跟着失效，那个线程自己结束
+        running = false
+        Store.log("「辅助功能」权限被收回了：按键和鼠标滚轮的钩子先拆掉（⌘Tab、⌘空格 改走备用的快捷键），权限回来自动接上")
+        SmoothScroll.shared.permissionLost()
+        ensure()
+    }
+    #if PERSONAL
+    /// 测试用（通知 keytap:drop）：当成权限被收回了，走一遍拆掉、再接上
+    func testDrop() { drop() }
+    /// 测试用（通知 keytap）：按键钩子现在接没接上
+    var stateText: String { "按键钩子：在用 \(running)，开着 \(tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false)，拆过 \(dropped)，系统说允许 \(AXIsProcessTrusted())，试建 \(Self.allowed())，正在录键 \(recording)" }
+    #endif
+
     private func start() -> Bool {
         guard AXIsProcessTrusted() else { return false }
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
@@ -1398,6 +1526,7 @@ final class KeyTap {
                                         eventsOfInterest: mask, callback: { _, type, event, _ in
                                             KeyTap.shared.handle(type, event)
                                         }, userInfo: nil) else { return false }
+        if dropped { dropped = false; Store.log("「辅助功能」权限回来了：按键钩子重新接上") }
         sync()
         let src = CFMachPortCreateRunLoopSource(nil, t, 0)
         let th = Thread {
@@ -1440,7 +1569,11 @@ final class KeyTap {
     fileprivate func handle(_ type: CGEventType, _ e: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(e)
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            // 自己拆掉的（权限没了）不再打开；被系统关掉的照常打开，顺便叫主线程看一眼权限还在不在
+            if !dropped {
+                if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+                DispatchQueue.main.async { KeyTap.shared.checkLost() }
+            }
             tabHeld = false; swallowUp.removeAll(); cmdDown = false   // 停着那会儿漏了松开 ⌘：不清的话下一个 ⌘Q、⌘方向键会被吞掉
             return pass
         }
@@ -1508,9 +1641,11 @@ final class KeyTap {
             perform { KeyTap.shared.onCmdTab?(shift ? -1 : 1) }
             return nil
         }
-        if switching, Switcher.switchingKey(Int(code), shift) != nil {     // 切换中的 Q Esc 方向键 `
+        if switching, let id = Switcher.switchingKey(Int(code), shift) {   // 切换中的 Q Esc 方向键 `
             swallowUp.insert(code)
-            perform { _ = KeyTap.shared.whileSwitching?(Int(code), shift) }
+            // 按住不放时系统会连发：只有左右挪（← → `）跟着连发。Q 只认按下的那一下：它是强制退出、不问保存，
+            // 按住稍久就会把补上来的 App 一个接一个结束掉（连发每秒十来下）；要连退几个就一下一下按
+            if !repeated || [113, 114, 117, 118].contains(id) { perform { _ = KeyTap.shared.whileSwitching?(Int(code), shift) } }
             return nil
         }
         return pass
@@ -1532,14 +1667,20 @@ enum KeyRemap {
     private static let probe = 0x70000006F     // F20：录键时大写锁定临时换成它（不然一按大写灯就亮了）
     private static var applied: [KeyMap]?      // 现在设上去的；nil = 没改过
     private static var recording = false
+    /// 记号：录键用的临时键（大写锁定 → F20）设在系统里。录到一半被强制退出、崩溃时，守护进程和下次打开靠它知道要清；
+    /// 写、删都排在设键的那条队列上，和设键的先后不会乱
+    private static var probeMark: URL { Store.dir.appendingPathComponent(".keymap_probe") }
 
     /// 按设置改；从没开过就不碰（免得冲掉别的软件设的）
     static func apply(_ on: Bool, _ maps: [KeyMap]) {
         guard !recording else { return }
         let want = on ? maps.filter { $0.from != $0.to } : []
-        if applied == nil && want.isEmpty { return }
+        // 上次录到一半就没了，临时键还留在系统里（大写锁定会一直失灵）：这次哪怕没改键也设一遍，把它清掉
+        let stale = applied == nil && FileManager.default.fileExists(atPath: probeMark.path)
+        if applied == nil && want.isEmpty && !stale { return }
         guard want != applied else { return }
         set(want)
+        if stale { queue.async { try? FileManager.default.removeItem(at: probeMark) } }
         applied = want
     }
 
@@ -1550,19 +1691,25 @@ enum KeyRemap {
 
     /// 正常退出时还原
     static func restore() {
-        if let a = applied, !a.isEmpty { set([], wait: true) }
+        // 正在录键时退出：临时换上去的键也要清掉；没什么要清的，也等排着的设键跑完再走（刚录完键就退出）
+        if recording || applied?.isEmpty == false { set([], wait: true) } else { queue.sync {} }
+        recording = false
         applied = nil
+        try? FileManager.default.removeItem(at: probeMark)
     }
 
     /// 守护进程用：主程序意外退出时按设置还原
     static func restoreIfOn() {
         let d = AppSettings.shared.data
-        if d.keyMaps.contains(where: { $0.from != $0.to }) { set([], wait: true) }   // 真改了键才还原，没改过的不碰系统的
+        let probing = FileManager.default.fileExists(atPath: probeMark.path)   // 主程序没了的时候正在录键：临时键还在系统里
+        if probing || d.keyMaps.contains(where: { $0.from != $0.to }) { set([], wait: true) }   // 真改了键才还原，没改过的不碰系统的
+        try? FileManager.default.removeItem(at: probeMark)
     }
 
     /// 录键：先撤掉所有改键，按到的就是键盘上真正的那个键
     static func beginRecording() {
         recording = true
+        queue.async { try? Data().write(to: probeMark) }
         set([KeyMap(from: capsLock, to: probe)])
     }
 
@@ -1570,6 +1717,7 @@ enum KeyRemap {
         guard recording else { return }
         recording = false
         set(applied ?? [])
+        queue.async { try? FileManager.default.removeItem(at: probeMark) }
         if applied == nil { applied = [] }
     }
 

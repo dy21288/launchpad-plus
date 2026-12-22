@@ -125,7 +125,8 @@ enum InputGrab {
             let mask = types.reduce(CGEventMask(1 << 8)) { $0 | CGEventMask(1 << $1.rawValue) }   // 8 = 鼠标进入
             let cb: CGEventTapCallBack = { _, type, ev, _ in
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    if let t = InputGrab.lock.withLock({ InputGrab.grabbed ? InputGrab.dockTap : nil }) { CGEvent.tapEnable(tap: t, enable: true) }
+                    // 包着鼠标键盘、或者只拦程序坞（框选时）：都要重新打开
+                    if let t = InputGrab.lock.withLock({ InputGrab.grabbed || InputGrab.dockOnly ? InputGrab.dockTap : nil }) { CGEvent.tapEnable(tap: t, enable: true) }
                     return Unmanaged.passUnretained(ev)
                 }
                 return nil
@@ -220,6 +221,8 @@ enum AreaPicker {
             views.append(v)
             if !tapped && screen.frame.contains(mouse) { w.makeKeyAndOrderFront(nil); w.makeFirstResponder(v) } else { w.orderFrontRegardless() }
         }
+        // 一块屏幕都没有（合着盖、外接屏还没亮）：没有框选层可框，别把鼠标键盘扣下（扣下了没处放开）
+        guard !panels.isEmpty else { disarm(); return false }
         holding = true
         if !tapped { grabbed = true; InputGrab.begin() } else { InputGrab.muteDockOnly(true) }
         // 截图要用的「能截的东西」现在就在后台列（几十毫秒），框好了马上能截；框选层已经摆上屏幕，列出来的里面有它们（截的时候除掉）。
@@ -343,7 +346,8 @@ enum AreaPicker {
     private static func intercept(_ type: CGEventType, _ ev: CGEvent) -> Unmanaged<CGEvent>? {
         let pass = Unmanaged.passUnretained(ev)
         var flip: (Bool, CFMachPort?) = (false, nil)
-        defer { turn(flip.0, flip.1) }
+        var dragOff = false
+        defer { turn(flip.0, flip.1); if dragOff { DragLock.forceOff() } }
         gateLock.lock()
         defer { gateLock.unlock() }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -364,10 +368,12 @@ enum AreaPicker {
         default: break
         }
         if draining, DispatchTime.now().uptimeNanoseconds &- askedAt > 2_500_000_000 {
-            // 叫了主线程 2.5 秒还没来取（卡住了）：放开鼠标键盘，别让人什么都点不了；主线程缓过来会把框选收掉
+            // 叫了主线程 2.5 秒还没来取（卡住了）：放开鼠标键盘，别让人什么都点不了；主线程缓过来会把框选收掉。
+            // 触控板按着拖到一半时开着的拖动锁定也一起放开
             gate = .off
             queue = []
             if tapOn { tapOn = false; flip = (false, tap) }
+            dragOff = true
             return pass
         }
         guard let c = ev.copy() else { return nil }
@@ -419,13 +425,14 @@ enum AreaPicker {
 
     /// 截好了（编辑界面接手了）或者不截了：放开鼠标键盘
     static func releaseHold() {
-        guard holding else { return }
-        holding = false
-        content = nil
-        // 留着的框选层：编辑界面这时已经摆上来、盖在它上面了，隔 50 毫秒等编辑界面真画到屏幕上再收；没截成、太小、超时也在这里收
+        // 留着的框选层：编辑界面这时已经摆上来、盖在它上面了，隔 50 毫秒等编辑界面真画到屏幕上再收；没截成、太小、超时也在这里收。
+        // 不管还扣没扣着都收：它是整屏、最上面一层的透明窗口，漏收一次所有屏幕就都点不动了
         let old = leaving
         leaving = []
         if !old.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { old.forEach { $0.close() } } }
+        guard holding else { return }
+        holding = false
+        content = nil
         disarm()
         if grabbed { grabbed = false; InputGrab.end() }
         InputGrab.muteDockOnly(false)
@@ -471,10 +478,13 @@ enum AreaPicker {
     /// 截下屏幕上的一块（rect：屏幕坐标，在 screen 上）。框选层还留在屏幕上（选区一直亮着），截的时候只把框选层除掉——
     /// 置顶的截图、设置窗口这些照样截得进去；不用等它收掉、画面刷新。结果回到主线程，交出去以后放开鼠标键盘、收框选层
     static var captureNote = ""   // 这次取图走的哪条路、各花多久（写日志用）
-    static func capture(_ rect: NSRect, on screen: NSScreen, done: @escaping (CGImage?, Error?) -> Void) {
+    /// session：这次取图属于第几次框选（截窗口时中间隔着一次回话，由它带过来）。系统截图服务卡了很久才回话、
+    /// 人已经开始下一次框选时，晚到的这次只交结果，不去放开下一次的鼠标键盘、收它的框选层
+    static func capture(_ rect: NSRect, on screen: NSScreen, session: Int? = nil, done: @escaping (CGImage?, Error?) -> Void) {
         let c0 = CACurrentMediaTime()
         captureNote = ""
-        let back: (CGImage?, Error?) -> Void = { image, error in DispatchQueue.main.async { done(image, error); releaseHold() } }
+        let mine = session ?? serial
+        let back: (CGImage?, Error?) -> Void = { image, error in DispatchQueue.main.async { done(image, error); if serial == mine { releaseHold() } } }
         let ids = Set(leaving.map { CGWindowID($0.windowNumber) })
         let display = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
         let frame = screen.frame
@@ -591,9 +601,10 @@ enum AreaPicker {
 
     /// 截一个窗口（只要它自己：不带后面的东西、不带阴影，圆角外面是透明的）；系统不给单独截的（菜单栏这类）就按它的位置截屏幕
     static func captureWindow(_ id: CGWindowID, rect: NSRect, on screen: NSScreen, done: @escaping (CGImage?, Error?) -> Void) {
+        let mine = serial
         let go: (SCShareableContent?) -> Void = { list in
             guard let win = list?.windows.first(where: { $0.windowID == id }) else {
-                DispatchQueue.main.async { capture(rect, on: screen, done: done) }
+                DispatchQueue.main.async { capture(rect, on: screen, session: mine, done: done) }
                 return
             }
             let filter = SCContentFilter(desktopIndependentWindow: win)
@@ -606,10 +617,10 @@ enum AreaPicker {
             c.captureResolution = .best
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: c) { image, error in
                 DispatchQueue.main.async {
-                    guard let image else { capture(rect, on: screen, done: done); return }
+                    guard let image else { capture(rect, on: screen, session: mine, done: done); return }
                     // 截窗口 = 截屏幕上看到的那一块（2026-12-13 我定的：按我眼睛看到的样子截）。单独截窗口时系统不带玻璃窗口后面透出来的东西，
                     // 玻璃窗口截出来是一片灰、字发暗。单独截的那张只拿来当形状：按它裁，圆角外面照旧是透明的
-                    capture(rect, on: screen) { seen, err in done(seen.map { cut($0, like: image) ?? $0 } ?? image, err) }
+                    capture(rect, on: screen, session: mine) { seen, err in done(seen.map { cut($0, like: image) ?? $0 } ?? image, err) }
                 }
             }
         }

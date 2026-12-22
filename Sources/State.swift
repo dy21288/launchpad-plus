@@ -177,6 +177,7 @@ struct FileHit: Identifiable, Equatable {
     let name: String
     let folder: String
     let icon: NSImage
+    let isFolder: Bool    // 是文件夹（App 这类包不算）。整理结果时在后台就问好：到主线程上再去问硬盘，文件在断了线的网络盘上时会一直等
     static func == (a: FileHit, b: FileHit) -> Bool { a.id == b.id }
 }
 
@@ -722,6 +723,13 @@ final class LauncherState: ObservableObject {
     func bootstrap() {
         let list = AppScanner.scan()
         let old = LayoutStore.load()
+        if old == nil, FileManager.default.fileExists(atPath: Store.layoutURL.path) {
+            // 文件在、但读不出来（坏了）：先挪到一边留着，别被下面的默认布局盖掉
+            let bad = Store.layoutURL.deletingLastPathComponent().appendingPathComponent(".layout.unreadable.json")
+            try? FileManager.default.removeItem(at: bad)
+            try? FileManager.default.moveItem(at: Store.layoutURL, to: bad)
+            Store.log("排列文件读不出来，原件留在 \(bad.path)，这次按新装排成默认布局")
+        }
         if let saved = old {
             pages = saved.pages
             ghosts = saved.ghosts
@@ -795,10 +803,12 @@ final class LauncherState: ObservableObject {
             }
         }
         apps = map
-        // 新装、更新过的 App 记下来，名字前加蓝点（系统自带的不算，系统升级会全变）
+        // 新装、更新过的 App 记下来，名字前加蓝点。系统自带的不算（系统升级会全变）：/System 下面的，
+        // 和「应用程序」里指向系统的替身（Safari、反馈助理）
         let firstTime = mtimes.isEmpty
         var marksChanged = false
-        for a in list where !a.id.hasPrefix("/System/") {
+        func system(_ id: String) -> Bool { id.hasPrefix("/System/") || (id as NSString).resolvingSymlinksInPath.hasPrefix("/System/") }
+        for a in list where !system(a.id) {
             let t = a.mtime.timeIntervalSince1970
             if let old = mtimes[a.id] {
                 if t > old + 1 { fresh.insert(a.id); marksChanged = true }
@@ -808,7 +818,9 @@ final class LauncherState: ObservableObject {
             }
             if mtimes[a.id] != t { mtimes[a.id] = t; marksChanged = true }
         }
-        let keptFresh = fresh.filter { map[$0] != nil }
+        // 不留蓝点的：卸掉了的、系统自带的、正开着的（已经在别处打开过了：程序坞、⌘Tab、搜索）
+        let open = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
+        let keptFresh = fresh.filter { map[$0] != nil && !system($0) && !open.contains($0) && !open.contains(($0 as NSString).resolvingSymlinksInPath) }
         if keptFresh != fresh { fresh = keptFresh; marksChanged = true }
         var present = Set<String>()
         for page in ps { for it in page { if let a = it.appID { present.insert(a) } else if let f = it.folder { present.formUnion(f.apps) } } }
@@ -843,12 +855,25 @@ final class LauncherState: ObservableObject {
             save()
         }
         currentPage = min(currentPage, pages.count - 1)
+        // 开着的文件夹被拆掉了（里面的 App 删到只剩 1 个）：收起，不然背景一直又暗又糊像卡住
+        if let fid = openFolderID {
+            if findFolder(fid) == nil { closeFolder() }
+            else if folderPage >= folderGeo.pages { folderPage = max(0, folderGeo.pages - 1) }   // 里面少了、页数变少：退到最后一页，不然面板是空的
+        }
         icons.load(list, need: geo.iconSize * 1.15 * (NSScreen.screens.map(\.backingScaleFactor).max() ?? 2))
         if searching { updateResults() }
     }
 
     func save() {
         LayoutStore.save(pages: pages, ghosts: ghosts, fresh: fresh, mtimes: mtimes)
+    }
+
+    /// 这个 App 在别处打开了（程序坞、⌘Tab、搜索）：也算打开过，蓝点去掉
+    func opened(_ path: String) {
+        let hit = fresh.filter { $0 == path || ($0 as NSString).resolvingSymlinksInPath == path }
+        guard !hit.isEmpty else { return }
+        fresh.subtract(hit)
+        save()
     }
 
     // MARK: 备份：排列 + 设置（快捷键、搜索开关、搜索时不显示的 App、登录时打开、菜单栏……）
@@ -885,7 +910,7 @@ final class LauncherState: ObservableObject {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)   // 只有自己能读
     }
 
-    /// 从备份恢复排列和设置。先把现在的存进备份文件夹；还没装的 App 记成「回来后放回原位」；老备份（只有排列）设置不动
+    /// 从备份恢复排列和设置（现在的不自动留底，确认框里提醒先点备份）；还没装的 App 记成「回来后放回原位」；老备份（只有排列）设置不动
     func importLayout(from url: URL) -> Bool {
         guard let data = try? Data(contentsOf: url),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1481,8 +1506,14 @@ final class LauncherState: ObservableObject {
         let cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = true
         if fresh.remove(id) != nil { save() }
-        NSWorkspace.shared.openApplication(at: a.url, configuration: cfg) { _, err in
-            if let err { Store.log("打开失败 \(a.name)：\(err.localizedDescription)") }
+        NSWorkspace.shared.openApplication(at: a.url, configuration: cfg) { [weak self] app, err in
+            // 回话在后台线程上
+            if let err {
+                Store.log("打开失败 \(a.name)：\(err.localizedDescription)")
+                DispatchQueue.main.async { self?.host?.launchFailed() }
+            } else if let app {
+                DispatchQueue.main.async { LaunchFollow.notNew(app) }
+            }
         }
         host?.hide(.launch, deactivate: false)
     }
@@ -1940,6 +1971,7 @@ final class LauncherState: ObservableObject {
     func cancelDrag() {
         cancelDwell()
         stopEdgeFlip()
+        if landing { finishLanding() }   // 已经松手、正在落位（这时关启动台）：照松手的位置落好，不丢这次挪动
         guard draggingID != nil else { return }
         drag.item = nil
         drag.extras = []
@@ -1955,6 +1987,7 @@ final class LauncherState: ObservableObject {
         landing = false
         quietInsert = false
         pages = normalized(pages)
+        currentPage = max(0, min(currentPage, pages.count - 1))   // 拖到最后一页右边临时翻出的空页去掉了：别停在不存在的那一页上
         editingByDrag = false
         editing = false
     }
@@ -2565,7 +2598,7 @@ final class LauncherState: ObservableObject {
             if reveal {                               // ⌘↩：在访达中显示
                 NSWorkspace.shared.activateFileViewerSelecting([url])
                 host?.hide(.launch, deactivate: false)
-            } else if FileOpen.isFolder(f.id) {       // 文件夹：回车在访达里打开它
+            } else if f.isFolder {                    // 文件夹：回车在访达里打开它
                 NSWorkspace.shared.open(url)
                 host?.hide(.launch, deactivate: false)
             } else {                                  // 文件：回车 = 拷贝，回原来的 App 自己 ⌘V 粘贴（和 ⌘C、最近拷贝一样）
@@ -2795,7 +2828,7 @@ final class LauncherState: ObservableObject {
             if folder.hasPrefix(cloud) { folder = L("iCloud 云盘", "iCloud Drive") + folder.dropFirst(cloud.count) }
             let icon = fileIcons[path] ?? IconStore.small(NSWorkspace.shared.icon(forFile: path))
             fileIcons[path] = icon
-            let hit = FileHit(id: path, name: name, folder: folder, icon: icon)
+            let hit = FileHit(id: path, name: name, folder: folder, icon: icon, isFolder: FileOpen.isFolder(path))
             // 文件名开头就对上的排最前，其次是某个词的开头对上、夹在中间的，最后是只有内容里有的；同一档按最近用过的先后
             let score = name.localizedCaseInsensitiveContains(mdText) ? FileFilter.nameScore(name, mdText) : 3
             hits.append((score, i, hit))

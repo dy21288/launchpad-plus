@@ -10,6 +10,8 @@ enum Lang {
         return ["zh", "es", "ar"].first { p.hasPrefix($0) } ?? "en"
     }()
     static let zh = code == "zh"
+    /// 从右往左念的语言（阿拉伯语）。整个界面在哪种语言下都从左往右排，只有把一句话拆成几段摆的地方（「问 ✦ AI」）要照这个把几段反过来摆
+    static let rtl = code == "ar"
     static var app: String { L("启动台+", "Launchpad+") }
 }
 
@@ -55,8 +57,8 @@ enum Store {
         fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
         let line = "\(fmt.string(from: Date()))  \(msg)\n"
         if let h = try? FileHandle(forWritingTo: f) {
-            h.seekToEndOfFile()
-            h.write(line.data(using: .utf8)!)
+            _ = try? h.seekToEnd()
+            try? h.write(contentsOf: Data(line.utf8))   // 写不进去（磁盘满了）就算了：老接口写不进去会直接崩
             try? h.close()
         } else {
             try? line.write(to: f, atomically: true, encoding: .utf8)

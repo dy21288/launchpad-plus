@@ -175,18 +175,19 @@ final class ContentSearch {
         !q.isEmpty && (q.count >= 2 || q.contains { !$0.isASCII })
     }
 
-    /// 现在能搜的种类：设置里开着、权限也有
-    private static var activeKinds: [SpotKind] {
-        SpotKind.contentKinds.filter { $0.isOn && ($0.permission?.ok ?? true) }
-    }
+    /// 设置里开着的种类（主线程读设置）
+    private static var kindsOn: [SpotKind] { SpotKind.contentKinds.filter { $0.isOn } }
+    /// 其中权限也有的。在后台看：查日历、提醒事项、联系人的权限要问别的系统进程，它慢的时候不拖住主线程（每次打开启动台、每打一个字都要看）
+    private static func allowed(_ on: [SpotKind]) -> [SpotKind] { on.filter { $0.permission?.ok ?? true } }
 
     /// 打开启动台时先在后台把变过的数据重新读一遍，打字时就快了
     func warm() {
-        let kinds = Self.activeKinds
-        guard !kinds.isEmpty else { return }
-        let names = ContentPermission.contacts.ok
+        let on = Self.kindsOn
+        guard !on.isEmpty else { return }
         queue.async {
-            if names { self.refreshContacts() }
+            let kinds = Self.allowed(on)
+            guard !kinds.isEmpty else { return }
+            self.refreshContacts()   // 信息里显示对方名字也要（没给联系人权限的它自己不读）
             for k in kinds { self.refresh(k) }
         }
     }
@@ -206,12 +207,12 @@ final class ContentSearch {
     /// 在后台按种类搜，全部搜完一次交回主线程
     func search(_ raw: String, done: @escaping ([SpotKind: [ContentHit]]) -> Void) {
         lock.lock(); latest += 1; let g = latest; lock.unlock()
-        let kinds = Self.activeKinds
-        let names = ContentPermission.contacts.ok
-        guard !kinds.isEmpty else { done([:]); return }
+        let on = Self.kindsOn
+        guard !on.isEmpty else { done([:]); return }
         queue.async {
+            let kinds = Self.allowed(on)
             let q = searchFold(raw)
-            if names { self.refreshContacts() }
+            if !kinds.isEmpty { self.refreshContacts() }
             var out: [SpotKind: [ContentHit]] = [:]
             for k in kinds {
                 guard self.current(g) else { return }
@@ -239,7 +240,7 @@ final class ContentSearch {
         switch k {
         case .shortcuts: if Date().timeIntervalSince(shortcutsAt) > 15 { loadShortcuts() }
         case .contacts: refreshContacts()
-        case .notes: if let s = Self.stamp(Self.notesDB), s != notesStamp { loadNotes(); notesStamp = s }
+        case .notes: if let s = Self.stamp(Self.notesDB), s != notesStamp, loadNotes() { notesStamp = s }   // 没读成的下次再读
         case .events: if Date().timeIntervalSince(eventsAt) > 1800 { loadEvents() }
         case .reminders: if Date().timeIntervalSince(remindersAt) > 1800 { loadReminders() }
         case .safari: if let s = Self.stamp(Self.safariDir + "/Bookmarks.plist"), s != bookmarksStamp { loadBookmarks(); bookmarksStamp = s }
@@ -347,7 +348,7 @@ final class ContentSearch {
     private var people: [Person] = []
     private var names: [String: String] = [:]   // 号码后 8 位 / 邮箱 → 名字：信息里显示对方是谁
     private var contactsAt = Date.distantPast
-    private let contactStore = CNContactStore()
+    private lazy var contactStore = CNContactStore()   // 只在后台队列上用，用到才建（建它要几十毫秒，不放在第一次打开启动台的那一下）
     private var photos: [String: NSImage?] = [:]
 
     private func refreshContacts() {
@@ -432,8 +433,9 @@ final class ContentSearch {
     private var notesStamp: String?
     private static var notesDB: String { NSHomeDirectory() + "/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite" }
 
-    private func loadNotes() {
-        guard let db = SQLiteRO(Self.notesDB) else { return }
+    /// 读成了才换掉上次读好的（库正被备忘录锁着时读不全：留着旧的，下次再读）
+    private func loadNotes() -> Bool {
+        guard let db = SQLiteRO(Self.notesDB) else { return false }
         // 最近删除的（文件夹类型 1）、标了删除的不要；上了锁的只搜标题
         let sql = """
         SELECT n.ZIDENTIFIER, n.ZTITLE1, n.ZMODIFICATIONDATE1, IFNULL(n.ZISPASSWORDPROTECTED, 0), f.ZTITLE2, d.ZDATA
@@ -454,8 +456,9 @@ final class ContentSearch {
                              date: Date(timeIntervalSinceReferenceDate: r.double(2))))
             return true
         }
-        if !ok { Store.log("读取备忘录失败：\(db.error)") }
+        guard ok else { Store.log("读取备忘录失败：\(db.error)"); return false }
         notes = list
+        return true
     }
 
     private func findNotes(_ q: String, raw: String) -> [ContentHit] {
@@ -658,7 +661,8 @@ final class ContentSearch {
             got = r ?? []
             sem.signal()
         }
-        _ = sem.wait(timeout: .now() + 8)
+        // 8 秒没等到（提醒事项那边没回话）：留着上次读好的，一分钟后再试
+        guard sem.wait(timeout: .now() + 8) == .success else { remindersAt = Date().addingTimeInterval(60 - 1800); return }
         let cal = Calendar.current
         reminders = got.compactMap { r in
             guard let title = r.title, !title.isEmpty else { return nil }
@@ -876,6 +880,7 @@ final class SQLiteRO {
         }
         if sqlite3_open_v2(name, &db, flags, nil) != SQLITE_OK {
             sqlite3_close(db)
+            db = nil   // 不然 return nil 以后收尾时（deinit）会把同一个句柄再关一次
             return nil
         }
         sqlite3_busy_timeout(db, 500)

@@ -4,6 +4,7 @@
 import AppKit
 import SwiftUI
 import Carbon
+import CoreImage
 
 enum Welcome {
     static var allowHint: String {
@@ -272,7 +273,7 @@ enum Tour {
         ])
     }
 
-    // 鼠标平滑滚动：只管鼠标滚轮；不认游戏，这里提一句玩的时候自己关（2026-12-20 我定的）
+    // 鼠标平滑滚动：只管鼠标滚轮；不认游戏，这里提一句玩的时候自己关（2026-12-20 我定的）。滚轮反向的开关在设置里（向导里没有开关），这里说一句去哪开
     static var scroll: TourPage {
         TourPage(feature: .scroll, title: L("鼠标平滑滚动", "Smooth Mouse Scrolling", "Desplazamiento suave del ratón", "تمرير سلس للماوس"),
                  pitch: L("鼠标滚轮像触控板一样顺，不再一格一跳", "The mouse wheel glides like a trackpad instead of jumping notch by notch", "La rueda del ratón se desliza como un trackpad, sin ir a saltos", "تنساب عجلة الماوس كلوحة التعقب بدل القفز درجة درجة"),
@@ -280,6 +281,7 @@ enum Tour {
             TourGroup(heading: "", rows: [
                 TourRow([.text(L("鼠标滚轮", "Mouse wheel", "Rueda del ratón", "عجلة الماوس"))], L("支持了平滑滚动", "Now scrolls smoothly", "Ahora se desplaza con suavidad", "صار تمريرها سلسًا")),
                 TourRow([.text(L("触控板", "Trackpad", "Trackpad", "لوحة التعقب")), .text(L("妙控鼠标", "Magic Mouse", "Magic Mouse", "\u{2066}Magic Mouse\u{2069}"))], L("不影响", "Not affected", "No les afecta", "لا تتأثران")),
+                TourRow([.text(L("滚轮反向", "Reverse wheel", "Invertir rueda", "عكس العجلة"))], L("觉得滚轮的方向反了，在设置里打开「鼠标滚轮反向」，触控板照旧", "If the wheel feels backwards, turn on Reverse mouse wheel in Settings; your trackpad stays as it is", "Si la rueda te parece al revés, activa Invertir la rueda del ratón en Ajustes; el trackpad sigue igual", "إن بدا اتجاه العجلة معكوسًا، فعّل «عكس عجلة الماوس» من الإعدادات؛ وتبقى لوحة التعقب كما هي")),
             ]),
         ], tips: [
             L("游戏里可能受影响，玩的时候在设置里关掉", "Games may be affected; turn it off in Settings while you play", "Los juegos pueden verse afectados; desactívalo en Ajustes mientras juegas", "قد تتأثر الألعاب؛ أوقفه من الإعدادات أثناء اللعب"),
@@ -464,6 +466,7 @@ struct TourPicture: View {
                 Image(systemName: "sparkles")
                 Text(L("AI", "AI", "IA", "الذكاء"))
             }
+            .environment(\.layoutDirection, Lang.rtl ? .rightToLeft : .leftToRight)   // 和真的那个按钮一样：阿拉伯语「اسأل」在右边
             .font(.system(size: 10, weight: .semibold)).fixedSize()
             .padding(.horizontal, 10).frame(height: 26)
             .background(Capsule().fill(lit ? Color.purple : glass))
@@ -486,7 +489,7 @@ struct TourPicture: View {
             }
         }
     }
-    /// 画好的框、箭头、马赛克、一段字
+    /// 画好的框、箭头、马赛克、一段字（字和真的一样：白字垫一块深色玻璃，不跟着画笔的颜色）
     private var marks: some View {
         let ink = Color(red: 0.95, green: 0.28, blue: 0.25)
         return ZStack(alignment: .topLeading) {
@@ -505,7 +508,10 @@ struct TourPicture: View {
                 }
             }
             .offset(x: 22, y: 84)
-            Text(L("看这里", "Look here", "Mira aquí", "انظر هنا")).font(.system(size: 9)).foregroundStyle(ink).fixedSize().offset(x: 104, y: 96)
+            Text(L("看这里", "Look here", "Mira aquí", "انظر هنا")).font(.system(size: 9, weight: .medium)).fixedSize()
+                .padding(.horizontal, 5).padding(.vertical, 3)
+                .background { panel(RoundedRectangle(cornerRadius: 4.5, style: .continuous)) }
+                .offset(x: 99, y: 96)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -1060,24 +1066,45 @@ extension Controller {
     @MainActor func renderWelcome(page: Int, dark: Bool, updated: String? = nil) {
         var w = WelcomeView(settings: AppSettings.shared, controller: self, firstRun: false, updated: updated, startPage: page)
         w.flat = true
+        let bg: CGFloat = dark ? 0.16 : 0.93
         let v = w
             .environment(\.colorScheme, dark ? .dark : .light)
-            .background(dark ? Color(white: 0.16) : Color(white: 0.93))
+            .background(Color(white: bg))
         let r = ImageRenderer(content: v)
         r.scale = 2
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("qdt-welcome-\(page).png")
-        guard let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
+        guard let cg = r.cgImage, let png = Self.plainPNG(cg, bg: bg) else { return }
         try? png.write(to: url)
+    }
+
+    /// 测试画图用：页面里有系统 App 图标时，画出来的图是「比白更亮也留着」的那种编码，直接存成 PNG 整页发暗（不是向导真的暗）。
+    /// 换成普通的 sRGB，再按左上角的底色（已知是 bg）把亮度对回来
+    static func plainPNG(_ cg: CGImage, bg: CGFloat) -> Data? {
+        guard cg.bitsPerComponent > 8, let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+            return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+        }
+        let ci = CIImage(cgImage: cg), ctx = CIContext()
+        guard var out = ctx.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: srgb) else { return nil }
+        func lin(_ v: CGFloat) -> CGFloat { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        if let got = NSBitmapImageRep(cgImage: out).colorAt(x: 2, y: 2)?.redComponent, got > 0.02, abs(got - bg) > 0.01 {
+            let g = lin(bg) / lin(got)
+            let fixed = ci.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: g, y: 0, z: 0, w: 0),
+                                                                     "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+                                                                     "inputBVector": CIVector(x: 0, y: 0, z: g, w: 0)])
+            out = ctx.createCGImage(fixed, from: ci.extent, format: .RGBA8, colorSpace: srgb) ?? out
+        }
+        return NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:])
     }
 
     /// 测试用：把赞助方式画成图片存进临时文件夹的 qdt-sponsor.png，open = 展开第几行（0 数字币、1 法币），看收款码显示得对不对
     @MainActor func renderSponsor(open: Int, dark: Bool) {
+        let bg: CGFloat = dark ? 0.16 : 0.93
         let v = SponsorWays(open: open).frame(width: 420).padding(20)
             .environment(\.colorScheme, dark ? .dark : .light)
-            .background(dark ? Color(white: 0.16) : Color(white: 0.93))
+            .background(Color(white: bg))
         let r = ImageRenderer(content: v)
         r.scale = 2
-        guard let cg = r.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return }
+        guard let cg = r.cgImage, let png = Self.plainPNG(cg, bg: bg) else { return }
         try? png.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("qdt-sponsor.png"))
     }
 }

@@ -1,4 +1,4 @@
-// 设置：只留必须由人决定的几项：快捷键、截图标记颜色、⌘Tab 窗口预览和平滑滚动要不要、键盘映射、登录时打开、排列
+// 设置：只留必须由人决定的几项：快捷键、截图标记颜色、⌘Tab 窗口预览、鼠标平滑滚动和滚轮反向要不要、键盘映射、登录时打开、排列
 import AppKit
 import SwiftUI
 import Carbon
@@ -9,6 +9,7 @@ struct SettingsData: Codable, Equatable {
     var didTakeOver = false      // 欢迎页走过、已经接管过系统启动台（程序坞图标、捏合 / 张开手势）。启动台一直开着，没有开关（2026-12-20 我定的）
     var switcherPreview = true   // ⌘Tab 选到哪个 App，面板下面摆出它的窗口（⌘Tab 本身一直开着，没有开关，2026-12-20 我定的）
     var smoothScroll = true      // 鼠标平滑滚动：滚轮缓起、缓停地滚，触控板不动（有开关、默认开是 Claude 定的）。不认游戏，小字里注明玩的时候自己关（2026-12-20 我定的）
+    var mouseReverse = false     // 鼠标滚轮反向：只把鼠标滚轮的方向反过来，触控板、触摸屏照旧（系统的「自然滚动」两边共用一个开关）。开关在平滑滚动下面，默认关（2026-12-22 我要的）
     var keyMapOn = true          // 键盘映射一直开着，没有开关（2026-12-13 我定的），这一项永远是 true。新装时列表里只有「大写锁定 → 大写锁定」，换成自己 = 不改，键盘原样
     var keyMaps = SettingsData.defaultKeyMaps   // 改哪些键
     var hotKeyCode = 49          // 快捷键：按键（49 = 空格）
@@ -46,44 +47,49 @@ struct SettingsData: Codable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         let def = SettingsData()
-        didTakeOver = try c.decodeIfPresent(Bool.self, forKey: .didTakeOver) ?? def.didTakeOver
-        switcherPreview = try c.decodeIfPresent(Bool.self, forKey: .switcherPreview) ?? def.switcherPreview
-        smoothScroll = try c.decodeIfPresent(Bool.self, forKey: .smoothScroll) ?? def.smoothScroll
-        keyMapOn = try c.decodeIfPresent(Bool.self, forKey: .keyMapOn) ?? def.keyMapOn
-        keyMaps = try c.decodeIfPresent([KeyMap].self, forKey: .keyMaps) ?? def.keyMaps
+        /// 某一项读不懂（类型不对、被改坏了）只把这一项当成没写，别的照读：不然整份设置会悄悄变回默认
+        func get<T: Decodable>(_ k: CodingKeys) -> T? { try? c.decodeIfPresent(T.self, forKey: k) }
+        /// 快捷键的按键、修饰键：不在正常范围里的（负数、大得离谱）当成没写，后面拿去注册时不会出错
+        func key(_ k: CodingKeys, _ fallback: Int) -> Int { get(k).flatMap { (0...0xFFFF).contains($0) ? $0 : nil } ?? fallback }
+        didTakeOver = get(.didTakeOver) ?? def.didTakeOver
+        switcherPreview = get(.switcherPreview) ?? def.switcherPreview
+        smoothScroll = get(.smoothScroll) ?? def.smoothScroll
+        mouseReverse = get(.mouseReverse) ?? def.mouseReverse
+        keyMapOn = get(.keyMapOn) ?? def.keyMapOn
+        keyMaps = get(.keyMaps) ?? def.keyMaps
         // 以前只有「大写锁定键换成…」一项：搬进改键列表
         let old = try d.container(keyedBy: OldKeys.self)
-        if !c.contains(.keyMaps), let on = try old.decodeIfPresent(Bool.self, forKey: .capsOn) {
+        if !c.contains(.keyMaps), let on = try? old.decodeIfPresent(Bool.self, forKey: .capsOn) {
             keyMapOn = on
-            keyMaps = !on ? def.keyMaps : [KeyMap(from: KeyRemap.capsLock, to: 0x700000000 + (try old.decodeIfPresent(Int.self, forKey: .capsTo) ?? 0x28))]
+            keyMaps = !on ? def.keyMaps : [KeyMap(from: KeyRemap.capsLock, to: 0x700000000 + ((try? old.decodeIfPresent(Int.self, forKey: .capsTo)) ?? 0x28))]
         }
         // 以前有开关：关着的人键盘要保持原样，列表换回那条不改的；之后一律算开着
         if !keyMapOn { keyMaps = def.keyMaps }
         keyMapOn = true
-        hotKeyCode = try c.decodeIfPresent(Int.self, forKey: .hotKeyCode) ?? def.hotKeyCode
-        hotKeyMods = try c.decodeIfPresent(Int.self, forKey: .hotKeyMods) ?? def.hotKeyMods
-        askedPermissions = try c.decodeIfPresent(Bool.self, forKey: .askedPermissions) ?? def.askedPermissions
-        askedLogin = try c.decodeIfPresent(Bool.self, forKey: .askedLogin) ?? def.askedLogin
-        defaultLayoutDone = try c.decodeIfPresent(Bool.self, forKey: .defaultLayoutDone) ?? def.defaultLayoutDone
-        guideDismissed = try c.decodeIfPresent(String.self, forKey: .guideDismissed) ?? def.guideDismissed
-        seenVersion = try c.decodeIfPresent(String.self, forKey: .seenVersion) ?? def.seenVersion
-        showMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showMenuBar) ?? def.showMenuBar
-        searchOff = (try c.decodeIfPresent([String].self, forKey: .searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
-        searchHiddenApps = try c.decodeIfPresent([String].self, forKey: .searchHiddenApps) ?? def.searchHiddenApps
-        searchHiddenExts = try c.decodeIfPresent([String].self, forKey: .searchHiddenExts) ?? def.searchHiddenExts
+        hotKeyCode = key(.hotKeyCode, def.hotKeyCode)
+        hotKeyMods = key(.hotKeyMods, def.hotKeyMods)
+        askedPermissions = get(.askedPermissions) ?? def.askedPermissions
+        askedLogin = get(.askedLogin) ?? def.askedLogin
+        defaultLayoutDone = get(.defaultLayoutDone) ?? def.defaultLayoutDone
+        guideDismissed = get(.guideDismissed) ?? def.guideDismissed
+        seenVersion = get(.seenVersion) ?? def.seenVersion
+        showMenuBar = get(.showMenuBar) ?? def.showMenuBar
+        searchOff = (get(.searchOff) ?? def.searchOff).filter { SpotKind(rawValue: $0) != nil }   // 已经没有的种类不留
+        searchHiddenApps = get(.searchHiddenApps) ?? def.searchHiddenApps
+        searchHiddenExts = get(.searchHiddenExts) ?? def.searchHiddenExts
         clipHotOn = true   // 以前有开关时关过的、备份里关着的，都算开着
-        clipHotCode = try c.decodeIfPresent(Int.self, forKey: .clipHotCode) ?? def.clipHotCode
-        clipHotMods = try c.decodeIfPresent(Int.self, forKey: .clipHotMods) ?? def.clipHotMods
-        askOn = try c.decodeIfPresent(Bool.self, forKey: .askOn) ?? false
-        askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? def.askFirst
-        askApp = try c.decodeIfPresent(String.self, forKey: .askApp) ?? def.askApp
+        clipHotCode = key(.clipHotCode, def.clipHotCode)
+        clipHotMods = key(.clipHotMods, def.clipHotMods)
+        askOn = get(.askOn) ?? false
+        askFirst = get(.askFirst) ?? def.askFirst
+        askApp = get(.askApp) ?? def.askApp
         if askApp == "api" { askApp = "" }   // 以前指定用 API 小窗的：小窗已经没有了，改成自动
-        shotHotCode = try c.decodeIfPresent(Int.self, forKey: .shotHotCode) ?? def.shotHotCode
-        shotHotMods = try c.decodeIfPresent(Int.self, forKey: .shotHotMods) ?? def.shotHotMods
-        shotInk = try c.decodeIfPresent(String.self, forKey: .shotInk) ?? def.shotInk
+        shotHotCode = key(.shotHotCode, def.shotHotCode)
+        shotHotMods = key(.shotHotMods, def.shotHotMods)
+        shotInk = get(.shotInk) ?? def.shotInk
         // 以前能自己选几列几行：比 7×5 多的算「更多」
-        let oldCols = try old.decodeIfPresent(Int.self, forKey: .pageCols) ?? 7, oldRows = try old.decodeIfPresent(Int.self, forKey: .pageRows) ?? 5
-        moreIcons = try c.decodeIfPresent(Bool.self, forKey: .moreIcons) ?? (oldCols > 7 || oldRows > 5)
+        let oldCols = (try? old.decodeIfPresent(Int.self, forKey: .pageCols)) ?? 7, oldRows = (try? old.decodeIfPresent(Int.self, forKey: .pageRows)) ?? 5
+        moreIcons = get(.moreIcons) ?? (oldCols > 7 || oldRows > 5)
     }
 }
 
@@ -168,9 +174,12 @@ struct HotKeyRecorder: View {
         }
         .onDisappear { if recording { stop() } }
         .onReceive(NotificationCenter.default.publisher(for: .settingsPaneLeft)) { _ in if recording { stop() } }
+        // 没按键就切去别的窗口、别的 App：不录了（一直录着的话，⌘空格、最近拷贝、截图的快捷键在哪都不响应）
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in if recording { stop() } }
     }
 
     private func start() {
+        RecordingNow.begin { stop() }
         recording = true
         KeyTap.shared.recording = true
         HotKeys.unregister(130)   // 录的时候别被现在的快捷键截走
@@ -190,6 +199,7 @@ struct HotKeyRecorder: View {
     }
 
     private func stop() {
+        RecordingNow.end()
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
         recording = false
@@ -198,6 +208,14 @@ struct HotKeyRecorder: View {
         controller.applyClipKey()
         controller.applyShotKey()
     }
+}
+
+/// 同一时间只让一个地方在录键（两个快捷键按钮、键盘映射）：新的开始前先叫正在录的那个停下。
+/// 各录各的话会互相抢键，先录完的还会把「正在录」的总开关关掉，另一个接着把后面按的键悄悄存成快捷键
+enum RecordingNow {
+    private static var stopOld: (() -> Void)?
+    static func begin(_ stop: @escaping () -> Void) { let old = stopOld; stopOld = nil; old?(); stopOld = stop }
+    static func end() { stopOld = nil }
 }
 
 /// 键盘映射列表：每行「[⇪ 大写锁定] 换成 [↩ 回车]」，两边都是按钮，点哪边按下新的键就改哪边；
@@ -251,6 +269,8 @@ struct KeyMapEditor: View {
         }
         .onDisappear { stop() }
         .onReceive(NotificationCenter.default.publisher(for: .settingsPaneLeft)) { _ in stop() }
+        // 没按键就切去别的窗口、别的 App：不录了（录键时大写锁定临时换成了别的键，一直录着它就一直不是大写锁定）
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in stop() }
     }
 
     private var pressKey: String { L("按下新的键…", "Press a key…", "Pulsa una tecla…", "اضغط مفتاحًا…") }
@@ -258,6 +278,7 @@ struct KeyMapEditor: View {
     private func toggle(_ r: Rec) {
         if rec == r { stop(); return }
         stop()
+        RecordingNow.begin { stop() }
         rec = r
         KeyTap.shared.recording = true
         KeyRemap.beginRecording()
@@ -301,6 +322,7 @@ struct KeyMapEditor: View {
         if let m = monitor { NSEvent.removeMonitor(m) }
         monitor = nil
         guard rec != nil else { return }
+        RecordingNow.end()
         rec = nil
         KeyTap.shared.recording = false
         // 中途取消的半条（还没选换成什么）不留
@@ -411,11 +433,16 @@ final class AppSettings: ObservableObject {
     }
 
     init() {
-        if let d = try? Data(contentsOf: Store.settingsURL), let v = try? JSONDecoder().decode(SettingsData.self, from: d) {
-            data = v
-        } else {
-            data = SettingsData()
-        }
+        guard let d = try? Data(contentsOf: Store.settingsURL) else { data = SettingsData(); return }   // 没有文件 = 新装
+        if let v = try? JSONDecoder().decode(SettingsData.self, from: d) { data = v; return }
+        // 文件在、但整份读不懂（坏了）：留一份原件（下一次保存就把它盖掉了），这次先用默认设置。
+        // 排列不跟着换成默认布局（那是给老版本升上来的人做一次的，不是给设置文件坏了的）
+        let bad = Store.settingsURL.deletingLastPathComponent().appendingPathComponent(".settings.unreadable.json")
+        try? d.write(to: bad, options: .atomic)
+        Store.log("设置文件读不懂，原件留在 \(bad.path)，这次先用默认设置")
+        var v = SettingsData()
+        v.defaultLayoutDone = true
+        data = v
     }
 
     func save() {
@@ -726,6 +753,14 @@ struct SettingsPaneView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                // 系统的「自然滚动」鼠标和触控板共用一个开关：这里只反鼠标滚轮，触控板照旧（2026-12-22 我要的）
+                Toggle(isOn: $settings.data.mouseReverse) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("鼠标滚轮反向", "Reverse mouse wheel", "Invertir la rueda del ratón", "عكس عجلة الماوس"))
+                        Text(L("只把滚轮的方向反过来，触控板不受影响", "Reverses the scroll direction of the mouse wheel only; trackpads are not affected", "Invierte el sentido solo de la rueda del ratón; los trackpads no cambian", "يعكس اتجاه تمرير عجلة الماوس فقط، ولا تتأثر لوحات التعقب"))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 // 没有开关：一条「换成它自己」就是不改
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("键盘映射", "Key mapping", "Asignación de teclas", "تعيين المفاتيح"))
@@ -853,7 +888,7 @@ enum Permissions {
 
     static let items: [Item] = {
         var list: [Item] = []
-        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键、截图、问 AI 和平滑滚动要用它", "Used by ⌘Tab, shortcuts, screenshots, Ask AI and smooth scrolling", "Lo usan ⌘Tab, los atajos, las capturas, Preguntar a la IA y el desplazamiento suave", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة وسؤال الذكاء الاصطناعي والتمرير السلس"),
+        list.append(Item(name: L("系统与 App 保护覆盖", "System & App Protection Override", "Anulación de las protecciones del sistema y las apps", "تجاوز حماية النظام والتطبيقات"), why: L("⌘Tab、快捷键、截图、问 AI、平滑滚动和滚轮反向要用它", "Used by ⌘Tab, shortcuts, screenshots, Ask AI, smooth scrolling and reversing the mouse wheel", "Lo usan ⌘Tab, los atajos, las capturas, Preguntar a la IA, el desplazamiento suave y la inversión de la rueda", "يستخدمه \u{2066}⌘Tab\u{2069} والاختصارات ولقطات الشاشة وسؤال الذكاء الاصطناعي والتمرير السلس وعكس عجلة الماوس"),
                          ok: { AXIsProcessTrusted() },
                          fix: {
                              let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
@@ -896,32 +931,36 @@ enum Permissions {
         let size = (attrs?[.size] as? NSNumber)?.intValue ?? 0
         return "\(info?["CFBundleShortVersionString"] ?? "")-\(info?["CFBundleVersion"] ?? "")-\(time)-\(size)"
     }
-    /// 返回 true = 有以前允许过、这次被清掉的（要弹权限引导让用户重新允许）
-    @discardableResult
-    static func clearStale() -> Bool {
+    /// 主线程调。查权限、清旧记录都要等别的系统进程回话（日历、通讯录、tccutil），放后台做，做完回主线程交结果：
+    /// lost = 有以前允许过、这次被清掉的（要弹权限引导让用户重新允许）
+    static func clearStale(done: @escaping (_ lost: Bool) -> Void) {
         let d = UserDefaults.standard
         let build = buildID
         let newBuild = d.string(forKey: "perm.build") != build
         d.set(build, forKey: "perm.build")
-        var lost = false
-        for (service, key, ok) in checks(clipboard: clipboardOK) {
-            if ok { d.set(true, forKey: key); continue }
-            // 以前允许过；以前的版本没记这个，用过启动台+（接管过）的也当作允许过（只算辅助功能）
-            let legacy = service == "Accessibility"
-            let before = d.object(forKey: key) == nil ? (legacy && AppSettings.shared.data.didTakeOver) : d.bool(forKey: key)
-            d.set(false, forKey: key)
-            // 同一版程序里不算数：是用户自己关的，不动它
-            guard newBuild, let id = Bundle.main.bundleIdentifier else { continue }
-            if before { lost = true }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-            p.arguments = ["reset", service, id]
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try? p.run()
-            p.waitUntilExit()
+        let clipboard = clipboardOK                           // 剪贴板那项只能在主线程问
+        let tookOver = AppSettings.shared.data.didTakeOver    // 设置只在主线程读
+        DispatchQueue.global(qos: .utility).async {
+            var lost = false
+            for (service, key, ok) in checks(clipboard: clipboard) {
+                if ok { d.set(true, forKey: key); continue }
+                // 以前允许过；以前的版本没记这个，用过启动台+（接管过）的也当作允许过（只算辅助功能）
+                let legacy = service == "Accessibility"
+                let before = d.object(forKey: key) == nil ? (legacy && tookOver) : d.bool(forKey: key)
+                d.set(false, forKey: key)
+                // 同一版程序里不算数：是用户自己关的，不动它
+                guard newBuild, let id = Bundle.main.bundleIdentifier else { continue }
+                if before { lost = true }
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                p.arguments = ["reset", service, id]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                guard (try? p.run()) != nil else { continue }   // 没跑起来就别等它
+                p.waitUntilExit()
+            }
+            DispatchQueue.main.async { done(lost) }
         }
-        return lost
     }
 
     /// 依次触发：系统会弹出各自的确认窗口；已经允许的不会再弹
@@ -1487,8 +1526,6 @@ struct PermissionGuideView: View {
         }
         .padding(20)
         .frame(width: 440)
-        .onAppear { SettingsStatus.shared.watch("guide", true) }
-        .onDisappear { SettingsStatus.shared.watch("guide", false) }
         .onChange(of: status.perms) {
             // 列出来的都开好了：停一下让人看到打勾，再自己关掉
             if permissionsAllOK(status) && !closing {

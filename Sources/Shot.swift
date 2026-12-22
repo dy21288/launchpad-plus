@@ -254,6 +254,15 @@ final class Shot: NSObject {
         }
     }
 
+    #if PERSONAL
+    /// 测试用：在正在编辑的截图中间点 n 下，结果写进临时文件夹的 qdt-shotclick.txt（见 ShotCanvas.testClick）
+    func testClick(_ n: Int) {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("qdt-shotclick.txt")
+        guard let c = canvas else { try? "没在编辑".write(to: out, atomically: true, encoding: .utf8); return }
+        c.testClick(n) { try? $0.write(to: out, atomically: true, encoding: .utf8) }
+    }
+    #endif
+
     /// 测试用：把正在编辑的截图在指针那儿放大到 z 倍
     func testZoom(_ z: CGFloat) {
         guard let c = canvas, let w = panel else { return }
@@ -314,8 +323,12 @@ final class Shot: NSObject {
         }
         guard let out = canvas.render() else { return }
         let scale = CGFloat(out.width) / canvas.shot.width   // 一个点几个像素（按截下来时的大小算）
-        if case .copy = a { Self.copyAndSave(out, scale: scale) }
-        else if let png = Self.png(ShotCanvas.eight(out), dpi: 72 * scale) { AskAI.shared.ask(png: png) }
+        if case .copy = a { Self.copyAndSave(out, scale: scale); return }
+        // 问 AI：压图放后台（整屏的大图要零点几秒），好了回主线程交出去
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let png = Self.png(ShotCanvas.eight(out), dpi: 72 * scale) else { return }
+            DispatchQueue.main.async { AskAI.shared.ask(png: png) }
+        }
     }
 
     /// 拷贝到剪贴板（PNG + TIFF），存一份进「下载」里的「截图」文件夹；不弹提示（2026-12-12 我定的：截图不是什么新功能，用不着提醒）
@@ -588,7 +601,18 @@ private final class ShotTyping: NSObject, NSTextViewDelegate, NSTextStorageDeleg
     let host = Flipped()              // 外面一层：放大时这层跟着放大，里面的不用管
     let shade = Shade()
     let pane = NSHostingView(rootView: Pane(radius: 8))
-    let tv = NSTextView(usingTextLayoutManager: false)   // 和写好以后画字用同一套排版（ShotText），写完那一下字不会跳
+    /// 点一下开的字框还空着时，紧跟着的第二下是双击 = 完成：交回截图（字框叠在点的那个位置上，不交回的话双击永远到不了截图）。
+    /// 已经打了字的字框里双击照常是选词
+    final class Field: NSTextView {
+        override func mouseDown(with e: NSEvent) {
+            if e.clickCount >= 2, string.isEmpty, !hasMarkedText(), let canvas = superview?.superview as? ShotCanvas {
+                canvas.mouseDown(with: e)   // 字框 → 外面一层 → 截图画布
+                return
+            }
+            super.mouseDown(with: e)
+        }
+    }
+    let tv: NSTextView = Field(usingTextLayoutManager: false)   // 和写好以后画字用同一套排版（ShotText），写完那一下字不会跳
     let left: CGFloat                 // 在截图里：字的左边
     let anchor: CGFloat               // 在截图里：第一行顶上本来在哪（字多了往下超出截图，整段往上挪；删短了挪回来）
     let color: CGColor                // 开头的颜色（看指针往后三个字宽的一段定的）；后面的字由画布一个一个看底下上色
@@ -780,6 +804,7 @@ struct ShotBar: View {
                             Image(systemName: "sparkles").font(.system(size: 15, weight: .semibold))
                             Text(L("AI", "AI", "IA", "الذكاء")).font(.system(size: 13, weight: .semibold)).fixedSize()
                         }
+                        .environment(\.layoutDirection, Lang.rtl ? .rightToLeft : .leftToRight)   // 这几段照语言本来的方向摆：阿拉伯语「اسأل」在右边
                         .padding(.horizontal, 14)
                         .frame(minWidth: Self.size, minHeight: Self.size)
                         .contentShape(Capsule())
@@ -794,6 +819,9 @@ struct ShotBar: View {
         }
         .padding(2)
         .fixedSize()
+        // 三个按钮任何语言都从左往右排（问 AI、置顶、完成 = ⌘1～⌘3）：指针停在哪个上、⌘ 数字选的是哪个，都是按这个顺序算位置的（见 span），
+        // 所以这里写死，不跟着系统的排法走
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func glass(_ i: Int) -> Glass { focus == i ? Glass.regular.tint(.white.opacity(0.28)).interactive() : Glass.regular.interactive() }
@@ -1091,6 +1119,9 @@ final class ShotCanvas: NSView {
 
     private func finishNow(_ a: Action) {
         guard closing == nil else { return }
+        #if PERSONAL
+        if let probe = Self.testFinish { Self.testFinish = nil; probe(a); onFinish?(.cancel); return }   // 测试：只记下走到了哪种完成，不真拷贝、不存，直接收起
+        #endif
         DragLock.set(false)
         cancelStroke()
         endTyping()   // 正在打的字算写完，一起存进去
@@ -1191,7 +1222,11 @@ final class ShotCanvas: NSView {
     }
     /// 双指轻点时手指微微一动可能留下一个小点：点完两下放大时把这两下留下的拿掉
     private func dropDot() {
-        while marks.count > strokesAtTap, let m = marks.popLast() { m.layer.removeFromSuperlayer() }
+        guard marks.count > strokesAtTap else { return }
+        let extra = Array(marks[strokesAtTap...])
+        marks.removeSubrange(strokesAtTap...)
+        // 这两下之间写完的字（正好停够 1.5 秒自动写完，或者手指微微一动起笔时收的）不是小点：留着
+        for m in extra { if case .text = m.kind { marks.append(m) } else { m.layer.removeFromSuperlayer() } }
     }
     override func touchesBegan(with e: NSEvent) { fingers(e) }
     override func touchesMoved(with e: NSEvent) { fingers(e) }
@@ -1425,6 +1460,36 @@ final class ShotCanvas: NSView {
     // MARK: 打字（2026-12-21 我要的：指针在哪直接打字，字底下垫系统玻璃，停下自动写完、接着打能续上）
 
     static var forceLook: ShotLook?                // 测试用：见 Shot.testLook
+    #if PERSONAL
+    static var testFinish: ((Action) -> Void)?     // 测试用：见 testClick
+    /// 测试用（通知 shotclick:2）：在截图中间点 n 下（只排进启动台+ 自己的事件队列，不动真的鼠标），记下每一下之后那个点上谁在接鼠标、
+    /// 字框开没开、走没走到「完成」。走到「完成」时只记下、不真拷贝不存，直接收起；没走到的 1 秒后收起。
+    /// 按下、松开要一起排进事件队列：字框里按下以后，系统的文字框原地等队列里的「松开」，等不到就一直卡在那儿
+    func testClick(_ n: Int, done: @escaping (String) -> Void) {
+        guard let w = window else { done("没在编辑"); return }
+        var lines: [String] = []
+        Self.testFinish = { a in lines.append("走到完成：\(a)") }
+        let p = convert(CGPoint(x: imageRect.midX * zoom + pan.x, y: imageRect.midY * zoom + pan.y), to: nil)
+        func post(_ type: NSEvent.EventType, _ k: Int) {
+            if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                          context: nil, eventNumber: 0, clickCount: k, pressure: type == .leftMouseDown ? 1 : 0) { NSApp.postEvent(e, atStart: false) }
+        }
+        var t = 0.0
+        for k in 1...max(1, n) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { post(.leftMouseDown, k); post(.leftMouseUp, k) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + t + 0.08) { [weak self] in
+                guard let self, self.window != nil else { return }
+                let hit = w.contentView?.hitTest(w.contentView?.convert(p, from: nil) ?? p)
+                lines.append("第 \(k) 下之后：这个点上接鼠标的是 \(hit.map { String(describing: type(of: $0)) } ?? "没有")，字框\(self.typing == nil ? "没开" : "开着")")
+            }
+            t += 0.12
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + t + 0.9) { [weak self] in
+            if Self.testFinish != nil { Self.testFinish = nil; lines.append("没走到完成"); self?.onFinish?(.cancel) }
+            done(lines.joined(separator: "\n"))
+        }
+    }
+    #endif
     static var plainDark = !SiriGlass.real         // 深色那块用普通系统玻璃的深色样子（系统里没有 Siri AI 的玻璃时；测试时也能硬开）
     private var typing: ShotTyping?
     /// 字号（存下来的图里多少点）：16（2026-12-21 我让 Claude 定的）。中等粗细的字，16 号是 APCA 里对比度落到 Lc 75 还能顺着读的最小一档，
@@ -2212,14 +2277,23 @@ final class ShotPin: NSObject {
         Self.all.removeAll { $0 === self }
     }
 
+    /// 压图放后台（整屏的大图要零点几秒），好了回主线程放剪贴板
     func copy() {
-        guard let png = Shot.png(image, dpi: 72 * CGFloat(image.width) / base.width) else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        let item = NSPasteboardItem()
-        item.setData(png, forType: .png)
-        if let tiff = NSBitmapImageRep(cgImage: image).tiffRepresentation(using: .lzw, factor: 0) { item.setData(tiff, forType: .tiff) }
-        pb.writeObjects([item])
+        let img = image, dpi = 72 * CGFloat(image.width) / base.width
+        let stamp = NSPasteboard.general.changeCount   // 压图这会儿人又拷了别的：不盖掉刚拷的
+        DispatchQueue.global(qos: .userInitiated).async {
+            let png = Shot.png(img, dpi: dpi)
+            let tiff = NSBitmapImageRep(cgImage: img).tiffRepresentation(using: .lzw, factor: 0)
+            DispatchQueue.main.async {
+                let pb = NSPasteboard.general
+                guard let png, pb.changeCount == stamp else { return }
+                pb.clearContents()
+                let item = NSPasteboardItem()
+                item.setData(png, forType: .png)
+                if let tiff { item.setData(tiff, forType: .tiff) }
+                pb.writeObjects([item])
+            }
+        }
     }
 
     func save() {
@@ -2227,8 +2301,11 @@ final class ShotPin: NSObject {
     }
 
     func ask() {
-        guard let png = Shot.png(ShotCanvas.eight(image), dpi: 72 * CGFloat(image.width) / base.width) else { return }
-        AskAI.shared.ask(png: png)
+        let img = image, dpi = 72 * CGFloat(image.width) / base.width
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let png = Shot.png(ShotCanvas.eight(img), dpi: dpi) else { return }
+            DispatchQueue.main.async { AskAI.shared.ask(png: png) }
+        }
     }
 
     /// 双指捏合：以中心放大缩小（原来大小的 0.25～4 倍）

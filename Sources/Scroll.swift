@@ -1,11 +1,13 @@
-// 鼠标平滑滚动：鼠标滚轮一格一跳，改成缓起、缓停地滚过去；触控板、妙控鼠标本来就顺，原样不动
+// 鼠标滚轮：平滑滚动（一格一跳改成缓起、缓停地滚过去）和反向（只把滚轮的方向反过来）；触控板、触摸屏、妙控鼠标原样不动
 import AppKit
 import QuartzCore
 
 /// 做法：滚轮的那一跳在送到 App 之前吞掉，只记下「还要滚多远」；之后屏幕每刷新一次补发一小段，
 /// 走多少照系统触控板松手后的惯性来（见 Glide），按「实际过了多少时间」算，所以 60 / 120 / 144 Hz、可变刷新率都一样顺，连着滚距离累加、越滚越快。
 /// 和别的滚动工具并存：排在它们后面接，它们吞掉、改成连续滚动的这里不再碰（两个同时开，只有一个在处理）。
-/// Mos 例外：这里补发的滚动它也看得到，而且会当成鼠标再处理一遍，所以 Mos 开着时这里整个让开，滚轮全交给它
+/// Mos 例外：这里补发的滚动它也看得到，而且会当成鼠标再处理一遍，所以 Mos 开着时这里整个让开，滚轮全交给它。
+/// 反向：系统的「自然滚动」鼠标和触控板共用一个开关，这里只把真鼠标滚轮那一格的方向反过来（平滑时反的是要滚的距离，不平滑时原地改那一格的数），触控板照旧。
+/// 别的程序发来的滚动（远程控制软件转发的）不反：已经按那边的习惯转好了，再反就反回去了
 final class SmoothScroll: NSObject {
     static let shared = SmoothScroll()
 
@@ -77,19 +79,35 @@ final class SmoothScroll: NSObject {
     private var remote: [pid_t: Bool] = [:]    // 这个 App 是不是远程控制 / 虚拟机
     private var yielding = false               // Mos 开着：滚轮全交给它
     private var rawWindows: Set<Int> = []      // 启动台+ 自己的窗口里，这几个要原样的滚轮（启动台：一格翻一页）
-    private var eaten = 0, sent = 0, passed = 0   // 测试用：吞了几格、发了几帧、放行了几次
+    private var smooth = false                 // 平滑开着
+    private var reverse = false                // 反向开着
+    private var complained = false             // 接不上已经记过日志了（接上之前不再记）
+    private var eaten = 0, sent = 0, passed = 0, flipped = 0   // 测试用：吞了几格、发了几帧、放行了几次、反了几格
     private let me = getpid()
 
     // 主线程用
-    private var wanted = false
+    private var asked = (smooth: false, reverse: false)   // 设置里现在要的
+    private var wanted = false      // 要接滚轮（平滑、反向至少开着一样）
     private var installed = false   // 已经交给滚动线程去接了
     private var retry: Timer?
     private var watching = false
     private let lock = NSLock()
     private var screens: [CGDirectDisplayID: NSScreen] = [:]   // 主线程记下，滚动线程查（要哪块屏幕的刷新）
 
-    /// 开关变了、启动时调（主线程；设置里随便改一项都会调到，没变就不动）。没给「辅助功能」权限时每 5 秒再试一次，给了自动生效
-    func apply(_ on: Bool) {
+    /// 开关变了、启动时调（主线程；设置里随便改一项都会调到，没变就不动）。两样都关着才不接滚轮。
+    /// 没给「辅助功能」权限时每 5 秒再试一次，给了自动生效
+    func apply(smooth: Bool, reverse: Bool) {
+        if asked != (smooth, reverse) {
+            asked = (smooth, reverse)
+            if smooth || reverse || wanted {   // 两样一直关着的：连滚动线程都不用开
+                run {
+                    self.smooth = smooth
+                    self.reverse = reverse
+                    if !smooth { self.halt() }   // 平滑关了：正滚着的那一下停下
+                }
+            }
+        }
+        let on = smooth || reverse
         if on == wanted, !on || installed || retry != nil { return }
         wanted = on
         retry?.invalidate()
@@ -97,18 +115,33 @@ final class SmoothScroll: NSObject {
         installed = false
         guard on else { run { self.uninstall() }; return }
         watch()
-        guard AXIsProcessTrusted() else {
-            retry = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-                guard let self, AXIsProcessTrusted() else { return }
-                self.retry?.invalidate()
-                self.retry = nil
-                self.installed = true
-                self.run { self.install() }
-            }
-            return
-        }
+        guard AXIsProcessTrusted() else { startRetry(); return }
         installed = true
         run { self.install() }
+    }
+
+    private func startRetry() {
+        retry = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, AXIsProcessTrusted() else { return }
+            self.retry?.invalidate()
+            self.retry = nil
+            self.installed = true
+            self.run { self.install() }
+        }
+    }
+
+    /// 接不上（用到一半权限被收回了）：回到每 5 秒再试一次，权限回来自动接上（主线程）
+    private func lost() {
+        guard wanted, installed, retry == nil else { return }
+        installed = false
+        startRetry()
+    }
+
+    /// 「辅助功能」权限被收回了（按键钩子那边发现的，见 KeyTap.checkLost）：钩子马上拆掉，别挂在系统里；权限回来自动接上（主线程）
+    func permissionLost() {
+        guard wanted, installed else { return }
+        run { self.uninstall() }
+        lost()
     }
 
     /// 屏幕变了重新记一遍；别的 App 打开、电脑醒来后重新排到最后面（让后开的滚动工具排在前面，它先处理）
@@ -124,7 +157,7 @@ final class SmoothScroll: NSObject {
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didWakeNotification] {
             ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-                    guard let self, self.wanted else { return }
+                    guard let self, self.wanted, self.installed else { return }
                     self.run { self.remote.removeAll(); self.install() }
                 }
             }
@@ -186,7 +219,7 @@ final class SmoothScroll: NSObject {
     private func install() {
         if link != nil {   // 正滚着：等这一下滚完再重接
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                guard let self, self.wanted else { return }
+                guard let self, self.wanted, self.installed else { return }
                 self.run { self.install() }
             }
             return
@@ -196,20 +229,28 @@ final class SmoothScroll: NSObject {
                                         eventsOfInterest: CGEventMask(1 << CGEventType.scrollWheel.rawValue),
                                         callback: { _, type, e, _ in SmoothScroll.shared.handle(type, e) }, userInfo: nil),
               let src = CFMachPortCreateRunLoopSource(nil, t, 0) else {
-            Store.log("平滑滚动：接不上滚轮（没给「辅助功能」权限？）")
+            if !complained { Store.log("鼠标滚轮：接不上（没给「辅助功能」权限？），平滑滚动、滚轮反向先不管用，权限回来自动接上") }
+            complained = true
+            DispatchQueue.main.async { self.lost() }
             return
         }
+        complained = false
         CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
         CGEvent.tapEnable(tap: t, enable: true)
         tap = t
         source = src
     }
 
-    private func uninstall() {
+    /// 正滚着的那一下停下，剩下的不滚了
+    private func halt() {
         stopLink()
         y.reset()
         x.reset()
         template = nil
+    }
+
+    private func uninstall() {
+        halt()
         if let source { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         source = nil
@@ -223,16 +264,29 @@ final class SmoothScroll: NSObject {
             return pass
         }
         guard type == .scrollWheel else { return pass }
-        // 只管鼠标滚轮：触控板、妙控鼠标、别的工具已经平滑过的，都是「连续」的或带着手指的阶段，原样放行
+        // 只管鼠标滚轮：触控板、触摸屏、妙控鼠标、别的工具已经平滑过的，都是「连续」的或带着手指的阶段，原样放行
         guard e.getIntegerValueField(.scrollWheelEventIsContinuous) == 0,
               e.getIntegerValueField(.scrollWheelEventScrollPhase) == 0,
               e.getIntegerValueField(.scrollWheelEventMomentumPhase) == 0 else { return pass }
         let pid = pid_t(e.getIntegerValueField(.eventTargetUnixProcessID))
-        // Mos 开着、按着 ⌃（系统的「滚动缩放屏幕」）、远程 / 虚拟机的窗口（鼠标在哪就归哪，那边自己定怎么滚）、启动台那个窗口（靠滚轮一格翻一页）：不动
-        guard !yielding, pid > 0, !e.flags.contains(.maskControl), !isRemote(pid), !(pid == me && onRawWindow(e.location)) else { passed += 1; return pass }
+        // Mos 开着（滚轮全交给它）、启动台那个窗口（靠滚轮一格翻一页，认的是滚轮实际往哪转，不看方向设置）：不动
+        guard !yielding, pid > 0, !(pid == me && onRawWindow(e.location)) else { passed += 1; return pass }
+        // 反向只管真鼠标：别的程序发来的（远程控制软件转发的）已经按那边的习惯转好了
+        var real = e.getIntegerValueField(.eventSourceUnixProcessID) == 0
+        #if PERSONAL
+        if e.getIntegerValueField(.eventSourceUserData) == Self.fakeMark { real = true }
+        #endif
+        let flip = reverse && real
+        // 不平滑的：平滑关着、按着 ⌃（系统的「滚动缩放屏幕」）、远程 / 虚拟机的窗口（那边自己定怎么滚）。要反向的原地反过来再放行
+        guard smooth, !e.flags.contains(.maskControl), !isRemote(pid) else {
+            if flip { Self.flip(e); flipped += 1 }
+            passed += 1
+            return pass
+        }
         var dy = Self.distance(e, .scrollWheelEventPointDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventDeltaAxis1)
         var dx = Self.distance(e, .scrollWheelEventPointDeltaAxis2, .scrollWheelEventFixedPtDeltaAxis2, .scrollWheelEventDeltaAxis2)
         guard dy != 0 || dx != 0 else { return pass }
+        if flip { (dx, dy) = (-dx, -dy); flipped += 1 }
         // 按着 ⇧ 滚 = 左右滚：系统只替「一格一跳」的滚轮换方向，补发的是连续滚动，要自己换
         if e.flags.contains(.maskShift), dx == 0 { (dx, dy) = (dy, 0) }
         if pid != target {   // 鼠标挪到另一个 App 上了：上一个 App 剩下的不带过来
@@ -255,6 +309,20 @@ final class SmoothScroll: NSObject {
         if p == 0 { p = Double(e.getIntegerValueField(line)) * 10 }
         guard p != 0 else { return 0 }
         return (p < 0 ? -1 : 1) * max(step, abs(p) * gain)
+    }
+
+    /// 原地把这一格的方向反过来：上下、左右都反。先写「行」（写它会把另外两个数一起改掉），再写小数的行、点
+    private static func flip(_ e: CGEvent) {
+        let axes: [(CGEventField, CGEventField, CGEventField)] = [
+            (.scrollWheelEventDeltaAxis1, .scrollWheelEventFixedPtDeltaAxis1, .scrollWheelEventPointDeltaAxis1),
+            (.scrollWheelEventDeltaAxis2, .scrollWheelEventFixedPtDeltaAxis2, .scrollWheelEventPointDeltaAxis2)]
+        for (line, fixed, point) in axes {
+            let l = e.getIntegerValueField(line), f = e.getDoubleValueField(fixed), p = e.getIntegerValueField(point)
+            guard l != 0 || f != 0 || p != 0 else { continue }
+            e.setIntegerValueField(line, value: -l)
+            e.setDoubleValueField(fixed, value: -f)
+            e.setIntegerValueField(point, value: -p)
+        }
     }
 
     /// 鼠标底下最上面那个窗口是不是要原样滚轮的（事件里不带窗口号，按位置现查）
@@ -324,12 +392,25 @@ final class SmoothScroll: NSObject {
         sent += 1
     }
 
-    /// 测试用（通知 scrollstate）：现在接没接上、吞了几格、发了几帧
+    /// 测试用（通知 scrollstate）：现在接没接上、吞了几格、发了几帧、反了几格
     func stateText(_ done: @escaping (String) -> Void) {
         let wanted = wanted, trusted = AXIsProcessTrusted()
         run {
             let on = self.tap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
-            done("平滑滚动：开关 \(wanted)，权限 \(trusted)，接上 \(on)，让给 Mos \(self.yielding)，吞了 \(self.eaten) 格，发了 \(self.sent) 帧，放行 \(self.passed) 次，正在滚 \(self.link != nil)（屏幕 \(self.linkDisplay)，发给进程 \(self.target)），还剩 \(Int(self.y.left + self.y.held)),\(Int(self.x.left + self.x.held))")
+            done("鼠标滚轮：平滑 \(self.smooth)，反向 \(self.reverse)，要接 \(wanted)，权限 \(trusted)，接上 \(on)，让给 Mos \(self.yielding)，吞了 \(self.eaten) 格，发了 \(self.sent) 帧，放行 \(self.passed) 次，反了 \(self.flipped) 格，正在滚 \(self.link != nil)（屏幕 \(self.linkDisplay)，发给进程 \(self.target)），还剩 \(Int(self.y.left + self.y.held)),\(Int(self.x.left + self.x.held))")
         }
     }
 }
+
+#if PERSONAL
+extension SmoothScroll {
+    /// 测试用：带这个记号的滚动当成真鼠标滚的（别的程序发的滚动本来不反向）
+    static let fakeMark: Int64 = 0x5144_5453
+    /// 测试用（通知 scrollfake:-1）：在指针所在的地方滚 n 格（负的 = 内容往上走）。real = 当成真鼠标滚的；不然就是「别的程序发来的」
+    static func fake(_ lines: Int32, real: Bool) {
+        guard let e = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: lines, wheel2: 0, wheel3: 0) else { return }
+        if real { e.setIntegerValueField(.eventSourceUserData, value: fakeMark) }
+        e.post(tap: .cghidEventTap)
+    }
+}
+#endif

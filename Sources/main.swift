@@ -571,7 +571,21 @@ enum SiriAI {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { u.post(tap: .cgSessionEventTap) }
     }
 
-    static func pressCmdSpace() { key(49, .maskCommand) }
+    /// 按一下系统「聚焦搜索」的快捷键（开 / 关 Siri AI）：一般是 ⌘空格；在系统设置里改成了别的键的，按改成的那个
+    static func pressCmdSpace() {
+        let k = spotlightKey
+        key(k.code, k.flags)
+    }
+    /// 系统「聚焦搜索」现在设的键（系统快捷键第 64 项，记的是 [字符, 键码, 修饰键]）；读不到就当 ⌘空格。
+    /// 第一次读要几毫秒（启动时先在后台读一遍），之后每次几微秒
+    static var spotlightKey: (code: CGKeyCode, flags: CGEventFlags) {
+        let domain = "com.apple.symbolichotkeys" as CFString
+        CFPreferencesAppSynchronize(domain)
+        guard let all = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, domain) as? [String: Any],
+              let p = ((all["64"] as? [String: Any])?["value"] as? [String: Any])?["parameters"] as? [Int],
+              p.count >= 3, (0..<128).contains(p[1]) else { return (49, .maskCommand) }
+        return (CGKeyCode(p[1]), CGEventFlags(rawValue: UInt64(p[2])).intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl, .maskSecondaryFn]))
+    }
 
     /// 收起 Siri AI 的输入条：只给它自己连发 3 下 Esc。Esc 只会关、不会开，它已经关了（窗口还残留在系统列表里）再发也没事，多出来的几下没人接。
     /// 一下不够（2026-12-11 实测）：搜索框里有字时第一下只清字，拼音打到一半时第一下只收拼音，要再按才关；
@@ -665,7 +679,10 @@ enum SiriAI {
     }
 
     /// 等输入框出来（最多 1.5 秒），把 text 粘进去回车提问。借一下剪贴板（标成临时的，最近拷贝不记），用完放回原来的。
-    /// submit = false 只粘进去不回车：出来的是老的聚焦搜索（Siri AI 用不了）时，回车会直接打开第一个结果
+    /// submit = false 只粘进去不回车：出来的是老的聚焦搜索（Siri AI 用不了）时，回车会直接打开第一个结果。
+    /// 原来的内容放后台读：别的程序「要用时才给」的内容（远程控制同步过来的），对方迟迟不给会把读的人卡住两分钟，在主线程读就是整个卡死。
+    /// 里面有读不起的东西（视频、压缩包、文件承诺）、读了 1 秒还没读完、这期间又拷了别的：不借剪贴板，字不替人贴，剪贴板原样不动
+    private static let pasteQueue = DispatchQueue(label: "siri.paste", qos: .userInitiated)   // 一个一个来：上一次还卡在读上，后面的不再各占一个线程
     static func ask(_ text: String, submit: Bool = true, tries: Int = 30) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             if !shown {
@@ -674,24 +691,40 @@ enum SiriAI {
             }
             let pb = NSPasteboard.general
             let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
-            let saved: [NSPasteboardItem] = (pb.pasteboardItems ?? []).map { old in
-                let n = NSPasteboardItem()
-                for t in old.types { if let d = old.data(forType: t) { n.setData(d, forType: t) } }
-                n.setData(Data(), forType: transient)
-                return n
-            }
-            pb.clearContents()
-            let item = NSPasteboardItem()
-            item.setString(text, forType: .string)
-            item.setData(Data(), forType: transient)
-            pb.writeObjects([item])
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                key(9, .maskCommand)   // ⌘V
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    if submit { key(36, []) }   // 回车：提问
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        pb.clearContents()
-                        if !saved.isEmpty { pb.writeObjects(saved) }
+            let before = pb.changeCount, began = Date()
+            pasteQueue.async {
+                var saved: [NSPasteboardItem] = []
+                var readable = Date().timeIntervalSince(began) < 1   // 排在上一次后面等了 1 秒以上：不读了
+                if readable {
+                    for old in pb.pasteboardItems ?? [] {
+                        guard !old.types.contains(where: ClipboardHistory.heavy) else { readable = false; break }
+                        let n = NSPasteboardItem()
+                        for t in old.types { if let d = old.data(forType: t) { n.setData(d, forType: t) } }
+                        n.setData(Data(), forType: transient)
+                        saved.append(n)
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard readable, Date().timeIntervalSince(began) < 1, pb.changeCount == before else {
+                        Store.log("问 Siri AI：剪贴板里的东西读不起、读得太慢或刚换过，没有借它替人把字贴过去（剪贴板原样没动）")
+                        return
+                    }
+                    pb.clearContents()
+                    let item = NSPasteboardItem()
+                    item.setString(text, forType: .string)
+                    item.setData(Data(), forType: transient)
+                    pb.writeObjects([item])
+                    let mine = pb.changeCount
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        key(9, .maskCommand)   // ⌘V
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            if submit { key(36, []) }   // 回车：提问
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                guard pb.changeCount == mine else { return }   // 这零点几秒里人又拷了别的：不拿旧的盖掉
+                                pb.clearContents()
+                                if !saved.isEmpty { pb.writeObjects(saved) }
+                            }
+                        }
                     }
                 }
             }
@@ -953,7 +986,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         // 程序坞重启过：之前让它浮出来的状态作废，菜单栏图标再放一次
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] n in
-            guard (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == "com.apple.dock" else { return }
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if let path = app?.bundleURL?.path { self?.state.opened(path) }   // 在别处打开的 App：启动台里它的蓝点去掉
+            guard app?.bundleIdentifier == "com.apple.dock" else { return }
             DockControl.dockRestarted()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self?.refreshMenuIcon() }
         }
@@ -1009,7 +1044,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 var rows = NSScreen.screens.enumerated().map { "屏幕\($0.offset) \($0.element.localizedName) \($0.element.frame) 可用 \($0.element.visibleFrame) 倍数 \($0.element.backingScaleFactor)" }
                 rows.append("单独空间 \(NSScreen.screensHaveSeparateSpaces) 鼠标 \(NSEvent.mouseLocation)")
                 rows.append("启动台 visible=\(self.visible) 窗口 \(self.win.frame) 在 \(self.win.screen?.localizedName ?? "无") 玻璃 \(self.glassWin.frame)")
-                rows.append("geo size=\(g.size) top=\(g.top) left=\(g.left) right=\(g.right) bottom=\(g.bottom) \(g.cols)x\(g.rows) 图标=\(g.iconSize) 名字=\(g.labelFont) 网格=\(g.gridRect) 搜索框=\(g.searchRect) 页数=\(self.state.pages.count)")
+                rows.append("geo size=\(g.size) top=\(g.top) left=\(g.left) right=\(g.right) bottom=\(g.bottom) \(g.cols)x\(g.rows) 图标=\(g.iconSize) 名字=\(g.labelFont) 网格=\(g.gridRect) 搜索框=\(g.searchRect) 页数=\(self.state.pages.count) 现在第\(self.state.currentPage)页")
                 try? rows.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-geo.txt", atomically: true, encoding: .utf8)
             case "hide": self.hide()
             case let t? where t.hasPrefix("stall:"):   // stall:3 = 让主线程原地卡 3 秒（试守护进程：把按键手势还给系统、往日志里记「卡了几秒」「卡在哪」）
@@ -1079,6 +1114,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.state.query = q }
             case let t? where t.hasPrefix("shotzoom:"): Shot.shared.testZoom(CGFloat(Double(t.dropFirst(9)) ?? 1))   // 正在编辑的截图放大到几倍
             case "shotedit": Shot.shared.testEdit()   // 不框选，直接截主屏幕中间一块进编辑界面
+            case let t? where t.hasPrefix("shotclick:"): Shot.shared.testClick(Int(t.dropFirst(10)) ?? 1)   // shotclick:2 = 在正在编辑的截图中间点两下（不动真的鼠标、不真拷贝不存）
             case let t? where t.hasPrefix("shotedit:"):   // shotedit:1200,700 = 截主屏幕中间这么大一块
                 let n = t.dropFirst(9).split(separator: ",").compactMap { Double($0) }
                 if n.count == 2 { Shot.shared.testEdit(n[0], n[1]) }
@@ -1143,9 +1179,29 @@ final class Controller: NSObject, NSApplicationDelegate {
             case "edit": self.state.setEditing(true)
             case "editoff": self.state.setEditing(false)
             case "folderclose": self.state.closeFolder()
-            case "scrollstate":   // 鼠标平滑滚动接没接上、吞了几格、发了几帧：写进临时文件夹的 qdt-scroll.txt
+            case "keytap":   // 按键钩子接没接上：写进临时文件夹的 qdt-keytap.txt
+                try? KeyTap.shared.stateText.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("qdt-keytap.txt"), atomically: true, encoding: .utf8)
+            case "keytap:drop": KeyTap.shared.testDrop()   // 当成「辅助功能」权限被收回了：钩子拆掉，再自己接上（权限其实还在）
+            case let t? where t.hasPrefix("settingsdecode:"):   // settingsdecode:/路径/设置.json = 拿这份文件试读一遍（不动真的设置），读出来什么样写进临时文件夹的 qdt-settings.txt
+                var s = "整份读不懂"
+                if let d = try? Data(contentsOf: URL(fileURLWithPath: String(t.dropFirst(15)))), let v = try? JSONDecoder().decode(SettingsData.self, from: d) {
+                    s = "⌘空格 \(v.hotKeyCode)/\(v.hotKeyMods)，最近拷贝 \(v.clipHotCode)/\(v.clipHotMods)，截图 \(v.shotHotCode)/\(v.shotHotMods)，平滑 \(v.smoothScroll)，反向 \(v.mouseReverse)，"
+                        + "预览 \(v.switcherPreview)，改键 \(v.keyMaps.count) 条，搜索关掉 \(v.searchOff.count) 类，不显示的 App \(v.searchHiddenApps.count) 个，问谁「\(v.askApp)」，"
+                        + "默认布局做过 \(v.defaultLayoutDone)，看过的版本 \(v.seenVersion)，接管过 \(v.didTakeOver)"
+                }
+                try? s.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("qdt-settings.txt"), atomically: true, encoding: .utf8)
+            case "scrollstate":   // 鼠标滚轮（平滑、反向）接没接上、吞了几格、发了几帧、反了几格：写进临时文件夹的 qdt-scroll.txt
                 SmoothScroll.shared.stateText { try? $0.write(toFile: NSTemporaryDirectory() + "qdt-scroll.txt", atomically: true, encoding: .utf8) }
+            case let t? where t.hasPrefix("scrollfake:"):   // scrollfake:-1 = 在指针所在的地方滚一格，当成真鼠标滚的（负的 = 内容往上走）；scrollfake:-1:soft = 当成别的程序发来的（不该反向）
+                let parts = t.dropFirst(11).split(separator: ":")
+                SmoothScroll.fake(Int32(parts.first ?? "") ?? -1, real: !parts.contains("soft"))
+            case let t? where t.hasPrefix("scrollmode:"):   // scrollmode:10 = 临时当成「平滑开、反向关」（两位 0 / 1，不改设置）；scrollmode: 空着 = 回到设置里的
+                let m = Array(t.dropFirst(11))
+                if m.count == 2 { SmoothScroll.shared.apply(smooth: m[0] == "1", reverse: m[1] == "1") } else { self.applySmoothScroll() }
+            case let t? where t.hasPrefix("reverse:"):   // reverse:1 / reverse:0 = 和在设置里开、关「鼠标滚轮反向」一样（会改设置，测完改回去）
+                self.settings.data.mouseReverse = t.hasSuffix("1")
             case "siri": self.askSiri(nil)   // 和启动台里双指下拉一样交给 Siri AI
+            case let t? where t.hasPrefix("siri:"): self.askSiri(String(t.dropFirst(5)))   // siri:1+1 = 搜索框里打了这几个字再双指下拉（会真的拿去问 Siri AI，剪贴板借用一下再放回）
             case "siriclose": SiriAI.dismissBar()
             case "front": try? "front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-") active=\(NSApp.isActive) key=\(self.win.isKeyWindow) fr=\(String(describing: self.win.firstResponder)) vis=\(self.visible) ql=\(self.previewOpen) wiz=\(self.welcomeWindow?.isVisible == true) settings=\(self.settingsWindow?.isVisible == true) pane=\(SettingsNav.shared.pane?.rawValue ?? "-")".write(toFile: NSTemporaryDirectory() + "qdt-front.txt", atomically: true, encoding: .utf8)
             case "pinch":
@@ -1206,33 +1262,50 @@ final class Controller: NSObject, NSApplicationDelegate {
             let clipboard = Permissions.clipboardOK   // 剪贴板那项只能在主线程问
             DispatchQueue.global(qos: .utility).async { Permissions.remember(clipboard: clipboard) }
         }
-        // 「辅助功能」一打开马上接管 ⌘Tab、⌘空格（不用重启，也不用等）
+        // 「辅助功能」一打开马上接管 ⌘Tab、⌘空格（不用重启，也不用等）；被关掉了马上把钩子拆掉（见 KeyTap.checkLost），
+        // 系统不一定每次都通知（从名单里删掉时就不一定），所以另外每 10 秒看一眼
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { KeyTap.shared.ensure() }
+            for wait in [0.3, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { KeyTap.shared.checkLost(); KeyTap.shared.ensure() } }
         }
+        let lostWatch = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in KeyTap.shared.checkLost() }
+        lostWatch.tolerance = 2
     }
 
     /// 缺重要权限（辅助功能）、或换了新版后有权限不算数被清掉时，弹一次权限引导；这个版本里点过「以后再说」就不弹
     private func showGuideIfNeeded(force: Bool = false) {
-        // 换了新版、旧的「允许」不算数了：先清掉，下面的引导让用户重新允许一次
-        let lost = Permissions.clearStale() && Permissions.guideItems.contains { $0.ok() == false }
-        guard inApplications, Permissions.missingImportant || lost, force || settings.data.guideDismissed != Self.version,
-              welcomeWindow?.isVisible != true, !whatsNewPending else { return }   // 欢迎页、更新后的向导开着（或马上要开）：权限在它的第 2 页
-        if guideWindow == nil {
-            let host = NSHostingView(rootView: PermissionGuideView { [weak self] later in
-                guard let self else { return }
-                if later { self.settings.data.guideDismissed = Self.version }
-                self.guideWindow?.close()
-            })
-            let w = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = L("启动台+ 权限", "Launchpad+ Permissions", "Permisos de Launchpad+", "أذونات \u{2066}Launchpad+\u{2069}")
-            w.isReleasedWhenClosed = false
-            w.contentView = host
-            w.center()
-            guideWindow = w
+        // 换了新版、旧的「允许」不算数了：先清掉（在后台做，做完回来），下面的引导让用户重新允许一次
+        Permissions.clearStale { [weak self] cleared in
+            guard let self else { return }
+            let lost = cleared && Permissions.guideItems.contains { $0.ok() == false }
+            guard self.inApplications, Permissions.missingImportant || lost, force || self.settings.data.guideDismissed != Self.version,
+                  self.welcomeWindow?.isVisible != true, !self.whatsNewPending else { return }   // 欢迎页、更新后的向导开着（或马上要开）：权限在它的第 2 页
+            if self.guideWindow == nil {
+                let host = NSHostingView(rootView: PermissionGuideView { [weak self] later in
+                    guard let self else { return }
+                    if later { self.settings.data.guideDismissed = Self.version }
+                    self.guideWindow?.close()
+                })
+                let w = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+                w.title = L("启动台+ 权限", "Launchpad+ Permissions", "Permisos de Launchpad+", "أذونات \u{2066}Launchpad+\u{2069}")
+                w.isReleasedWhenClosed = false
+                w.contentView = host
+                w.center()
+                // 窗口关了就不用再每秒查权限（窗口留着下次用，里面的页面收不到「不显示了」）
+                NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+                    SettingsStatus.shared.watch("guide", false)
+                }
+                self.guideWindow = w
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            self.guideWindow?.makeKeyAndOrderFront(nil)
+            SettingsStatus.shared.watch("guide", true)
         }
-        NSApp.activate(ignoringOtherApps: true)
-        guideWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// 从启动台点的 App 没打开（还在安装、更新到一半、坏了）：响一声，把键盘还给原来的 App（不然前台停在没有窗口的启动台+ 上，打字没处去）
+    func launchFailed() {
+        NSSound.beep()
+        if !visible, settingsWindow?.isVisible != true { returnFocus() }
     }
 
     /// 退出时把接管的都还给系统：程序坞图标、捏合 / 张开手势、⌘Tab、⌘空格
@@ -1629,14 +1702,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         show()
     }
 
-    /// 收起浮着的 Siri AI / Siri：Siri AI 和系统一样用 ⌘空格 开关；普通 Siri 把焦点还给原来的 App 它就收起来
+    /// 收起浮着的 Siri AI / Siri：Siri AI 和系统一样用 ⌘空格 开关；普通 Siri 把焦点还给原来的 App 它就收起来。
+    /// 浮着的是不是对话页面要问 Siri AI 自己（它不回话时每句要等 0.3 秒），放后台问，问完回主线程做
     private func closeSiri() {
-        if SiriAI.shown {
-            // 只有输入条：发 Esc 收（只会关、不会开）；对话页面浮着：和系统一样用 ⌘空格 关
-            if SiriAI.chatting { pressSystemCmdSpace() } else { SiriAI.dismissBar() }
-        } else if let a = lastOtherApp, !a.isTerminated, a.activate(options: []) {
-        } else {
-            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let shown = SiriAI.shown, chat = shown && SiriAI.chatting
+            DispatchQueue.main.async {
+                guard let self, !self.visible else { return }
+                if shown {
+                    // 只有输入条：发 Esc 收（只会关、不会开）；对话页面浮着：和系统一样用 ⌘空格 关
+                    if chat { self.pressSystemCmdSpace() } else { SiriAI.dismissBar() }
+                } else if let a = self.lastOtherApp, !a.isTerminated, a.activate(options: []) {
+                } else {
+                    NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
+                }
+            }
         }
     }
 
@@ -1762,18 +1842,19 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 叫出 Siri AI 以后看着它（每 0.15 秒看一眼）：关掉了（Esc、⌘空格、问完），启动台+ 还在前台就把焦点还给原来的 App；
-    /// 1.5 秒还没出来也还。点了别的 App（它自己就到前台了）、又打开了启动台，就不管
+    /// 1.5 秒还没出来也还。点了别的 App（它自己就到前台了）、又打开了启动台，就不管。
+    /// 人已经去别的 App 了（对话页面可以一直浮着几个小时）：没有焦点要还，只等它关了收个尾，改成 1 秒看一眼，不白费电
     private var siriWatch = 0
     private func returnFocusAfterSiri() {
         siriWatch += 1
         let gen = siriWatch, start = Date()
         var seen = false
-        func check() {
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        func check(_ wait: Double = 0.15) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { [weak self] in
                 let up = SiriAI.shown
                 DispatchQueue.main.async {
                     guard let self, gen == self.siriWatch, !self.visible else { return }
-                    if up { seen = true; check(); return }
+                    if up { seen = true; check(NSApp.isActive ? 0.15 : 1); return }
                     if !seen && Date().timeIntervalSince(start) < 1.5 { check(); return }
                     if !seen { Store.log("双指下拉叫 Siri AI：1.5 秒都没出来（多半是系统的 Siri AI 卡住了，在终端运行 killall \"Siri AI\" 重启它）") }
                     self.stopSiriDragWatch()
@@ -3859,6 +3940,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             if inRemote { HotKeys.unregister(130) } else { self.registerSpaceKey() }
         }
         if KeyTap.shared.remoteEngaged { HotKeys.unregister(130) }
+        DispatchQueue.global(qos: .utility).async { _ = SiriAI.spotlightKey }   // 系统「聚焦搜索」设的键先读一遍：替人按的那一下就不用等
     }
 
     /// 备用的 ⌘空格 快捷键：底层接不到时（没开辅助功能、正在输密码）靠它
@@ -3942,8 +4024,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func applySmoothScroll() {
-        SmoothScroll.shared.apply(settings.data.smoothScroll)
-        // 启动台那个窗口靠滚轮一格翻一页，要原样的；设置、向导、预览这些窗口照样平滑
+        SmoothScroll.shared.apply(smooth: settings.data.smoothScroll, reverse: settings.data.mouseReverse)
+        // 启动台那个窗口靠滚轮一格翻一页，要原样的（认滚轮实际往哪转，反向也不管它）；设置、向导、预览这些窗口照样平滑、反向
         SmoothScroll.shared.keepRaw([win, glassWin].compactMap { $0?.windowNumber })
     }
 
@@ -3967,7 +4049,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 程序坞刚重启时偶尔会把自己的旧设置写回去，把换上的图标冲掉（比如退出后马上又打开）：过一会儿检查，没在就再换一次
     private func recheckDockTile(tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
-            guard let self, tries > 0, self.inApplications else { return }
+            guard let self, tries > 0, !self.quitting, self.inApplications else { return }   // 正在退出（图标刚还回去）：别又换上
             if DockTile.install() { DockTile.restartDock(); self.recheckDockTile(tries: tries - 1) }
         }
     }
@@ -4082,6 +4164,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         w.center()
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
             NotificationCenter.default.post(name: .settingsPaneLeft, object: nil)   // 正在录的快捷键 / 改键停下来
+            SettingsStatus.shared.watch("welcome", false)   // 停在权限页直接关窗口：不用再每秒查权限
         }
         welcomeWindow = w
         NSApp.activate(ignoringOtherApps: true)
@@ -4658,9 +4741,8 @@ enum GuardDog {
                     let kept = snapped
                     Store.log(String(format: "启动台+ 卡了 %.1f 秒：卡住时 ⌘Tab、⌘空格、手势先交给了系统，缓过来已接回", gap) + (kept ? "（卡在哪记在日志旁边的「卡住现场.txt」）" : ""))
                     if let w = stuckAt { Store.log("卡在：" + w); stuckAt = nil } else { wantStuckAt = stallSeq }   // 现场还没写完的，写完再补这一行
-                } else if snapped {
-                    let f = stallFile   // 一晃就过去的不留（sample 还要一两秒才写完，等它写完再删）
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { if !gaveBack { try? FileManager.default.removeItem(at: f) } }
+                } else if snapped {   // 一晃就过去的不留：sample 要十几秒才写完，写完那一刻再删（写完之前删等于没删）
+                    if sampler?.isRunning == true { dropSeq = stallSeq } else { try? FileManager.default.removeItem(at: stallFile) }
                 }
                 snapped = false
             }
@@ -4673,6 +4755,7 @@ enum GuardDog {
     /// 卡 2 秒以上的，缓过来时记一条日志
     private static func watch() {
         guard heard, !gaveBack, !gone, kill(parent, 0) == 0 else { return }
+        readBeats()   // 先把已经到了的心跳读出来：整台电脑很忙、守护进程自己被拖慢时，可能先轮到这里，把没卡的主程序当成卡住
         let quiet = Double(DispatchTime.now().uptimeNanoseconds &- lastBeat) / 1e9
         guard quiet > (quitting ? 2 : Stall.limit) else { return }
         gaveBack = true
@@ -4688,11 +4771,14 @@ enum GuardDog {
     private static var stallSeq = 0          // 第几次卡住
     private static var stuckAt: String?      // 这一次卡在哪（现场写完才有）
     private static var wantStuckAt = 0       // 这一次已经缓过来、日志也记了，就差「卡在哪」那一行
+    private static var dropSeq = 0           // 这一次一晃就过去了：现场写完就删
+    private static var sampler: Process?     // 正在取现场的 sample
     private static func snapshotStall() {
         snapped = true
         stallSeq += 1
         stuckAt = nil
         let seq = stallSeq
+        if sampler?.isRunning == true { sampler?.terminate() }   // 上一次的还没写完：不要了，免得它后写、盖掉这一次的
         try? FileManager.default.createDirectory(at: stallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
@@ -4703,29 +4789,31 @@ enum GuardDog {
         p.terminationHandler = { _ in
             let w = (try? String(contentsOf: stallFile, encoding: .utf8)).flatMap(stuckSummary)
             DispatchQueue.main.async {
-                guard let w, seq == stallSeq else { return }
+                guard seq == stallSeq else { return }
+                if dropSeq == seq { dropSeq = 0; try? FileManager.default.removeItem(at: stallFile); return }
+                guard let w else { return }
                 if wantStuckAt == seq { wantStuckAt = 0; Store.log("卡在：" + w) }             // 已经缓过来了：补上
                 else if gaveBack { Store.log("启动台+ 卡住了还没缓过来，卡在：" + w) }          // 还卡着：先记下（一直不缓过来、被强制退出的也留得下）
                 else { stuckAt = w }                                                           // 刚缓过来、还没轮到记日志：留给那一行
             }
         }
+        sampler = p
         try? p.run()
     }
 
     /// 从 sample 写的现场里摘出主线程卡在哪：我们自己的最后一步 → 它叫的系统那一步 → 最里面等着的那一步
     static func stuckSummary(_ text: String) -> String? {
         var path: [(name: String, mine: Bool)] = []
-        var total = 0, inMain = false
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            if !inMain {
-                guard line.contains("com.apple.main-thread") else { continue }
-                inMain = true
-                total = Int(line.split(separator: " ").first ?? "") ?? 0
-                continue
-            }
-            guard line.hasPrefix("    +") else { break }   // 下一个线程了
-            // 一行：「+ 空格 次数 名字  (in 哪个库) + 偏移  [地址]」；只要占了一多半次数的那条路（主线程一直停在上面的）
-            let body = line.dropFirst(5).drop { $0 == " " || $0 == "!" || $0 == ":" || $0 == "|" || $0 == "+" }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        // 每个线程开头一行「次数 Thread_编号…」。主线程那行一般带 com.apple.main-thread；
+        // 那一秒里它干过好几样事时写的是「Main Thread   DispatchQueue_<multiple>」；都认不出就用第一个线程（主线程排最前）
+        let heads = lines.indices.filter { lines[$0].split(separator: " ").dropFirst().first?.hasPrefix("Thread_") == true }
+        guard let head = heads.first(where: { lines[$0].contains("com.apple.main-thread") || lines[$0].contains("Main Thread") }) ?? heads.first else { return nil }
+        let total = Int(lines[head].split(separator: " ").first ?? "") ?? 0
+        for line in lines[(head + 1)..<(heads.first { $0 > head } ?? lines.count)] {   // 到下一个线程为止
+            guard !line.isEmpty else { break }
+            // 一行：「画树的竖线 次数 名字  (in 哪个库) + 偏移  [地址]」；只要占了一多半次数的那条路（主线程一直停在上面的）
+            let body = line.drop { $0 == " " || $0 == "!" || $0 == ":" || $0 == "|" || $0 == "+" }
             guard let sp = body.firstIndex(of: " "), let n = Int(body[..<sp]), n * 2 > total else { continue }
             let rest = body[body.index(after: sp)...]
             guard let cut = rest.range(of: "  (in ") else { continue }
@@ -4733,6 +4821,10 @@ enum GuardDog {
             path.append((name, rest[cut.upperBound...].hasPrefix("QiDongTai)")))
         }
         guard let last = path.last else { return nil }
+        // 一多半时间在等下一个事件：没卡在哪一步上（取样时已经缓过来了，或者是整台电脑一起慢）
+        if !path.contains(where: { $0.mine && $0.name != "main" }), last.name.hasPrefix("mach_msg") || last.name.contains("CFRunLoop") || last.name.contains("NextEvent") {
+            return "主线程闲着在等事件（取样时已经不卡了，或者是整台电脑一起慢）"
+        }
         let i = path.lastIndex { $0.mine && $0.name != "main" && !$0.name.hasPrefix("<") } ?? path.lastIndex { $0.mine } ?? 0
         var parts = [path[i].name]
         if i + 1 < path.count { parts.append(path[i + 1].name) }
@@ -4885,17 +4977,11 @@ enum GuardDog {
         recent.append(now)
         d.set(recent, forKey: key)
         d.synchronize()
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        p.arguments = [Bundle.main.bundlePath]
-        var ok = false
-        do { try p.run(); p.waitUntilExit(); ok = p.terminationStatus == 0 } catch {}
-        if ok {
-            Store.log("启动台+ 崩溃了（崩溃报告 \(report)），守护进程已重新打开它")
-        } else {
-            Store.log("启动台+ 崩溃了（崩溃报告 \(report)），重新打开失败，系统的已经还回去了")
-        }
-        exit(0)
+        if newOneRunning() { exit(0) }   // 等崩溃报告的这几秒里已经有新的在跑了（用户自己又打开了）
+        Store.log("启动台+ 崩溃了（崩溃报告 \(report)），守护进程重新打开它")
+        // 和为了权限重开走同一条路：新开一个（见 reopen），起来了守护进程才走；15 秒没起来会记一条「没有重新打开」，系统的照样都还着
+        reopen()
+        waitForRelaunch(tries: 30)
     }
 
     /// 程序坞图标、触控板捏合手势还给系统
@@ -4946,7 +5032,8 @@ app.run()
 enum LaunchFollow {
     private static var target: CGRect?     // 要跟到的那块屏幕（左下角为原点）
     private static var armedAt = Date.distantPast
-    private static let queue = DispatchQueue(label: "qdt.launchfollow", qos: .userInitiated)
+    // 一个 App 等一路，互不耽误（前一个一直不出窗口的，要等满 8 秒）
+    private static let queue = DispatchQueue(label: "qdt.launchfollow", qos: .userInitiated, attributes: .concurrent)
     private static let watch: Void = {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { n in
             guard let t = target, Date().timeIntervalSince(armedAt) < 5,
@@ -4967,6 +5054,11 @@ enum LaunchFollow {
         armedAt = Date()
     }
 
+    /// 从启动台点的那个 App 本来就开着（只是切过去，没有新打开的）：不等了，免得这几秒里别处新打开的 App 被挪过来
+    static func notNew(_ app: NSRunningApplication) {
+        if target != nil, let born = app.launchDate, born < armedAt.addingTimeInterval(-1) { target = nil }
+    }
+
     /// 等它的窗口出来（最多 8 秒），不在目标屏幕上的挪过去；第一个窗口出来后再多看 1.5 秒（有的 App 先出启动画面再出主窗口）
     private static func follow(_ app: NSRunningApplication, to dst: CGRect, screens: [(frame: CGRect, vis: CGRect)], primaryH: CGFloat) {
         let ax = AXUIElementCreateApplication(app.processIdentifier)
@@ -4983,7 +5075,8 @@ enum LaunchFollow {
                       (attr(w, "AXFullScreen") as? Bool) != true, (attr(w, kAXMinimizedAttribute) as? Bool) != true,
                       let pv = attr(w, kAXPositionAttribute), let sv = attr(w, kAXSizeAttribute) else { continue }
                 var pos = CGPoint.zero, size = CGSize.zero
-                guard AXValueGetValue(pv as! AXValue, .cgPoint, &pos), AXValueGetValue(sv as! AXValue, .cgSize, &size), size.width > 1, size.height > 1 else { continue }
+                guard CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID(),   // 个别 App 回的不是这种值：不看的话下面会崩
+                      AXValueGetValue(pv as! AXValue, .cgPoint, &pos), AXValueGetValue(sv as! AXValue, .cgSize, &size), size.width > 1, size.height > 1 else { continue }
                 done.append(w)
                 if firstAt == nil { firstAt = Date() }
                 // 辅助功能的坐标是左上角为原点：换成和屏幕一样的左下角为原点

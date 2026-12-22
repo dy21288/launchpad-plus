@@ -36,7 +36,7 @@
 - **问 AI**：搜索时打的字、截图、粘贴进启动台的文件，直接交给电脑上的 AI App（ChatGPT、Claude、Gemini、豆包、千问等）
 - **⌘Tab**：开着的 App 都列出来，没窗口的切过去会帮它开一个，下面能预览窗口
 - **键盘映射**：把一个键换成另一个键
-- **鼠标平滑滚动**：滚轮像触控板一样顺，触控板不受影响；游戏里可能受影响，玩的时候在设置里关掉
+- **鼠标平滑滚动**：滚轮像触控板一样顺，还能单独把滚轮的方向反过来，触控板不受影响；游戏里可能受影响，玩的时候在设置里关掉
 
 退出就全部还给系统，不收集任何数据。
 
@@ -55,7 +55,7 @@ Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, 
 - **Ask AI**: take what you type in search, a screenshot or a file pasted into Launchpad straight to an AI app on your Mac (ChatGPT, Claude, Gemini and more)
 - **⌘Tab**: all running apps, with window previews; switching to one without a window opens one
 - **Key mapping**: turn one key into another
-- **Smooth mouse scrolling**: the scroll wheel glides like a trackpad; trackpads are not affected. Games may be affected, so turn it off in Settings while playing
+- **Smooth mouse scrolling**: the scroll wheel glides like a trackpad, and its direction can be reversed on its own; trackpads are not affected. Games may be affected, so turn it off in Settings while playing
 
 Quit to undo everything. No data collection.
 
