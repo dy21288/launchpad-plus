@@ -52,6 +52,24 @@ extension LauncherWindow: QLPreviewPanelDataSource {
     }
 }
 
+/// 手指直接点在屏幕上（iPad 当扩展屏、触控屏）。系统只替「自己接鼠标的普通视图」把手指转成鼠标点按，SwiftUI 画的界面它当成
+/// 「自己会接手指」、不转；启动台的界面是 SwiftUI 画的，点按却是在鼠标事件里认的，所以手指点图标、最近拷贝、搜索结果都没反应（实测 macOS 27.3）。
+/// 这里直接接手指，交给 Controller 当成鼠标的按下、拖动、松开。只旁听：不挡别的手势（搜索框自己的点按照常），也不被别的手势挡掉
+final class FingerRecognizer: NSGestureRecognizer {
+    init() {
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [.direct]
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private func pass(_ e: NSEvent) { (NSApp.delegate as? Controller)?.finger(e, in: view) }
+    override func touchesBegan(with event: NSEvent) { pass(event) }
+    override func touchesMoved(with event: NSEvent) { pass(event) }
+    override func touchesEnded(with event: NSEvent) { pass(event) }
+    override func touchesCancelled(with event: NSEvent) { pass(event) }
+    override func canPrevent(_ preventedGestureRecognizer: NSGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: NSGestureRecognizer) -> Bool { false }
+}
+
 /// 「在所有桌面显示」的窗口会掉出后来的桌面，而且自己补不回来（实测：图标窗口只剩第一桌面，背景玻璃两个桌面都在，
 /// 在第二桌面打开就只看得到一层模糊、没有图标）。摆出来之前看一眼：哪块屏幕现在的桌面上没有它，就补上
 extension NSWindow {
@@ -942,6 +960,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         PinchGesture.onUpdate = { [weak self] v in self?.gestureUpdate(v) }
         PinchGesture.onEnd = { [weak self] v, vel in self?.gestureEnd(v, vel) }
         PinchGesture.onSwipe = { [weak self] dir, fingers in self?.systemSwipe(dir, fingers) }
+        // 浮出来的程序坞实际占的地方和原来留的不一样：启动台开着就马上按量到的重新摆（挪一下，带动画），下次打开直接摆对
+        DockControl.onMeasured = { [weak self] in
+            guard let self, self.visible, let s = self.win.screen else { return }
+            withAnimation(.smooth(duration: 0.25)) { self.updateGeo(for: s) }
+        }
         applyGesture()
         applySwitcher()
         applySpotlight()
@@ -1047,6 +1070,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 rows.append("geo size=\(g.size) top=\(g.top) left=\(g.left) right=\(g.right) bottom=\(g.bottom) \(g.cols)x\(g.rows) 图标=\(g.iconSize) 名字=\(g.labelFont) 网格=\(g.gridRect) 搜索框=\(g.searchRect) 页数=\(self.state.pages.count) 现在第\(self.state.currentPage)页")
                 try? rows.joined(separator: "\n").write(toFile: NSTemporaryDirectory() + "qdt-geo.txt", atomically: true, encoding: .utf8)
             case "hide": self.hide()
+            case "fingerlog": self.fingerLog = true   // 之后手指（iPad 扩展屏、触控屏）每次按下、抬起都记进日志（重开启动台+ 就不记了）
             case let t? where t.hasPrefix("stall:"):   // stall:3 = 让主线程原地卡 3 秒（试守护进程：把按键手势还给系统、往日志里记「卡了几秒」「卡在哪」）
                 Thread.sleep(forTimeInterval: Double(t.dropFirst(6)) ?? 3)
             case "search": self.show(search: true)
@@ -1516,6 +1540,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         content.addSubview(ov)
         overlay = ov
         base.addSubview(content)
+        base.addGestureRecognizer(FingerRecognizer())   // 手指落在哪一层都接得到
         win.contentView = base
         win.inputAllowed = { [weak self] in self?.state.searchActive ?? true }
         win.onComposing = { [weak self] m in
@@ -1538,6 +1563,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         host.sizingOptions = []
         host.frame = base.bounds
         host.autoresizingMask = [.width, .height]
+        host.addGestureRecognizer(FingerRecognizer())   // 手指点在这层界面上：直接接（见 FingerRecognizer）
         base.addSubview(host)
         return base
     }
@@ -1588,7 +1614,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if dockReserve {
             // 程序坞浮在上面、不占可用区域：按它的厚度预留好，图标不被挡住。
             // 外接屏也一样：程序坞能在这块屏幕上浮出来（dockReserve 是按这块屏幕问的）就要留，以前只给主屏幕留，外接屏上图标被程序坞盖住
-            let t = DockControl.thickness
+            let t = DockControl.thickness(on: f.size)
             switch DockControl.orientation {
             case "left": l = max(l, t)
             case "right": r = max(r, t)
@@ -2075,6 +2101,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 开在哪块屏幕：一律鼠标所在的那块（2026-12-15 我定的：鼠标在哪边就在哪边出来；以前 ⌘空格 开在焦点显示器，多屏时看着像随机）
     private func beginShow(on target: NSScreen? = nil, clips: Bool = false) {
         visible = true
+        fingerID = nil   // 上次收起时还按着的手指不算了
         state.listDX = 0   // 上次带着预览收起来的：列表摆回搜索框正下面
         previewFrame = nil
         ClipboardHistory.shared.holding = true   // 开着时新拷的先不进最近拷贝的列表，关了再排上去
@@ -2719,8 +2746,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             press = nil
             let r = mouseDown(e)
             // 触控屏上的手指（系统把手指点按当成鼠标送来，带着「触摸」的标记）。触控板按下去的点按也带这个标记：
-            // 按下时触控板上有手指就是触控板，照访达的规矩（按下拖 = 拉选框），不当触控屏
-            press?.touch = e.subtype == .touch && !PinchGesture.fingersDown
+            // 按下时触控板上有手指就是触控板，照访达的规矩（按下拖 = 拉选框），不当触控屏。iPad 扩展屏上的手指是 finger 那边直接送来的
+            press?.touch = fingerFeeding || (e.subtype == .touch && !PinchGesture.fingersDown)
             return r
         case .leftMouseDragged:
             if e.window is QLPreviewPanel { return e }   // 在预览里拖着选字：一律交给预览
@@ -2899,9 +2926,81 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: 手指（iPad 扩展屏、触控屏）
+
+    private var fingerID: NSObjectProtocol?      // 正按着的那根手指（只认第一根）
+    private var fingerAt = NSPoint.zero          // 它上一次在窗口里的位置
+    private var fingerTap: (at: TimeInterval, p: NSPoint, n: Int) = (0, .zero, 0)   // 上一下点在哪、连着第几下（认双击）
+    private var fingerFeeding = false            // 正在把手指当成鼠标交给 handle
+    private var fingerLog = false                // 测试用：手指的按下、抬起记进日志
+
+    /// FingerRecognizer 送来的手指消息。同一条消息会从好几处送来（窗口底下那层、每层 SwiftUI 界面各接了一个），按手指的状态只认一次
+    fileprivate func finger(_ e: NSEvent, in view: NSView?) {
+        guard let base = win.contentView else { return }
+        var ts = view.map { e.touches(matching: .any, in: $0) } ?? []
+        if ts.isEmpty { ts = e.touches(matching: .any, in: nil) }
+        let direct = ts.filter { $0.type == .direct }
+        func pos(_ t: NSTouch) -> NSPoint { base.convert(t.location(in: base), to: nil) }
+        if let id = fingerID {
+            guard let t = direct.first(where: { $0.identity.isEqual(id) }) else { return }
+            let p = pos(t)
+            switch t.phase {
+            case .moved:
+                guard p != fingerAt else { return }
+                fingerAt = p
+                feedFinger(.leftMouseDragged, p, e.timestamp)
+            case .ended:
+                fingerID = nil
+                fingerTap.at = e.timestamp
+                if fingerLog { Store.log("手指：抬起 (\(Int(p.x)),\(Int(p.y)))") }
+                feedFinger(.leftMouseUp, p, e.timestamp)
+            case .cancelled:
+                fingerID = nil
+                if fingerLog { Store.log("手指：系统取消了这一下") }
+                DispatchQueue.main.async { [weak self] in self?.fingerCancel() }
+            default:
+                break
+            }
+        } else if visible, let t = direct.first(where: { $0.phase == .began }) {
+            let p = pos(t)
+            let again = e.timestamp - fingerTap.at < NSEvent.doubleClickInterval && hypot(p.x - fingerTap.p.x, p.y - fingerTap.p.y) < 24
+            fingerTap = (e.timestamp, p, again ? fingerTap.n + 1 : 1)
+            fingerID = t.identity
+            fingerAt = p
+            if fingerLog { Store.log("手指：按下 (\(Int(p.x)),\(Int(p.y)))，第 \(fingerTap.n) 下，从 \(view.map { String(describing: type(of: $0)).prefix(24) } ?? "-") 送来") }
+            feedFinger(.leftMouseDown, p, e.timestamp)
+        }
+    }
+
+    /// 当成鼠标事件交给 handle。放到这条手指消息处理完以后再做（先后顺序不变）：点下去可能弹提示框、关掉启动台，不夹在系统派发手指的半路上做
+    private func feedFinger(_ type: NSEvent.EventType, _ p: NSPoint, _ stamp: TimeInterval) {
+        let n = fingerTap.n, flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let ev = NSEvent.mouseEvent(with: type, location: p, modifierFlags: flags, timestamp: stamp, windowNumber: self.win.windowNumber,
+                                                        context: nil, eventNumber: 0, clickCount: n, pressure: type == .leftMouseUp ? 0 : 1) else { return }
+            self.fingerFeeding = true
+            _ = self.handle(ev)
+            self.fingerFeeding = false
+        }
+    }
+
+    /// 这一下不算了（系统取消的）：按着的、拖着的、翻到一半的都放回去，不打开东西
+    private func fingerCancel() {
+        longPressTimer?.invalidate()
+        if state.draggingID != nil { state.cancelDrag() }
+        if let pr = press {
+            press = nil
+            if pr.pulling { pullEnd(0, 0, cancelled: true) }
+            else if pr.marquee { state.endMarquee() }
+            else if pr.swiping { if case .folderEmpty = pr.hit { state.snapFolderPage(velocity: 0) } else { state.snapPage(velocity: 0) } }
+        }
+        if state.pressedID != nil { state.pressedID = nil }
+    }
+
     private func mouseDragged(_ p: CGPoint, _ e: NSEvent) {
         if state.draggingID != nil {
-            if overDock(p), dragToDock(e) { return }
+            // 手指拖着的不交给程序坞：系统的拖放跟的是鼠标，手指拖过去它接不住
+            if overDock(p), !fingerFeeding, dragToDock(e) { return }
             state.dragMoved(to: p)
             return
         }
@@ -3742,7 +3841,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         if lay.rows.indices.contains(row) {
             let r = lay.rows[row]
             let w = (ClipRowView.splitHint as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
-            txt += "parentRow=\(r) hintW=\(w) toggleFrom=\(r.maxX - 12 - 14 - 8 - w - 6)\n"
+            let from: CGFloat = r.maxX - (40 + w) * s.geo.barScale
+            txt += "parentRow=\(r) hintW=\(w) toggleFrom=\(from)\n"
         }
         if let p = s.previewSplit() { txt += "pane=\(p.pane)\n" }
         try? txt.write(toFile: NSTemporaryDirectory() + "qdt-clipsub.txt", atomically: true, encoding: .utf8)

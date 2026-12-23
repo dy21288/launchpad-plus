@@ -247,7 +247,7 @@ struct GridLayer: View {
                 TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, merge: t.merge, picked: t.picked,
                          pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
                          editing: editing, still: t.page != cur && !live.contains(t.page), deletable: s.isDeletable(t.item), exclude: s.lifted,
-                         icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, ink: s.labelInk)
+                         icons: s.icons, iconSize: g.iconSize, labelWidth: g.labelWidth, labelFont: g.labelFont, labelGap: g.labelGap, ink: s.labelInk)
                     .opacity(t.hidden ? 0 : 1)
                     .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
                     .transition(TileView.transition(quiet: s.quietInsert))
@@ -274,6 +274,7 @@ struct TileView: View {
     let iconSize: CGFloat
     let labelWidth: CGFloat
     var labelFont: CGFloat = 13
+    var labelGap: CGFloat = 6   // 图标和名字的间隔
     var ink: Ink? = nil   // 名字的样子：背景玻璃上照系统（深色模式白字）；文件夹面板里（另一块玻璃上）用系统文字颜色
     var labelOpacity: Double = 1   // 拖着走时名字淡出
 
@@ -285,7 +286,7 @@ struct TileView: View {
 
     var body: some View {
         let isFolder = item.folder != nil
-        VStack(spacing: 6) {
+        VStack(spacing: labelGap) {
             ZStack {
                 if selected && !picked {   // 方向键选中：图标后面浮起一块系统玻璃（稍微着点色）；往上收一点，不压下面的名字
                     let shape = RoundedRectangle(cornerRadius: iconSize * 0.26, style: .continuous)
@@ -516,25 +517,26 @@ struct SearchBox: View {
     @ObservedObject var s: LauncherState
     var body: some View {
         let empty = s.query.isEmpty && !s.composing
+        let k = s.geo.barScale   // 小屏幕上搜索框等比缩小：字和留白跟着缩
         // 胶囊（两头半圆）：Siri AI 输入条那块系统玻璃（SiriGlass.field：顶上深、往下慢慢透出后面，苹果的配方原样用），
         // 双指下拉切到 Siri AI 输入条不跳色；大小不动（2026-12-11 我定的）
         // 字都是系统画的，不自己调色：打的字、提示字、光标由系统文字框画（和 Siri AI「Search or Ask」一样：
         // 系统占位文字颜色 + 通透效果、系统 Apple 智能光标）；右边的小字也用系统占位文字颜色 + 通透效果。
         // 和 Siri AI 输入条一样左边没有放大镜（2026-12-11 我定的）
         ZStack(alignment: .leading) {
-            SearchFieldRep(s: s)
+            SearchFieldRep(s: s, size: 22 * k)
                 .opacity(s.handoffText ? 0 : 1)
-                .padding(.leading, 38)   // 字离左边 40 点（系统文字框自己再往里 2 点），和 Siri AI 输入条里的字对齐
-                .padding(.trailing, 16)
+                .padding(.leading, 40 * k - 2)   // 字离左边 40 点（系统文字框自己再往里 2 点），和 Siri AI 输入条里的字对齐
+                .padding(.trailing, 16 * k)
             // 没打字时右边靠边放一行更小的「双指下拉 → Siri」（Siri AI 和普通 Siri 都写 Siri）
             HStack(spacing: 8) {
                 Spacer(minLength: 12)
                 if empty {
-                    SearchDecor(text: L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"), size: 15)
+                    SearchDecor(text: L("双指下拉 → Siri", "Two-finger swipe down → Siri", "Desliza dos dedos abajo → Siri", "اسحب بإصبعين للأسفل ← \u{2066}Siri\u{2069}"), size: 15 * k)
                         .fixedSize()
                 }
             }
-            .padding(.trailing, 32)   // 两头是半圆：往里一点，不贴着弧边
+            .padding(.trailing, 32 * k)   // 两头是半圆：往里一点，不贴着弧边
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(s.handoffText ? 0 : 1)
             .allowsHitTesting(false)
@@ -559,6 +561,7 @@ struct SearchDecor: NSViewRepresentable {
     }
     func updateNSView(_ l: NSTextField, context: Context) {
         if l.stringValue != text { l.stringValue = text }
+        if l.font?.pointSize != size { l.font = .systemFont(ofSize: size, weight: .medium) }   // 换到大小不一样的屏幕上
     }
 }
 
@@ -595,6 +598,7 @@ final class SearchTextField: NSTextField {
 
 struct SearchFieldRep: NSViewRepresentable {
     @ObservedObject var s: LauncherState
+    var size: CGFloat = 22   // 字号：和 Siri AI 输入条里的字一样大；小屏幕上跟着搜索框缩小
 
     func makeCoordinator() -> Coordinator { Coordinator(s) }
 
@@ -603,7 +607,7 @@ struct SearchFieldRep: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .systemFont(ofSize: 22)   // 和 Siri AI 输入条里的字一样大（2026-12-01 晚上：搜索框改成和 Siri AI 一样 520×86，字从 16 加到 22）
+        f.font = .systemFont(ofSize: size)
         f.textColor = .labelColor
         // 提示字照 Siri AI 输入条的「Search or Ask」：英文、西班牙语、阿拉伯语用苹果自己的译法（系统 SpotlightUIInternal 里的 SIRI_SEARCH_PLACEHOLDER），
         // 简体中文苹果写「搜索或提问」，改短成「搜或问」（2026-12-11 我定的）。字由系统文字框自己画，系统占位文字颜色
@@ -618,6 +622,10 @@ struct SearchFieldRep: NSViewRepresentable {
     }
     func updateNSView(_ f: NSTextField, context: Context) {
         if f.stringValue != s.query, (f.currentEditor() as? NSTextView)?.hasMarkedText() != true { f.stringValue = s.query }
+        if f.font?.pointSize != size {   // 换到大小不一样的屏幕上：正在编辑的那一格也跟着换
+            f.font = .systemFont(ofSize: size)
+            (f.currentEditor() as? NSTextView)?.font = f.font
+        }
         (f as? SearchTextField)?.updateCaret()
     }
 
@@ -635,6 +643,7 @@ struct SearchFieldRep: NSViewRepresentable {
 struct TitleFieldRep: NSViewRepresentable {
     let s: LauncherState
     let initial: String
+    var size: CGFloat = 28
 
     func makeCoordinator() -> Coordinator { Coordinator(s) }
 
@@ -644,7 +653,7 @@ struct TitleFieldRep: NSViewRepresentable {
         f.drawsBackground = false
         f.focusRingType = .none
         f.alignment = .center
-        f.font = .systemFont(ofSize: 28, weight: .semibold)
+        f.font = .systemFont(ofSize: size, weight: .semibold)
         f.textColor = .labelColor
         f.cell?.usesSingleLineMode = true
         f.delegate = context.coordinator
@@ -680,7 +689,7 @@ struct FolderLayer: View {
                         TileView(item: t.item, name: s.name(of: t.item), selected: t.selected, picked: t.picked,
                                  pressed: s.pressedID == t.id, badge: s.badge(for: t.item), fresh: s.isFresh(t.item),
                                  editing: s.editing, deletable: s.isDeletable(t.item),
-                                 icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8, labelFont: g.labelFont)
+                                 icons: s.icons, iconSize: fg.iconSize, labelWidth: fg.cell.width - 8, labelFont: g.labelFont, labelGap: g.labelGap)
                             .opacity(t.hidden ? 0 : 1)
                             .position(x: t.center.x, y: t.center.y + g.labelBlock / 2)
                             .transition(TileView.transition(quiet: s.quietInsert))
@@ -703,13 +712,13 @@ struct FolderLayer: View {
                 // 文件夹名画在面板玻璃上面一层：玻璃边会把附近 30 多点内的东西折进那道亮边，名字在玻璃下面时亮边里有一串白色碎影
                 Group {
                     if s.renaming {
-                        TitleFieldRep(s: s, initial: f.name)
-                            .frame(width: fg.title.width, height: 40)
+                        TitleFieldRep(s: s, initial: f.name, size: 28 * g.barScale)
+                            .frame(width: fg.title.width, height: 40 * g.barScale)
                             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
                     } else {
                         let ink = s.labelInk   // 文件夹名直接在背景玻璃上：和图标名字同一套
                         Text(f.name)
-                            .font(.system(size: 28, weight: .semibold))
+                            .font(.system(size: 28 * g.barScale, weight: .semibold))   // 小屏幕上跟着图标等比缩小
                             .foregroundStyle(ink.map { AnyShapeStyle($0.color.opacity($0.opacity)) } ?? AnyShapeStyle(.primary))
                             .lineLimit(1)
                             .frame(width: fg.title.width)
@@ -741,7 +750,7 @@ struct DragLayer: View {
                         .zIndex(Double(-k))
                 }
                 TileView(item: item, name: s.name(of: item), icons: s.icons,
-                         iconSize: S, labelWidth: drag.labelWidth, labelFont: s.geo.labelFont, ink: s.labelInk, labelOpacity: drag.labelOpacity)
+                         iconSize: S, labelWidth: drag.labelWidth, labelFont: s.geo.labelFont, labelGap: s.geo.labelGap, ink: s.labelInk, labelOpacity: drag.labelOpacity)
                     .scaleEffect(drag.scale, anchor: anchor)
                     .opacity(drag.opacity)
                     .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
@@ -820,11 +829,22 @@ struct CountBadge: View {
 
 // MARK: - ⌘空格 搜索结果列表
 
+extension View {
+    /// 放进 r 这一格：里面的东西照 13.3 寸屏上的大小排好，再整块缩小 k 倍（小屏幕上列表跟着搜索框等比缩小，见 Geo.barScale；k = 1 就是原样）
+    func fitted(_ r: CGRect, _ k: CGFloat) -> some View {
+        frame(width: r.width / k, height: r.height / k)
+            .scaleEffect(k)
+            .frame(width: r.width, height: r.height)
+            .position(x: r.midX, y: r.midY)
+    }
+}
+
 struct SpotlightLayer: View {
     @ObservedObject var s: LauncherState
     var body: some View {
         let lay = s.spotLayout
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let k = s.geo.barScale
+        let shape = RoundedRectangle(cornerRadius: 20 * k, style: .continuous)
         ZStack(alignment: .topLeading) {
             if !lay.rows.isEmpty {
                 shape.fill(Color.clear).glassEffect(SiriGlass.panel, in: shape)   // 和 Siri AI 的搜索结果面板同一块系统玻璃
@@ -836,25 +856,23 @@ struct SpotlightLayer: View {
                 Text(h.0)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: h.1.width, height: h.1.height, alignment: .bottomLeading)
-                    .position(x: h.1.midX, y: h.1.midY)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .fitted(h.1, k)
             }
             ForEach(Array(lay.rows.enumerated()), id: \.element.0.id) { i, r in
                 SpotRowView(row: r.0, selected: i == s.spotSelected, keyed: s.spotKeyed || s.spotPointed, dimmed: s.askPick != nil, icons: s.icons)
-                    .frame(width: r.1.width, height: r.1.height)
-                    .position(x: r.1.midX, y: r.1.midY)
+                    .fitted(r.1, k)
             }
             // 选到「问 AI」：右边列出本机能用的 AI，默认的打勾
             if let ask = s.askLayout {
-                let side = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                let side = RoundedRectangle(cornerRadius: 20 * k, style: .continuous)
                 side.fill(Color.clear).glassEffect(SiriGlass.panel, in: side)
                     .frame(width: ask.panel.width, height: ask.panel.height)
                     .position(x: ask.panel.midX, y: ask.panel.midY)
                 ForEach(Array(s.askChoices.enumerated()), id: \.element.id) { i, c in
                     if ask.rows.indices.contains(i) {
                         AskChoiceView(choice: c, selected: i == s.askPick, isDefault: c.id == s.askDefaultID)
-                            .frame(width: ask.rows[i].width, height: ask.rows[i].height)
-                            .position(x: ask.rows[i].midX, y: ask.rows[i].midY)
+                            .fitted(ask.rows[i], k)
                     }
                 }
             }

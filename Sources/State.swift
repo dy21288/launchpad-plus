@@ -10,11 +10,12 @@ struct Geo: Equatable {
     var top: CGFloat = 25, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
     var cols = 7, rows = 5                // 标准和系统原版一样 7 列 × 5 行；设置里选「更多」是 8 列 × 5 行
     var scale: CGFloat = 1
-    var labelFont: CGFloat = 13           // 图标名字的字号（按图标大小自动算，设置里也可以自己定）
+    var labelFont: CGFloat = 13           // 图标名字的字号（按图标大小自动算）
 
-    /// 名字那一行的高度、图标下面一共占多少（间隔 6 + 名字一行）
+    /// 名字那一行的高度、图标和名字的间隔（6 点，小屏幕上跟着等比缩小）、图标下面一共占多少（间隔 + 名字一行）
     var labelLine: CGFloat { ceil(labelFont * 1.22) }
-    var labelBlock: CGFloat { 6 + labelLine }
+    var labelGap: CGFloat { max(3, (6 * barScale).rounded()) }
+    var labelBlock: CGFloat { labelGap + labelLine }
     /// 一列宽 = 1.7 个图标；一行高 = 1.28 个图标 + 名字（名字下面到下一排空 0.28 个图标）
     static let pitch: CGFloat = 1.7
     static let rowPitch: CGFloat = 1.28
@@ -25,17 +26,20 @@ struct Geo: Equatable {
     /// 苹果自己的规矩：Mac 上的字不跟着屏幕放大，访达图标再大、名字最多也只能调到 16 点。名字跟图标一样放大（5K 24 点）、
     /// 放大一半（5K 18 点）都有 5K 用户说「太安卓」，固定 13.5 在 5K 上又小得不成比例；所以大屏上适度放大、16 点封顶
     /// （Air 13、14 寸 13.5、16 寸和 4K 14.5～15、5K 和 6K 15.5），字用常规粗细加淡阴影。名字大了多占一点高度，图标跟着收一点，所以算两遍。
-    /// 8×5 列多了图标小一点，名字也跟着小一点；列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）
+    /// 8×5 列多了图标小一点，名字也跟着小一点；列距、行距和图标的比例和 7×5 一样（行不会被拉开，整块上下居中）。
+    /// 比 Air 小的屏幕（barScale < 1）：整页当成缩小了的 Air，名字、名字和图标的间隔跟图标一起等比缩小
+    /// （iPad mini 当扩展屏：图标 57 点、名字 8 点；不缩的话名字 12 点，比图标大出一截，长名字也放不下）
     mutating func autoFit(cols c: Int, rows r: Int) {
         cols = max(7, c)
         rows = max(5, r)
         labelFont = Geo.labelBase
-        for _ in 0..<2 { labelFont = Geo.label(for: iconSize) }
+        for _ in 0..<2 { labelFont = Geo.label(for: iconSize, shrink: barScale) }
     }
     static let labelBase: CGFloat = 13   // Air 上图标 97 点时名字的字号
-    static func label(for icon: CGFloat) -> CGFloat {
-        let v = labelBase * (max(icon, 1) / 97).squareRoot()
-        return min(15.5, max(12, (v * 2).rounded() / 2))   // 封顶也跟着基准小半号（16 → 15.5）
+    /// k 是屏幕比 Air 小了多少（barScale）：先按放回 Air 那么大时的图标算字号，再缩回来
+    static func label(for icon: CGFloat, shrink k: CGFloat = 1) -> CGFloat {
+        let v = labelBase * (max(icon, 1) / k / 97).squareRoot()
+        return (min(15.5, max(12, v)) * k * 2).rounded() / 2   // 封顶也跟着基准小半号（16 → 15.5）
     }
 
     var W: CGFloat { size.width }
@@ -55,8 +59,16 @@ struct Geo: Equatable {
     static let rowHeight: CGFloat = 62
     static let clipRowHeight: CGFloat = 64.5   // 最近拷贝每条高一点点（2026-12-11 我定的：最多还是 9 条，面板适当高一些；72、66 看着空，定 64.5）
     var searchRect: CGRect {
-        let w = min(Geo.siriWidth, max(300, areaWidth - 40)), h = Geo.siriHeight
+        let k = barScale
+        let w = min(Geo.siriWidth * k, max(300 * k, areaWidth - 40)), h = Geo.siriHeight * k
         return CGRect(x: areaMidX - w / 2, y: areaTop, width: w, height: h)
+    }
+    /// 比 13.3 寸 MacBook Air（1440×900，苹果最小的 Mac 屏幕）小的屏幕（iPad 当扩展屏、小投影、分辨率调小了）：
+    /// 搜索框和它下面的列表（搜索结果、最近拷贝、「问 AI」的列表）照屏幕小了多少等比缩小，宽、高里按缩得多的那个算，最多缩到六成；
+    /// 一样大、更大的屏幕不变。这时 Siri AI 的输入条不跟着缩，切过去会比搜索框大一圈（2026-12-23 我定的）
+    var barScale: CGFloat {
+        guard W > 0, H > 0 else { return 1 }
+        return max(0.6, min(1, W / 1440, H / 900))
     }
     var dotsY: CGFloat { H - bottom - 36 }
     /// 打开 / 关闭时缩放的中心：图标区域的正中（程序坞在一边时不是屏幕正中）
@@ -77,7 +89,7 @@ struct Geo: Equatable {
     /// 图标大小按「没有程序坞」的整块屏幕算：程序坞在下面、左边、右边，图标都一样大（只是摆的位置让开程序坞）；
     /// 实际格子放不下时才缩
     private var fullW: CGFloat { W * (1 - 2 * 0.061) }
-    private var fullH: CGFloat { max(200, H - 36 - 26 - areaTop - 80) }
+    private var fullH: CGFloat { max(200, H - 36 - 26 - areaTop - 80 * barScale) }   // 搜索框缩小了，省下的高度给图标
     private var baseIcon: CGFloat {
         min(fullW / CGFloat(cols) / Geo.pitch, (fullH / CGFloat(rows) - labelBlock) / Geo.rowPitch) * scale
     }
@@ -118,15 +130,16 @@ struct Geo: Equatable {
         let pages = max(1, Int(ceil(Double(n) / Double(fc * fr))))
         let cs = CGSize(width: cell.width * 0.94, height: cell.height * 0.9)
         let icon = max(28, min(iconSize, cs.height - labelBlock - 4))
-        let pad: CGFloat = 22
+        let k = barScale   // 小屏幕上面板的留边、文件夹名跟着图标等比缩小
+        let pad: CGFloat = 22 * k
         let dotsH: CGFloat = pages > 1 ? 24 : 0
         let pw = CGFloat(fc) * cs.width + pad * 2
         let ph = CGFloat(fr) * cs.height + pad * 2 + dotsH
-        let titleH: CGFloat = 60
-        let cy = gridRect.midY + titleH / 2 - 10
+        let titleH: CGFloat = 60 * k
+        let cy = gridRect.midY + titleH / 2 - 10 * k
         var panel = CGRect(x: areaMidX - pw / 2, y: cy - ph / 2, width: pw, height: ph)
         if panel.minY - titleH < areaTop + 8 { panel.origin.y = areaTop + 8 + titleH }
-        let title = CGRect(x: areaMidX - 220, y: panel.minY - titleH + 6, width: 440, height: 44)
+        let title = CGRect(x: areaMidX - 220 * k, y: panel.minY - titleH + 6 * k, width: 440 * k, height: 44 * k)
         return FolderGeo(cols: fc, rows: fr, cell: cs, iconSize: icon, panel: panel, title: title, pages: pages, pad: pad, labelBlock: labelBlock)
     }
 }
@@ -2131,10 +2144,11 @@ final class LauncherState: ObservableObject {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty || pasted != nil else { return lay }
         let sr = geo.searchRect.offsetBy(dx: listDX, dy: 0)   // 旁边开着预览时整个列表往左挪
-        let rowH = Geo.rowHeight, headH: CGFloat = 28, pad: CGFloat = 8
-        let top = sr.maxY + 8
+        let k = geo.barScale   // 小屏幕上整个列表跟着搜索框等比缩小
+        let rowH = Geo.rowHeight * k, headH = 28 * k, pad = 8 * k
+        let top = sr.maxY + 8 * k
         if let pasted {   // 粘贴的文件、图片：只有这一行，右边是 AI 列表
-            lay.headers = [(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"), CGRect(x: sr.minX + 18, y: top + pad, width: sr.width - 36, height: headH))]
+            lay.headers = [(L("问 AI", "Ask AI", "Preguntar a la IA", "اسأل الذكاء الاصطناعي"), CGRect(x: sr.minX + 18 * k, y: top + pad, width: sr.width - 36 * k, height: headH))]
             lay.rows = [(.paste(pasted), CGRect(x: sr.minX + pad, y: top + pad + headH, width: sr.width - pad * 2, height: rowH))]
             lay.panel = CGRect(x: sr.minX, y: top, width: sr.width, height: pad * 2 + headH + rowH)
             return lay
@@ -2205,7 +2219,7 @@ final class LauncherState: ObservableObject {
         }
         var y = top + pad
         for g in groups where !g.rows.isEmpty {
-            lay.headers.append((g.title, CGRect(x: sr.minX + 18, y: y, width: sr.width - 36, height: headH)))
+            lay.headers.append((g.title, CGRect(x: sr.minX + 18 * k, y: y, width: sr.width - 36 * k, height: headH)))
             y += headH
             for it in g.rows {
                 lay.rows.append((it, CGRect(x: sr.minX + pad, y: y, width: sr.width - pad * 2, height: rowH)))
@@ -2227,12 +2241,13 @@ final class LauncherState: ObservableObject {
     var clipLayout: ClipLayout {
         var lay = ClipLayout()
         let sr = geo.searchRect.offsetBy(dx: listDX, dy: 0)   // 旁边开着预览时整个列表往左挪
-        let pad: CGFloat = 8
-        let top = sr.maxY + 8
+        let k = geo.barScale   // 小屏幕上整个列表跟着搜索框等比缩小
+        let pad = 8 * k
+        let top = sr.maxY + 8 * k
         var y = top + pad   // 不要「最近拷贝」那行小标题（2026-12-11 我定的：用的人都知道，不占地方），第一条直接从上面开始
         // 每条 64.5 点；屏幕矮放不下 9 条时每条往 62 点缩，再放不下才少放几条（多出来的还记着，屏幕大了又显示）
         let avail = geo.H - geo.bottom - 24 - y - pad
-        let rowH = max(Geo.rowHeight, min(Geo.clipRowHeight, (avail / CGFloat(ClipboardHistory.shown)).rounded(.down)))
+        let rowH = max(Geo.rowHeight * k, min(Geo.clipRowHeight * k, (avail / CGFloat(ClipboardHistory.shown)).rounded(.down)))
         let room = Int(avail / rowH)
         let n = clips.items.isEmpty ? 0 : max(1, min(ClipboardHistory.shown, room, clips.items.count))
         for _ in 0..<n {
@@ -2267,7 +2282,7 @@ final class LauncherState: ObservableObject {
         let listX = max(g.left + margin, g.areaMidX - gap / 2 - f.width)
         let paneX = listX + f.width + gap
         let paneW = min(f.width, g.W - g.right - margin - paneX)
-        return paneW >= 320 ? (listX, paneX, paneW) : nil
+        return paneW >= 320 * g.barScale ? (listX, paneX, paneW) : nil
     }
 
     /// 列表里按空格预览（2026-12-12 我定的）：列表挪到左边，预览放右边，以屏幕中线左右分开；搜索框不动，留在两块正上方。
@@ -2275,10 +2290,10 @@ final class LauncherState: ObservableObject {
     /// 返回列表要挪多少、预览那块在哪（窗口坐标，左上角起）；屏幕太窄放不下就是 nil，预览照系统自己的摆法
     func previewSplit() -> (dx: CGFloat, pane: CGRect)? {
         guard let c = splitColumns() else { return nil }
-        let g = geo, f = g.searchRect, pad: CGFloat = 8
-        let top = f.maxY + 8
+        let g = geo, f = g.searchRect, k = g.barScale, pad = 8 * k
+        let top = f.maxY + 8 * k
         let avail = g.H - g.bottom - 24 - top
-        let rowH = max(Geo.rowHeight, min(Geo.clipRowHeight, ((avail - pad * 2) / CGFloat(ClipboardHistory.shown)).rounded(.down)))
+        let rowH = max(Geo.rowHeight * k, min(Geo.clipRowHeight * k, ((avail - pad * 2) / CGFloat(ClipboardHistory.shown)).rounded(.down)))
         let full = pad * 2 + rowH * CGFloat(ClipboardHistory.shown)
         let list = searching ? spotLayout.panel.height : clipLayout.panel.height
         return (c.listX - f.minX, CGRect(x: c.paneX, y: top, width: c.paneW, height: min(avail, max(list, full))))
@@ -2378,7 +2393,7 @@ final class LauncherState: ObservableObject {
         let r = lay.rows[clipSelected]
         let w = (ClipRowView.splitHint as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width
         // 「→ 拆开」单独一段，紧挨在最右边的数字前面（左边多留几点好点中）；启动台任何语言都从左往右排，阿拉伯语也在这儿
-        return p.x >= r.maxX - 12 - 14 - 8 - w - 6
+        return p.x >= r.maxX - (12 + 14 + 8 + w + 6) * geo.barScale
     }
 
     func spotHit(_ p: CGPoint) -> Int? {
@@ -2465,7 +2480,8 @@ final class LauncherState: ObservableObject {
         guard let i = askRowIndex, askPick != nil || spotSelected == i else { return nil }
         let lay = spotLayout
         let row = lay.rows[i].1
-        let rowH: CGFloat = 44, pad: CGFloat = 8, w: CGFloat = 264, gap: CGFloat = 8
+        let k = geo.barScale
+        let rowH = 44 * k, pad = 8 * k, w = 264 * k, gap = 8 * k
         let h = pad * 2 + CGFloat(askChoices.count) * rowH
         var x = lay.panel.maxX + gap
         if x + w > geo.W - 8 { x = lay.panel.minX - gap - w }

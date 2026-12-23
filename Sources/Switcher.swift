@@ -503,7 +503,7 @@ final class Switcher {
         case 110, 119:
             // 退出选中的 App：和「强制退出应用程序」窗口里点「强制退出」一样，直接结束，不等它问要不要保存、也不会退不掉（2026-12-11 我定的）；
             // 访达被结束后系统会自己重新打开（就是那个窗口里的「重新开启」）
-            if let it = current { quitPids.insert(it.id); Self.forceQuit(it.app) }
+            if let it = current { quitPids.insert(it.id); quitPids.formUnion(Self.forceQuit(it.app)) }
         case 112, 121: finish()
         case 113, 117: move(-1)
         case 114, 118: move(1)
@@ -519,34 +519,44 @@ final class Switcher {
     }
 
     /// 强制退出一个 App，连它留下的菜单栏图标一起结束（2026-12-12 我定的：比如 AnyDesk 主程序退了还剩菜单栏图标）。
-    /// 认法：程序文件在这个 .app 里面的进程都算它的；在 ⌘Tab 里另算一个的不动，它们带起来的进程也不动
-    /// （里面自己单独有窗口的 App，比如 Xcode 里的模拟器；同一个 App 开着的另外几份，比如四开的测试浏览器）；
+    /// 同一个 App 开着好几份的（比如四开的测试浏览器）几份一起退（2026-12-24 我定的），返回一起退掉的那几份。
+    /// 认法：程序文件在这个 .app 里面的进程都算它的；里面自己单独有窗口、在 ⌘Tab 里另算一个的 App 不动，
+    /// 它带起来的进程也不动（比如 Xcode 里的模拟器）；
     /// 系统一直开着的后台服务和它带的进程不动（UU远程、StarDesk 的远程服务：结束了也马上被拉起来，还会让别人连不进这台电脑）；
     /// 系统自带的（/System 下的访达、终端这些）照旧只结束主程序；别的账号、系统账号的进程结束不了，自然跳过
-    static func forceQuit(_ app: NSRunningApplication) {
-        let main = app.processIdentifier
+    @discardableResult
+    static func forceQuit(_ app: NSRunningApplication) -> Set<pid_t> {
+        let main = app.processIdentifier, bid = app.bundleIdentifier
         if !app.forceTerminate() { app.terminate() }
-        guard let bundle = app.bundleURL?.resolvingSymlinksInPath().path, bundle.hasSuffix(".app"), !bundle.hasPrefix("/System/") else { return }
+        guard let bundle = app.bundleURL?.resolvingSymlinksInPath().path, bundle.hasSuffix(".app"), !bundle.hasPrefix("/System/") else { return [] }
         let inside = bundle + "/", me = getpid()
         // 系统认得的（菜单栏图标、帮手 App）：按它属于哪个 .app 认
         var family: [pid_t] = []
         var registered: Set<pid_t> = []
-        var others: Set<pid_t> = []   // 在 ⌘Tab 里另算一个的
+        var copies: Set<pid_t> = []   // 同一个 App 开着的另外几份
+        var others: Set<pid_t> = []   // 里面别的 App，在 ⌘Tab 里另算一个的
         for a in NSWorkspace.shared.runningApplications {
             let p = a.processIdentifier
             registered.insert(p)
             guard p != main, p != me, let path = a.bundleURL?.resolvingSymlinksInPath().path,
                   path == bundle || path.hasPrefix(inside) else { continue }
-            if a.activationPolicy == .regular { others.insert(p); continue }
+            if a.activationPolicy == .regular {
+                if path == bundle && a.bundleIdentifier == bid {
+                    copies.insert(p)
+                    if !a.forceTerminate() { a.terminate() }
+                } else { others.insert(p) }
+                continue
+            }
             family.append(p)
         }
+        let mains = copies.union([main])   // 刚结束的这几份：它们带的进程归到系统名下
         DispatchQueue.global(qos: .userInitiated).async {
             func parent(_ p: pid_t) -> pid_t {
                 var info = proc_bsdinfo()
                 let size = Int32(MemoryLayout<proc_bsdinfo>.size)
                 return proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &info, size) == size ? pid_t(info.pbi_ppid) : -1
             }
-            /// 是另外那几份带起来的（它们的帮手进程、菜单栏图标）
+            /// 是里面别的 App 带起来的（它的帮手进程、菜单栏图标）
             func underOther(_ p: pid_t) -> Bool {
                 var up = parent(p), hops = 0
                 while up > 1 && hops < 32 { if others.contains(up) { return true }; up = parent(up); hops += 1 }
@@ -563,15 +573,16 @@ final class Switcher {
             if !others.isEmpty { family.removeAll(where: underOther); loose = loose.filter { !underOther($0) } }
             // 只算这个 App 自己带起来的：一路往上都是它家的进程，到头是系统（主程序刚被结束，它带的进程归到系统名下）。
             // 终端里敲命令跑起来的（Xcode 里的 git、Docker 的命令、数据库）上面是 shell，不动
-            let own = Set(family).union(loose).union([main])
+            let own = Set(family).union(loose).union(mains)
             for p in loose {
                 var up = parent(p), hops = 0
-                while up > 1 && own.contains(up) && hops < 32 { up = up == main ? 1 : parent(up); hops += 1 }
+                while up > 1 && own.contains(up) && hops < 32 { up = mains.contains(up) ? 1 : parent(up); hops += 1 }
                 if up == 1 { family.append(p) }
             }
             let services = launchdServices()
             for p in family where !underService(p, services) { kill(p, SIGKILL) }
         }
+        return copies
     }
 
     /// 本账号 launchd 管着的后台服务（设成一直开着、开机自己启动的那种）正在跑的进程号

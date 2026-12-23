@@ -428,6 +428,29 @@ enum DockControl {
         return saved > 0 ? CGFloat(saved) : CGFloat(tileSize) + 36   // 实测默认大小（48）时占 84
     }
     private static var measuredKey: String { "dockInset.\(orientation).\(Int(tileSize))" }
+
+    /// 自动隐藏的程序坞在这么大的屏幕上浮出来时实际占多少。图标多、屏幕小（比如 iPad 当扩展屏）时系统会把程序坞的图标缩小，
+    /// 比按图标大小估的窄一大截，照估的留位置，搜索框和图标就整块偏到一边。浮出来时量到过就用量到的（按屏幕大小分开记）
+    static func thickness(on size: CGSize) -> CGFloat {
+        let saved = CGFloat(UserDefaults.standard.double(forKey: shownKey(size))), t = thickness
+        return saved > 0 && saved < t - 8 ? saved : t   // 只在明显变窄时用量到的；差不多宽的照原来的留，位置不动
+    }
+    private static func shownKey(_ s: CGSize) -> String { "dockShown.\(orientation).\(Int(tileSize)).\(Int(s.width))x\(Int(s.height))" }
+    /// 量到的和记着的不一样了（第一次在这块屏幕上打开、程序坞里的图标多了少了）：启动台按新的重新摆
+    static var onMeasured: (() -> Void)?
+    /// 程序坞整个浮出来了（l 是图标那一排的位置）：它离屏幕边多远，另一侧也留多远
+    private static func measure(_ l: CGRect) {
+        let inset: CGFloat
+        switch orientation {
+        case "left": inset = l.maxX - area.minX + max(0, l.minX - area.minX)
+        case "right": inset = area.maxX - l.minX + max(0, area.maxX - l.maxX)
+        default: inset = area.maxY - l.minY + max(0, area.maxY - l.maxY)
+        }
+        let key = shownKey(area.size)
+        guard inset > 16, inset < 300, abs(Double(inset) - UserDefaults.standard.double(forKey: key)) > 1 else { return }
+        UserDefaults.standard.set(Double(inset), forKey: key)
+        onMeasured?()
+    }
     /// 程序坞一直显示（没设自动隐藏）时，系统给出的实际占位
     static func remember(_ inset: CGFloat) {
         guard inset > 8, abs(Double(inset) - UserDefaults.standard.double(forKey: measuredKey)) > 0.5 else { return }
@@ -532,7 +555,7 @@ enum DockControl {
                 tick()
                 return
             }
-            guard offEdge(l) else { goneSince = nil; logged = false; tick(); return }
+            guard offEdge(l) else { goneSince = nil; logged = false; measure(l); tick(); return }
             let since = goneSince ?? now
             goneSince = since
             if now.timeIntervalSince(lastTry) > showDelay + 0.6 {

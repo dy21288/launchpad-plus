@@ -411,7 +411,8 @@ struct ClipboardLayer: View {
     @ObservedObject var clips: ClipboardHistory
     var body: some View {
         let lay = s.clipLayout
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let k = s.geo.barScale   // 小屏幕上跟着搜索框等比缩小
+        let shape = RoundedRectangle(cornerRadius: 20 * k, style: .continuous)
         let files = s.clipSubFiles                          // 拆开了：右边列出里面的文件
         let parent = files == nil ? nil : s.clipSubParent   // 拆开的是左边第几条
         ZStack(alignment: .topLeading) {
@@ -425,13 +426,13 @@ struct ClipboardLayer: View {
                          : L("在「系统设置 → 隐私与安全性 → 从其他 App 粘贴」里允许启动台+，才能记住拷过的东西", "Allow Launchpad+ in System Settings → Privacy & Security → Paste from Other Apps to remember what you copy.", "Permite Launchpad+ en Ajustes del Sistema → Privacidad y seguridad → Pegar desde otras apps para que recuerde lo que copias.", "اسمح لـ \u{2066}Launchpad+\u{2069} في إعدادات النظام ← الخصوصية والأمن ← اللصق من تطبيقات أخرى ليتذكر ما تنسخه."))
                         .font(.system(size: 14))
                         .foregroundStyle(.secondary)
-                        .frame(width: lay.empty.width - 20, height: lay.empty.height, alignment: .leading)
-                        .position(x: lay.empty.midX + 4, y: lay.empty.midY)
+                        .padding(.leading, 14).padding(.trailing, 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .fitted(lay.empty, k)
                 }
                 ForEach(Array(zip(clips.items.prefix(lay.rows.count), lay.rows).enumerated()), id: \.element.0.id) { i, pair in
-                    ClipRowView(item: pair.0, number: i + 1, selected: i == s.clipSelected, opened: i == parent, showNumber: files == nil, height: pair.1.height)
-                        .frame(width: pair.1.width, height: pair.1.height)
-                        .position(x: pair.1.midX, y: pair.1.midY)
+                    ClipRowView(item: pair.0, number: i + 1, selected: i == s.clipSelected, opened: i == parent, showNumber: files == nil, height: pair.1.height / k)
+                        .fitted(pair.1, k)
                 }
             }
             if let files, !s.clipSubCovered {
@@ -442,9 +443,8 @@ struct ClipboardLayer: View {
                 ForEach(Array(lay.subRows.enumerated()), id: \.offset) { r, rect in
                     let i = s.clipSubTop + r
                     if i < files.count {
-                        ClipFileRowView(url: files[i], number: r + 1, selected: i == s.clipSubSelected, height: rect.height)
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: rect.midY)
+                        ClipFileRowView(url: files[i], number: r + 1, selected: i == s.clipSubSelected, height: rect.height / k)
+                            .fitted(rect, k)
                     }
                 }
             }
