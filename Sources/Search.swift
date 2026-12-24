@@ -36,7 +36,7 @@ enum SpotKind: String, CaseIterable, Identifiable {
         switch self {
         case .settings: return L("设置页和里面的选项，比如「蓝牙」「触控板」「不活跃时关闭显示器」", "Settings pages and the options inside them, like “Bluetooth” or “Turn display off when inactive”", "Páginas de ajustes y sus opciones, como “Bluetooth” o “Apagar la pantalla en inactividad”", "صفحات الإعدادات والخيارات داخلها، مثل «Bluetooth» أو «إيقاف الشاشة عند عدم النشاط»")
         case .commands: return L("打「锁屏」「关机」「清空废纸篓」「深色模式」这类回车就执行，打「退出 微信」退出 App；关机这类会先问", "Type “Lock Screen”, “Shut Down”, “Empty Trash”, “Dark Mode” and the like, then Return; type “Quit Safari” to quit an app. Shut Down and the like ask first", "Escribe “Bloquear pantalla”, “Apagar”, “Vaciar Papelera”, “Modo oscuro” y similares, y pulsa Retorno; escribe “Cerrar Safari” para salir de una app. Apagar y similares preguntan antes", "اكتب «قفل الشاشة» أو «إيقاف التشغيل» أو «إفراغ سلة المهملات» أو «الوضع الداكن» وما شابه ثم اضغط زر الرجوع؛ واكتب «إنهاء Safari» لإنهاء تطبيق. إيقاف التشغيل وما شابه تسأل أولًا")
-        case .calc: return L("算式直接出结果（12*3+5、15%），也能换算单位（5km、100斤、30°C）", "Type a sum to see the answer, like 12*3+5 or 15%. Also converts units, like 5km or 30°C", "Escribe una operación para ver el resultado, como 12*3+5 o 15%. También convierte unidades, como 5km o 30°C", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C")
+        case .calc: return L("算式直接出结果（12*3+5、15%），也能换算单位（5km、100斤、30°C）和货币（100 usd sgd，联网获取汇率）", "Type a sum to see the answer, like 12*3+5 or 15%. Also converts units, like 5km or 30°C, and currencies like 100 usd sgd (rates via internet)", "Escribe una operación para ver el resultado, como 12*3+5 o 15%. También convierte unidades, como 5km o 30°C, y divisas como 100 usd sgd (tipos de cambio en línea)", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C والعملات مثل 100 usd sgd (الأسعار عبر الإنترنت)")
         case .dict: return L("输入一个词，显示词典里的解释", "Type a word to see its definition", "Escribe una palabra para ver su definición", "اكتب كلمة لترى معناها")
         case .local: return L("电脑里的文件和文件夹（系统资料库、隐藏文件、缓存这些不算）", "Files and folders on this Mac (not system library, hidden or cache files)", "Archivos y carpetas de este Mac (sin bibliotecas del sistema, archivos ocultos ni cachés)", "الملفات والمجلدات على هذا الـ Mac (دون مكتبات النظام أو الملفات المخفية أو ملفات التخزين المؤقت)")
         case .cloud: return L("iCloud 云盘里的文件和文件夹", "Files and folders in iCloud Drive", "Archivos y carpetas de iCloud Drive", "الملفات والمجلدات في iCloud Drive")
@@ -223,8 +223,10 @@ struct ConvertHit: Equatable, Identifiable {
     let input: String    // 「5 公里」
     let value: Double
     let unit: String     // 换成的单位，显示用
-    var display: String { Calc.format(value, grouping: true, digits: 6) + " " + unit }
-    var plain: String { Calc.format(value, grouping: false, digits: 6) }
+    var isCurrency = false
+    private var digits: Int { isCurrency ? 12 : 6 }
+    var display: String { Calc.format(value, grouping: true, digits: digits) + " " + unit }
+    var plain: String { Calc.format(value, grouping: false, digits: digits) }
     var withUnit: String { plain + " " + unit }
 }
 

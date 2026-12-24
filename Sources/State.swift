@@ -205,7 +205,8 @@ enum FileOpen {
 
 enum SpotRow: Identifiable {
     case calc(CalcHit)
-    case convert(ConvertHit)   // 单位换算
+    case convert(ConvertHit)   // 单位、货币换算
+    case rateStatus(String)
     case site(URL, String)     // 打的是网址：直接打开（网址、打的原样）
     case app(AppInfo)
     case command(SysCommand)   // 系统命令：锁屏、睡眠……
@@ -220,6 +221,7 @@ enum SpotRow: Identifiable {
         switch self {
         case .calc: return "c:"
         case .convert(let c): return "v:" + c.id
+        case .rateStatus: return "fx-status"
         case .site(let u, _): return "u:" + u.absoluteString
         case .app(let a): return "a:" + a.id
         case .command(let c): return "k:" + c.id
@@ -676,6 +678,8 @@ final class LauncherState: ObservableObject {
     private var fileHitsFor = "", contentHitsFor = ""
     @Published var calcHit: CalcHit?
     @Published var convertHits: [ConvertHit] = []
+    @Published private var rateStatus: String?
+    private let currencies = CurrencyService()
     @Published var siteHit: URL?
     @Published var commandHits: [SysCommand] = []
     @Published var topRow: SpotRow?             // 最佳匹配：这几个字以前常选的那一条，放最上面
@@ -2114,6 +2118,7 @@ final class LauncherState: ObservableObject {
         fileHits = []
         calcHit = nil
         convertHits = []
+        rateStatus = nil
         siteHit = nil
         commandHits = []
         topRow = nil
@@ -2157,7 +2162,7 @@ final class LauncherState: ObservableObject {
         let topID = topRow?.id
         let best = topRow.map { [$0] } ?? []
         let calc = calcHit.map { [SpotRow.calc($0)] } ?? []
-        let conv = convertHits.map { SpotRow.convert($0) }
+        let conv = rateStatus.map { [SpotRow.rateStatus($0)] } ?? convertHits.map { SpotRow.convert($0) }
         let site = siteHit.map { [SpotRow.site($0, q)] } ?? []
         var apps = Array(results.lazy.filter { "a:" + $0.id != topID }.prefix(8)).map { SpotRow.app($0) }
         let cmds = commandHits.map { SpotRow.command($0) }.filter { $0.id != topID }
@@ -2586,6 +2591,7 @@ final class LauncherState: ObservableObject {
             SearchMemory.shared.record(searchFold(query.trimmingCharacters(in: .whitespaces).lowercased()), rows[idx].0.id)
         }
         switch rows[idx].0 {
+        case .rateStatus: return
         case .convert(let c):
             // ↩ 只拷数字，⌘↩ 连单位一起拷
             NSPasteboard.general.clearContents()
@@ -2704,7 +2710,23 @@ final class LauncherState: ObservableObject {
     private func updateExtras(_ q: String) {
         let raw = query.trimmingCharacters(in: .whitespaces)
         calcHit = !q.isEmpty && SpotKind.calc.isOn ? Calc.evaluate(raw) : nil
-        convertHits = !q.isEmpty && SpotKind.calc.isOn && calcHit == nil ? Convert.evaluate(raw) : []
+        let canConvert = !q.isEmpty && SpotKind.calc.isOn && calcHit == nil
+        convertHits = canConvert ? Convert.evaluate(raw) : []
+        rateStatus = nil
+        if canConvert, convertHits.isEmpty, let request = CurrencyQuery(raw) {
+            rateStatus = L("正在获取汇率…", "Getting exchange rates…", "Obteniendo tipos de cambio…", "جارٍ جلب أسعار الصرف…")
+            currencies.fetch { [weak self] table in
+                guard let self, self.query.trimmingCharacters(in: .whitespaces) == raw, SpotKind.calc.isOn else { return }
+                self.keepingSpotRow {
+                    if let hit = table?.hit(request) {
+                        self.convertHits = [hit]
+                        self.rateStatus = nil
+                    } else {
+                        self.rateStatus = L("暂无可用汇率", "Exchange rate unavailable", "Tipo de cambio no disponible", "سعر الصرف غير متاح")
+                    }
+                }
+            }
+        }
         siteHit = !q.isEmpty && SpotKind.web.isOn ? SiteLink.detect(raw) : nil
         // 系统设置、系统命令：以前常选的排前面
         let mw = memo

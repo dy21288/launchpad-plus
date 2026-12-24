@@ -918,7 +918,7 @@ struct SpotRowView: View {
                 case .app(let a): AppIcon(icons: icons, id: a.id, size: 34)
                 case .file(let f): Image(nsImage: f.icon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .setting(let h): Image(nsImage: SettingsIndex.shared.icon(h)).resizable().interpolation(.high).frame(width: 36, height: 36)
-                case .calc, .convert: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .calc, .convert, .rateStatus: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .site: Image(systemName: "link").font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .command(let c): Image(systemName: c.symbol).font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
@@ -971,7 +971,8 @@ struct SpotRowView: View {
     private var title: String {
         switch row {
         case .calc(let c): return "= " + c.display
-        case .convert(let c): return "= " + c.display
+        case .convert(let c): return (c.isCurrency ? "≈ " : "= ") + c.display
+        case .rateStatus(let message): return message
         case .site(_, let typed): return typed
         case .command(let c): return c.title
         case .app(let a): return a.name
@@ -988,6 +989,7 @@ struct SpotRowView: View {
         switch row {
         case .calc(let c): return c.expr
         case .convert(let c): return c.input
+        case .rateStatus: return nil
         case .site:
             let b = WebSearch.current.browserName
             return b.isEmpty ? L("打开这个网站", "Open this website", "Abrir este sitio web", "فتح هذا الموقع")
@@ -1018,6 +1020,7 @@ struct SpotRowView: View {
     }
     private var hint: String {
         switch row {
+        case .rateStatus: return ""
         case .calc: return L("↩ 拷贝结果", "↩ Copy Result", "↩ Copiar resultado", "↩ نسخ النتيجة")
         case .convert: return L("↩ 拷贝数字   ⌘↩ 连单位拷贝", "↩ Copy Number   ⌘↩ Copy with Unit", "↩ Copiar número   ⌘↩ Copiar con unidad", "↩ نسخ الرقم   \u{2066}⌘↩\u{2069} نسخ مع الوحدة")
         case .site: return L("↩ 打开   ⌘↩ 拷贝网址", "↩ Open   ⌘↩ Copy Address", "↩ Abrir   ⌘↩ Copiar dirección", "↩ فتح   \u{2066}⌘↩\u{2069} نسخ العنوان")

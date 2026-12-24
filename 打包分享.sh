@@ -25,6 +25,7 @@ echo "🔨 正在编译 $NAME $VER（Apple 芯片，大约半分钟）……"
 xcrun clang -O -c -target arm64-apple-macos26.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$WORK/SiriGlass.o"   # Siri AI 的系统玻璃配方
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -sdk "$(xcrun --show-sdk-path)" \
     -import-objc-header Sources/SiriGlass.h Sources/*.swift "$WORK/SiriGlass.o" -o "$OUT/Contents/MacOS/QiDongTai"
+bash Sources/Rates/build.sh "$WORK/rates" "$OUT/Contents/MacOS/FetchRates"
 cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
 cp Info.plist "$OUT/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Delete :NSDocumentsFolderUsageDescription" "$OUT/Contents/Info.plist" 2>/dev/null || true   # 别人的版本不碰文稿文件夹
@@ -46,6 +47,7 @@ if [ -f "$KC" ] && security unlock-keychain -p qidongtai "$KC" 2>/dev/null; then
     trap 'security list-keychains -d user -s $OLDKC' EXIT   # 中途出错也把钥匙串列表改回去
     SIGN="QiDongTai Local Signing"
 fi
+codesign --force --sign "$SIGN" -i com.py.qidongtai.rates "$OUT/Contents/MacOS/FetchRates"
 codesign --force --sign "$SIGN" -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认"
 for n in "Restore Defaults" "Restablecer" "استعادة الضبط"; do ln -f "$OUT/Contents/MacOS/恢复默认" "$OUT/Contents/MacOS/$n"; done   # 守护进程跟着系统语言起名：同一个文件（硬链接），签好名再链
 codesign --force --sign "$SIGN" "$OUT"
@@ -178,7 +180,7 @@ else
 fi
 # 只放源代码和说明；排列、设置、日志、签名证书这些个人文件不上传
 find "$SRC" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
-cp -R Sources preview Info.plist AppIcon.icns icon.png wechat.png make_icon.swift README.md LICENSE 编译安装.sh 打包分享.sh "$SRC/"
+cp -R Sources Tests preview Info.plist AppIcon.icns icon.png wechat.png make_icon.swift README.md LICENSE 编译安装.sh 打包分享.sh "$SRC/"
 printf '.DS_Store\nDownloads/\n.layout.json\n.settings.json\n.search_memory.json\n.askai.json\n.signing/\n*.zip\n*.dmg\n' > "$SRC/.gitignore"
 cd "$SRC"
 git add -A
