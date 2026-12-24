@@ -20,6 +20,7 @@ if xcrun --find swiftc >/dev/null 2>&1; then
     xcrun clang -O -c -target arm64-apple-macos26.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$BUILD/SiriGlass.o"
     xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -sdk "$(xcrun --show-sdk-path)" "${FLAGS[@]}" \
         -import-objc-header Sources/SiriGlass.h Sources/*.swift "$BUILD/SiriGlass.o" -o "$OUT/Contents/MacOS/QiDongTai"
+    bash Sources/Rates/build.sh "$BUILD/rates" "$OUT/Contents/MacOS/FetchRates"
     cp "$OUT/Contents/MacOS/QiDongTai" "$OUT/Contents/MacOS/恢复默认"   # 守护进程：同一个程序换个名字，活动监视器里好分辨
     cp Info.plist "$OUT/Contents/Info.plist"
     cp AppIcon.icns "$OUT/Contents/Resources/AppIcon.icns"
@@ -36,11 +37,13 @@ if xcrun --find swiftc >/dev/null 2>&1; then
     if [ -f "$KC" ] && security unlock-keychain -p qidongtai "$KC" 2>/dev/null; then
         OLDKC=$(security list-keychains -d user | tr -d '"' | xargs)
         security list-keychains -d user -s $OLDKC "$KC"
+        codesign --force --sign "QiDongTai Local Signing" -i com.py.qidongtai.rates "$OUT/Contents/MacOS/FetchRates" 2>/dev/null || codesign --force --sign - -i com.py.qidongtai.rates "$OUT/Contents/MacOS/FetchRates"
         codesign --force --sign "QiDongTai Local Signing" -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认" 2>/dev/null || codesign --force --sign - -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认"
         for n in "Restore Defaults" "Restablecer" "استعادة الضبط"; do ln -f "$OUT/Contents/MacOS/恢复默认" "$OUT/Contents/MacOS/$n"; done   # 守护进程跟着系统语言起名：同一个文件（硬链接），签好名再链
         codesign --force --sign "QiDongTai Local Signing" "$OUT" 2>/dev/null || codesign --force --sign - "$OUT"
         security list-keychains -d user -s $OLDKC
     else
+        codesign --force --sign - -i com.py.qidongtai.rates "$OUT/Contents/MacOS/FetchRates"
         codesign --force --sign - -i com.py.qidongtai.guard "$OUT/Contents/MacOS/恢复默认"
         for n in "Restore Defaults" "Restablecer" "استعادة الضبط"; do ln -f "$OUT/Contents/MacOS/恢复默认" "$OUT/Contents/MacOS/$n"; done   # 守护进程跟着系统语言起名：同一个文件（硬链接），签好名再链
         codesign --force --sign - "$OUT"
