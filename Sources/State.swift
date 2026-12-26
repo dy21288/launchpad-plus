@@ -206,6 +206,7 @@ enum FileOpen {
 enum SpotRow: Identifiable {
     case calc(CalcHit)
     case convert(ConvertHit)   // 单位换算
+    case fx(FxHit)             // 货币换算
     case site(URL, String)     // 打的是网址：直接打开（网址、打的原样）
     case app(AppInfo)
     case command(SysCommand)   // 系统命令：锁屏、睡眠……
@@ -220,6 +221,7 @@ enum SpotRow: Identifiable {
         switch self {
         case .calc: return "c:"
         case .convert(let c): return "v:" + c.id
+        case .fx(let h): return "m:" + h.id
         case .site(let u, _): return "u:" + u.absoluteString
         case .app(let a): return "a:" + a.id
         case .command(let c): return "k:" + c.id
@@ -676,6 +678,7 @@ final class LauncherState: ObservableObject {
     private var fileHitsFor = "", contentHitsFor = ""
     @Published var calcHit: CalcHit?
     @Published var convertHits: [ConvertHit] = []
+    @Published var fxHits: [FxHit] = []
     @Published var siteHit: URL?
     @Published var commandHits: [SysCommand] = []
     @Published var topRow: SpotRow?             // 最佳匹配：这几个字以前常选的那一条，放最上面
@@ -734,6 +737,8 @@ final class LauncherState: ObservableObject {
     // MARK: 启动
 
     func bootstrap() {
+        Fx.warm()
+        FxRates.shared.onUpdate = { [weak self] in self?.fxArrived() }
         let list = AppScanner.scan()
         let old = LayoutStore.load()
         if old == nil, FileManager.default.fileExists(atPath: Store.layoutURL.path) {
@@ -786,11 +791,36 @@ final class LauncherState: ObservableObject {
         }
     }
 
+    private var lastScan: Int?   // 上一次扫描结果的指纹（每个 App 的路径、名字、改动时间……全算在内）
     func rescan() {
         DispatchQueue.global(qos: .userInitiated).async {
             let list = AppScanner.scan()
-            DispatchQueue.main.async { self.applyScan(list) }
+            let sig = list.hashValue
+            DispatchQueue.main.async {
+                // 和上次一样（没装、没卸、没更新）：排列不用整个再算一遍、图标也不用跟着重画。
+                // 每次打开启动台都扫一次，结果正好在打开的半路上回来，App 多的电脑上要占主线程几十毫秒，会顿一下
+                if sig == self.lastScan, self.draggingID == nil, !self.landing {
+                    self.dropOpenedMarks()
+                    self.loadIcons(list)
+                    return
+                }
+                self.lastScan = sig
+                self.applyScan(list)
+            }
         }
+    }
+
+    /// 蓝点：正开着的（已经在别处打开过了）去掉
+    private func dropOpenedMarks() {
+        guard !fresh.isEmpty else { return }
+        let open = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path })
+        let kept = fresh.filter { !open.contains($0) && !open.contains(($0 as NSString).resolvingSymlinksInPath) }
+        if kept != fresh { fresh = kept; save() }
+    }
+
+    /// 图标按现在最大的屏幕取（换了更大的屏幕才重取，没变什么都不做）
+    private func loadIcons(_ list: [AppInfo]) {
+        icons.load(list, need: geo.iconSize * 1.15 * (NSScreen.screens.map(\.backingScaleFactor).max() ?? 2))
     }
 
     /// 用最新扫描结果更新排列：不见的记下位置，新装的放回原位或放到最后
@@ -873,7 +903,7 @@ final class LauncherState: ObservableObject {
             if findFolder(fid) == nil { closeFolder() }
             else if folderPage >= folderGeo.pages { folderPage = max(0, folderGeo.pages - 1) }   // 里面少了、页数变少：退到最后一页，不然面板是空的
         }
-        icons.load(list, need: geo.iconSize * 1.15 * (NSScreen.screens.map(\.backingScaleFactor).max() ?? 2))
+        loadIcons(list)
         if searching { updateResults() }
     }
 
@@ -1008,15 +1038,15 @@ final class LauncherState: ObservableObject {
     func refreshBadges() {
         guard !badgeBusy else { return }
         badgeBusy = true
-        var byBundle: [String: [String]] = [:]
-        for a in apps.values { if let b = a.bundleID { byBundle[b, default: []].append(a.id) } }
-        let ids = Set(apps.keys)
+        let all = apps
         Self.badgeQueue.async { [weak self] in
+            var byBundle: [String: [String]] = [:]
+            for a in all.values { if let b = a.bundleID { byBundle[b, default: []].append(a.id) } }
             var out: [String: String] = [:]
             Badges.reloadNotificationPrefs()
             for ra in NSWorkspace.shared.runningApplications where ra.activationPolicy == .regular {
                 guard let label = Badges.label(for: ra) else { continue }
-                if let p = ra.bundleURL?.path, ids.contains(p) { out[p] = label }
+                if let p = ra.bundleURL?.path, all[p] != nil { out[p] = label }
                 else if let b = ra.bundleIdentifier { for id in byBundle[b] ?? [] { out[id] = label } }
             }
             DispatchQueue.main.async {
@@ -2114,6 +2144,7 @@ final class LauncherState: ObservableObject {
         fileHits = []
         calcHit = nil
         convertHits = []
+        fxHits = []
         siteHit = nil
         commandHits = []
         topRow = nil
@@ -2135,7 +2166,7 @@ final class LauncherState: ObservableObject {
 
     // MARK: ⌘空格 搜索
 
-    /// 下拉列表的位置：最佳匹配、计算器、换算、网站、应用程序、系统命令、快捷指令、系统设置、联系人、词典、备忘录、信息、日历、提醒事项、Safari、网页、文件与文件夹；
+    /// 下拉列表的位置：最佳匹配、计算器、换算、网站、应用程序、货币换算、系统命令、快捷指令、系统设置、联系人、词典、备忘录、信息、日历、提醒事项、Safari、网页、文件与文件夹；
     /// 「在网上搜索」放在文件上面（文件多又杂，放最底下要翻过一长串才到）；「问 AI」紧挨着它，谁在上面看设置 → 搜索 里「排在前面」；
     /// 最佳匹配是这几个字以前常选的那一条（App、系统设置、系统命令），放最上面，回车就是它；它原来那组里不再重复出现；
     /// 屏幕放不下时先把 App 内容每类减到 2 条、应用程序减到 5 个，再减到 1 条、3 个，最后从下往上去掉几类；剩下的地方都给文件
@@ -2158,6 +2189,7 @@ final class LauncherState: ObservableObject {
         let best = topRow.map { [$0] } ?? []
         let calc = calcHit.map { [SpotRow.calc($0)] } ?? []
         let conv = convertHits.map { SpotRow.convert($0) }
+        let fx = fxHits.map { SpotRow.fx($0) }
         let site = siteHit.map { [SpotRow.site($0, q)] } ?? []
         var apps = Array(results.lazy.filter { "a:" + $0.id != topID }.prefix(8)).map { SpotRow.app($0) }
         let cmds = commandHits.map { SpotRow.command($0) }.filter { $0.id != topID }
@@ -2178,6 +2210,7 @@ final class LauncherState: ObservableObject {
             (L("换算", "Conversion", "Conversión", "التحويل"), conv, false),
             (L("网站", "Website", "Sitio web", "موقع ويب"), site, false),
             (appsTitle, apps, false),
+            (L("货币换算", "Currency", "Divisas", "العملات"), fx, false),   // 排在 App 后面：打 12306 这类数字开 App 不受影响
             (SpotKind.commands.title, cmds, false),
             (SpotKind.shortcuts.title, rows(.shortcuts), true),
             (L("系统设置", "System Settings", "Ajustes del Sistema", "إعدادات النظام"), sets, false),
@@ -2423,8 +2456,9 @@ final class LauncherState: ObservableObject {
 
     /// 本机能用来问的：装了的常见 AI App，设置里自己挑的那个也算。扫「应用程序」要几十毫秒，放后台
     func refreshAskChoices() {
-        let cur = AskApp.current
+        let id = AppSettings.shared.data.askApp   // 设置里挑的那个：找它在哪、叫什么要问系统、读文件，放后台（每次打开启动台都走这里）
         DispatchQueue.global(qos: .userInitiated).async {
+            let cur = AskApp.find(id)
             let found = AskApp.installed()
             var apps = found
             if let cur, !apps.contains(where: { $0.id == cur.id }) { apps.append(cur) }
@@ -2535,7 +2569,7 @@ final class LauncherState: ObservableObject {
         let rows = spotLayout.rows
         guard rows.indices.contains(spotSelected) else { return false }
         switch rows[spotSelected].0 {
-        case .file, .app, .calc, .convert, .site: return true
+        case .file, .app, .calc, .convert, .fx, .site: return true
         default: return false
         }
     }
@@ -2551,6 +2585,7 @@ final class LauncherState: ObservableObject {
         case .app(let a): pb.clearContents(); pb.writeObjects([a.url as NSURL])
         case .calc(let c): pb.clearContents(); pb.setString(c.plain, forType: .string)
         case .convert(let c): pb.clearContents(); pb.setString(c.plain, forType: .string)
+        case .fx(let h): pb.clearContents(); pb.setString(h.plain, forType: .string)
         case .site(let u, _): pb.clearContents(); pb.setString(u.absoluteString, forType: .string)
         default: return
         }
@@ -2590,6 +2625,11 @@ final class LauncherState: ObservableObject {
             // ↩ 只拷数字，⌘↩ 连单位一起拷
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(reveal ? c.withUnit : c.plain, forType: .string)
+            host?.hide(.dismiss)
+        case .fx(let h):
+            // 和单位换算一样：↩ 只拷数字，⌘↩ 连货币代号一起拷
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(reveal ? h.withUnit : h.plain, forType: .string)
             host?.hide(.dismiss)
         case .site(let u, _):
             if reveal {
@@ -2705,6 +2745,7 @@ final class LauncherState: ObservableObject {
         let raw = query.trimmingCharacters(in: .whitespaces)
         calcHit = !q.isEmpty && SpotKind.calc.isOn ? Calc.evaluate(raw) : nil
         convertHits = !q.isEmpty && SpotKind.calc.isOn && calcHit == nil ? Convert.evaluate(raw) : []
+        fxHits = fxNow(raw)
         siteHit = !q.isEmpty && SpotKind.web.isOn ? SiteLink.detect(raw) : nil
         // 系统设置、系统命令：以前常选的排前面
         let mw = memo
@@ -2733,6 +2774,17 @@ final class LauncherState: ObservableObject {
         }
         defineWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: w)
+    }
+
+    /// 货币换算：是算式（带了 + -）、是单位换算的时候不出
+    private func fxNow(_ raw: String) -> [FxHit] {
+        !raw.isEmpty && SpotKind.calc.isOn && calcHit == nil && convertHits.isEmpty ? Fx.evaluate(raw) : []
+    }
+
+    /// 汇率刚取到（第一次用、隔了几小时）：列着的换算跟着出来、重算
+    func fxArrived() {
+        let hits = fxNow(query.trimmingCharacters(in: .whitespaces))
+        if hits != fxHits { keepingSpotRow { fxHits = hits } }
     }
 
     /// App 内容：停一下再搜（打字很快时不白查），搜完一次交回来

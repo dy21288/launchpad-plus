@@ -569,6 +569,6 @@ enum AppTags {
             if !p.full.isEmpty { py.insert(p.full) }
             if p.initials.count >= 2 { py.insert(p.initials) }
         }
-        return (Array(words), Array(py))
+        return (words.sorted(), py.sorted())   // 排好序：同一个 App 每次扫出来的要一模一样，才看得出「和上次一样」
     }
 }

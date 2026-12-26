@@ -1,4 +1,4 @@
-// ⌘空格 搜索里 App 以外的内容：系统设置、系统命令、计算器和单位换算、网址、词典、按种类分的文件、记住常选的、打错字容错，以及设置里「搜索」那一页（苹果自带 App 的内容在 Content.swift）
+// ⌘空格 搜索里 App 以外的内容：系统设置、系统命令、计算器、单位和货币换算、网址、词典、按种类分的文件、记住常选的、打错字容错，以及设置里「搜索」那一页（苹果自带 App 的内容在 Content.swift）
 import AppKit
 import SwiftUI
 import CoreServices
@@ -36,7 +36,7 @@ enum SpotKind: String, CaseIterable, Identifiable {
         switch self {
         case .settings: return L("设置页和里面的选项，比如「蓝牙」「触控板」「不活跃时关闭显示器」", "Settings pages and the options inside them, like “Bluetooth” or “Turn display off when inactive”", "Páginas de ajustes y sus opciones, como “Bluetooth” o “Apagar la pantalla en inactividad”", "صفحات الإعدادات والخيارات داخلها، مثل «Bluetooth» أو «إيقاف الشاشة عند عدم النشاط»")
         case .commands: return L("打「锁屏」「关机」「清空废纸篓」「深色模式」这类回车就执行，打「退出 微信」退出 App；关机这类会先问", "Type “Lock Screen”, “Shut Down”, “Empty Trash”, “Dark Mode” and the like, then Return; type “Quit Safari” to quit an app. Shut Down and the like ask first", "Escribe “Bloquear pantalla”, “Apagar”, “Vaciar Papelera”, “Modo oscuro” y similares, y pulsa Retorno; escribe “Cerrar Safari” para salir de una app. Apagar y similares preguntan antes", "اكتب «قفل الشاشة» أو «إيقاف التشغيل» أو «إفراغ سلة المهملات» أو «الوضع الداكن» وما شابه ثم اضغط زر الرجوع؛ واكتب «إنهاء Safari» لإنهاء تطبيق. إيقاف التشغيل وما شابه تسأل أولًا")
-        case .calc: return L("算式直接出结果（12*3+5、15%），也能换算单位（5km、100斤、30°C）", "Type a sum to see the answer, like 12*3+5 or 15%. Also converts units, like 5km or 30°C", "Escribe una operación para ver el resultado, como 12*3+5 o 15%. También convierte unidades, como 5km o 30°C", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو 15%. ويحوّل الوحدات أيضًا، مثل 5km أو 30°C")
+        case .calc: return L("算式直接出结果（12*3+5、15%），也能换算单位（5km、100斤、30°C）和货币（100usd、光打 100）", "Type a sum to see the answer, like 12*3+5 or 15%. Also converts units, like 5km or 30°C, and currencies, like 100usd or just 100", "Escribe una operación para ver el resultado, como 12*3+5 o 15%. También convierte unidades, como 5km o 30°C, y monedas, como 100usd o solo 100", "اكتب عملية حسابية لترى النتيجة، مثل 12*3+5 أو 15%. ويحوّل الوحدات أيضًا مثل 5km أو 30°C، والعملات مثل \u{2066}100usd\u{2069} أو 100 فقط")
         case .dict: return L("输入一个词，显示词典里的解释", "Type a word to see its definition", "Escribe una palabra para ver su definición", "اكتب كلمة لترى معناها")
         case .local: return L("电脑里的文件和文件夹（系统资料库、隐藏文件、缓存这些不算）", "Files and folders on this Mac (not system library, hidden or cache files)", "Archivos y carpetas de este Mac (sin bibliotecas del sistema, archivos ocultos ni cachés)", "الملفات والمجلدات على هذا الـ Mac (دون مكتبات النظام أو الملفات المخفية أو ملفات التخزين المؤقت)")
         case .cloud: return L("iCloud 云盘里的文件和文件夹", "Files and folders in iCloud Drive", "Archivos y carpetas de iCloud Drive", "الملفات والمجلدات في iCloud Drive")
@@ -320,7 +320,7 @@ enum Convert {
         return d
     }()
     /// 「换成什么」的说法：5km to mi、5公里是多少英里、5 km a millas、5 كم إلى ميل
-    private static let seps = [" to ", " into ", " in ", " a ", " en ", " إلى ", "→", "->", "=", "换算成", "换算为", "转换成", "转换为", "换成", "转成", "转为",
+    static let seps = [" to ", " into ", " in ", " a ", " en ", " إلى ", "→", "->", "=", "换算成", "换算为", "转换成", "转换为", "换成", "转成", "转为",
                                "等于多少", "等于", "是多少", "合多少", "多少", "转"].map(searchFold)
     private static let tails = ["等于多少", "是多少", "多少", "呢", "?", "=", "。"].map(searchFold)
 
@@ -340,7 +340,7 @@ enum Convert {
         return targets.prefix(3).compactMap { hit(q, $0) }
     }
 
-    private static func trimTail(_ s: String) -> String {
+    static func trimTail(_ s: String) -> String {
         var t = s.trimmingCharacters(in: .whitespaces)
         var changed = true
         while changed {
@@ -354,7 +354,7 @@ enum Convert {
     }
 
     /// 阿拉伯数字（٣٫٥）换成普通数字
-    private static func arabicDigits(_ s: String) -> String {
+    static func arabicDigits(_ s: String) -> String {
         String(s.map { ch -> Character in
             guard let v = ch.unicodeScalars.first?.value, ch.unicodeScalars.count == 1 else { return ch }
             if (0x0660...0x0669).contains(v) { return Character(UnicodeScalar(v - 0x0660 + 0x30)!) }
@@ -386,6 +386,383 @@ enum Convert {
         let v = (base - t.offset) / t.factor
         guard v.isFinite else { return nil }
         return ConvertHit(id: t.id, input: Calc.format(q.value, grouping: true) + " " + q.unit.label, value: v, unit: t.label)
+    }
+}
+
+// MARK: - 货币换算：100usd、cny 100、$100、100美元是多少泰铢；光打一个数（100）= 本币换成常用货币（2026-12-26 我要的）
+
+struct FxHit: Equatable, Identifiable {
+    let id: String       // 换成的货币（THB）
+    let input: String    // 「100 人民币」
+    let value: Double
+    let day: String      // 汇率是哪天的（12月25日）
+    var display: String { Fx.format(value, id, grouping: true) + " " + Fx.short(id) }
+    var plain: String { Fx.format(value, id, grouping: false) }
+    var withUnit: String { plain + " " + id }
+    var note: String {
+        L("\(input) · \(day)汇率", "\(input) · \(day) rate", "\(input) · cambio del \(day)", "\u{2066}\(input)\u{2069} · سعر \(day)")
+    }
+}
+
+enum Fx {
+    /// 数字币只认这几种（汇率数据里有；系统没有它们的名字，直接写代号）
+    static let coins = ["USDT", "USDC", "BTC", "ETH", "BNB", "SOL", "XRP", "DOGE", "TRX"]
+    /// 能换的：系统认识的现行货币，加上面几种数字币
+    static let codes: [String] = Locale.commonISOCurrencyCodes + coins
+    static let codeSet = Set(codes)
+    /// 设置的菜单里排在前面的
+    static let common = ["USD", "EUR", "CNY", "JPY", "GBP", "HKD", "TWD", "KRW", "THB", "SGD", "MYR", "VND", "AUD", "CAD", "CHF", "INR", "RUB", "MXN", "BRL", "AED", "SAR", "USDT"]
+    static let maxFavs = 5
+
+    /// 这台电脑所在地区的货币
+    static let regionCode: String = {
+        let c = Locale.current.currency?.identifier ?? "USD"
+        return codeSet.contains(c) ? c : "USD"
+    }()
+    /// 本币：设置里挑的；没挑过用系统地区的货币
+    static var home: String {
+        let h = AppSettings.shared.data.fxHome
+        return codeSet.contains(h) ? h : regionCode
+    }
+    /// 常用货币：设置里挑的；没挑过就是这几种里不是本币的前三种
+    static var favs: [String] {
+        let h = home
+        if let f = AppSettings.shared.data.fxFavs { return Array(f.filter { codeSet.contains($0) && $0 != h }.prefix(maxFavs)) }
+        return Array(["USD", "EUR", "CNY", "JPY", "GBP"].filter { $0 != h }.prefix(3))
+    }
+
+    private static let nameLocale = Locale(identifier: Lang.zh ? "zh_CN" : Lang.code)
+    /// 货币的名字照系统的叫法（人民币 / Chinese Yuan）；数字币写代号
+    static func name(_ code: String) -> String {
+        guard !coins.contains(code), let n = nameLocale.localizedString(forCurrencyCode: code) else { return code }
+        return n.prefix(1).uppercased() + n.dropFirst()
+    }
+    /// 结果里数字后面写的：中文写名字（泰铢），别的语言写代号（THB）
+    static func short(_ code: String) -> String { Lang.zh ? name(code) : code }
+    /// 设置的菜单里写的：人民币 CNY
+    static func label(_ code: String) -> String { coins.contains(code) ? code : name(code) + " " + code }
+
+    /// 每种货币平常写几位小数（日元 0 位、美元 2 位），照系统的
+    private static let fracs: [String: Int] = {
+        var d: [String: Int] = [:]
+        let f = NumberFormatter()
+        f.numberStyle = .currency
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for c in Locale.commonISOCurrencyCodes { f.currencyCode = c; d[c] = f.maximumFractionDigits }
+        return d
+    }()
+
+    /// 一块钱以上按那种货币平常的小数位写（485.20、2,187）；不到一块的、数字币，写 4～8 位有效数字
+    static func format(_ v: Double, _ code: String, grouping: Bool) -> String {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = grouping
+        f.decimalSeparator = Calc.commaDecimal ? "," : "."
+        f.groupingSeparator = Calc.commaDecimal ? "." : ","
+        let stable = code == "USDT" || code == "USDC"
+        if abs(v) >= 1, stable || !coins.contains(code) {
+            let n = stable ? 2 : (fracs[code] ?? 2)
+            f.minimumFractionDigits = n
+            f.maximumFractionDigits = n
+        } else {
+            f.usesSignificantDigits = true
+            f.maximumSignificantDigits = abs(v) >= 1 ? 8 : 4
+        }
+        return f.string(from: NSNumber(value: v)) ?? String(v)
+    }
+
+    /// 平常的叫法和符号（系统里的正式名字、代号另外自动加）。一个叫法对上好几种时（$、元、比索）：先认本币，再认常用货币，最后认这里排在最前面的
+    private static let slang: [(String, [String])] = {
+        let yuan: (String, [String]) = ("CNY", ["¥", "cn¥", "rmb", "元", "块", "块钱", "圆", "yuan", "renminbi", "يوان"])
+        let yen: (String, [String]) = ("JPY", ["¥", "jp¥", "円", "日币", "日圆", "yen", "yenes", "ين"])
+        var list: [(String, [String])] = [
+            ("USD", ["$", "us$", "美金", "美刀", "刀", "dollar", "dollars", "bucks", "dólar", "dólares", "دولار"]),
+            ("EUR", ["€", "欧", "euro", "euros", "يورو"]),
+            ("GBP", ["£", "镑", "quid", "sterling", "libra esterlina", "libras esterlinas", "جنيه استرليني"]),
+            ("THB", ["฿", "铢", "泰币", "baht", "bath", "บาท", "بات"]),
+            ("HKD", ["hk$", "港币", "港纸", "$", "元", "块", "dollar", "dollars"]),
+            ("TWD", ["nt$", "ntd", "台币", "台幣", "新台币", "$", "元", "块", "dollar", "dollars"]),
+            ("MOP", ["mop$", "澳门币", "葡币", "元", "块"]),
+            ("KRW", ["₩", "韩币", "韩圆", "won", "وون"]),
+            ("SGD", ["s$", "新币", "新元", "坡币", "$", "dollar", "dollars", "dólar", "dólares"]),
+            ("AUD", ["a$", "au$", "澳币", "澳元", "$", "dollar", "dollars", "dólar", "dólares"]),
+            ("CAD", ["c$", "ca$", "加币", "加元", "$", "dollar", "dollars", "dólar", "dólares"]),
+            ("NZD", ["nz$", "纽币", "纽元", "$", "dollar", "dollars"]),
+            ("MYR", ["rm", "马币", "令吉", "林吉特", "ringgit"]),
+            ("VND", ["₫", "盾", "dong", "đồng"]),
+            ("IDR", ["rp", "印尼盾", "盾", "rupiah", "rupia", "rupias"]),
+            ("MXN", ["mx$", "比索", "披索", "peso", "pesos", "$"]),
+            ("PHP", ["₱", "菲律宾比索", "比索", "披索", "peso", "pesos"]),
+            ("INR", ["₹", "卢比", "rupee", "rupees", "rupia", "rupias", "روبية"]),
+            ("PKR", ["卢比", "rupee", "rupees", "روبية"]),
+            ("RUB", ["₽", "卢布", "ruble", "rubles", "rouble", "roubles", "rublo", "rublos", "روبل"]),
+            ("CHF", ["瑞郎", "法郎", "franc", "francs", "franco", "francos", "فرنك"]),
+            ("ARS", ["比索", "peso", "pesos", "$"]),
+            ("CLP", ["比索", "peso", "pesos", "$"]),
+            ("COP", ["比索", "peso", "pesos", "$"]),
+            ("UYU", ["比索", "peso", "pesos", "$"]),
+            ("DOP", ["比索", "peso", "pesos"]),
+            ("PEN", ["s/", "索尔", "sol", "soles"]),
+            ("BRL", ["r$", "雷亚尔", "real", "reais", "reales"]),
+            ("AED", ["迪拉姆", "dirham", "dirhams", "dírham", "درهم"]),
+            ("MAD", ["迪拉姆", "dirham", "dirhams", "dírham", "درهم"]),
+            ("SAR", ["里亚尔", "riyal", "riyals", "rial", "ريال"]),
+            ("QAR", ["里亚尔", "riyal", "riyals", "rial", "ريال"]),
+            ("OMR", ["里亚尔", "rial", "ريال"]),
+            ("EGP", ["e£", "埃镑", "جنيه"]),
+            ("KWD", ["第纳尔", "dinar", "dinars", "دينار"]),
+            ("BHD", ["第纳尔", "dinar", "dinars", "دينار"]),
+            ("JOD", ["第纳尔", "dinar", "dinars", "دينار"]),
+            ("IQD", ["第纳尔", "dinar", "dinars", "دينار"]),
+            ("TRY", ["₺", "里拉", "lira", "liras", "ليرة"]),
+            ("ILS", ["₪", "谢克尔", "shekel", "shekels"]),
+            ("SEK", ["kr", "克朗", "krona", "kronor", "corona", "coronas"]),
+            ("NOK", ["kr", "克朗", "krone", "kroner", "corona", "coronas"]),
+            ("DKK", ["kr", "克朗", "krone", "kroner", "corona", "coronas"]),
+            ("PLN", ["zł", "兹罗提", "zloty", "zlotys"]),
+            ("ZAR", ["兰特", "rand"]),
+            ("UAH", ["₴", "格里夫纳"]),
+            ("NGN", ["₦", "奈拉", "naira"]),
+            ("USDT", ["u", "泰达币", "tether"]),
+            ("BTC", ["₿", "比特币", "大饼", "bitcoin", "bitcoins", "بيتكوين"]),
+            ("ETH", ["以太坊", "以太币", "ethereum", "ether", "إيثيريوم"]),
+            ("DOGE", ["狗狗币", "dogecoin"]),
+        ]
+        list.insert(contentsOf: Lang.zh ? [yuan, yen] : [yen, yuan], at: 1)   // ¥：中文里先当人民币，别的语言先当日元
+        return list
+    }()
+
+    /// 打哪些字算哪种货币
+    private static let table: [String: [String]] = {
+        var d: [String: [String]] = [:]
+        func add(_ name: String, _ code: String) {
+            let f = searchFold(name).trimmingCharacters(in: .whitespaces)
+            guard !f.isEmpty else { return }
+            for k in Set([f, f.replacingOccurrences(of: " ", with: "")]) where !(d[k] ?? []).contains(code) { d[k, default: []].append(code) }
+        }
+        for (code, names) in slang { for n in names { add(n, code) } }
+        let en = Locale(identifier: "en_US")
+        let others = ["zh_CN", "zh_TW", "es_ES", "ar_SA"].map { Locale(identifier: $0) }
+        for c in codes {
+            add(c, c)
+            guard !coins.contains(c) else { continue }
+            if let n = en.localizedString(forCurrencyCode: c) { add(n, c); add(n + "s", c) }
+            for l in others { if let n = l.localizedString(forCurrencyCode: c) { add(n, c) } }
+        }
+        return d
+    }()
+
+    /// 上面两张表第一次用要十来毫秒：一打开就在后台备好，打字时不等
+    static func warm() {
+        DispatchQueue.global(qos: .utility).async { _ = table; _ = fracs }
+    }
+
+    private static func code(_ name: String) -> String? {
+        let t = name.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, let list = table[t] ?? table[t.replacingOccurrences(of: " ", with: "")] else { return nil }
+        if list.count == 1 { return list[0] }
+        let h = home
+        if list.contains(h) { return h }
+        return favs.first { list.contains($0) } ?? list[0]
+    }
+
+    struct Ask: Equatable {
+        let amount: Double
+        let from: String?   // 没写哪种货币（光一个数）= 本币
+        let to: String?     // 没说换成什么 = 本币和常用货币
+    }
+
+    /// 「100」「100usd」「usd 100」「$100」「5万日元」「100 usd to thb」「100美元是多少泰铢」「100 usd thb」
+    static func parse(_ raw: String) -> Ask? {
+        var s = Convert.arabicDigits(searchFold(raw)).trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, s.count <= 60, s.contains(where: { $0.isASCII && $0.isNumber }) else { return nil }
+        if s.hasSuffix("多少钱") { s.removeLast() }
+        s = Convert.trimTail(s)
+        for sep in Convert.seps {
+            guard let r = s.range(of: sep) else { continue }
+            guard let to = code(Convert.trimTail(String(s[r.upperBound...]))), let m = money(String(s[..<r.lowerBound])), m.from != to else { continue }
+            return Ask(amount: m.amount, from: m.from, to: to)
+        }
+        if let m = money(s) { return Ask(amount: m.amount, from: m.from, to: nil) }
+        // 数和货币后面再跟一种货币：100 usd thb
+        if let sp = s.lastIndex(of: " "), let to = code(String(s[s.index(after: sp)...])),
+           let m = money(String(s[..<sp])), let from = m.from, from != to {
+            return Ask(amount: m.amount, from: from, to: to)
+        }
+        return nil
+    }
+
+    private static let numFirst = try! NSRegularExpression(pattern: #"^(\d[\d,.]*|\.\d+)\s*(.*)$"#)
+    private static let nameFirst = try! NSRegularExpression(pattern: #"^(\D+?)\s*(\d[\d,.]*|\.\d+)\s*(\D*)$"#)
+    /// 数后面的「万、亿、千、k、w」
+    private static let scales: [(String, Double)] = [("万", 1e4), ("亿", 1e8), ("千", 1e3), ("k", 1e3), ("w", 1e4)]
+
+    /// 「100」「100usd」「usd 100」「5万日元」→ 多少、哪种货币（光一个数就是 nil）
+    private static func money(_ text: String) -> (amount: Double, from: String?)? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        let ns = t as NSString, all = NSRange(location: 0, length: ns.length)
+        var num = "", rest = "", lead = ""
+        if let m = numFirst.firstMatch(in: t, range: all) {
+            num = ns.substring(with: m.range(at: 1)); rest = ns.substring(with: m.range(at: 2))
+        } else if let m = nameFirst.firstMatch(in: t, range: all) {
+            lead = ns.substring(with: m.range(at: 1)); num = ns.substring(with: m.range(at: 2)); rest = ns.substring(with: m.range(at: 3))
+        } else { return nil }
+        // 0 开头的整数（007、0086）、太长的数不当成钱
+        let whole = num.prefix { $0.isNumber }
+        guard !(whole.count > 1 && whole.hasPrefix("0")), num.filter(\.isNumber).count <= 15,
+              let v = Double(Calc.normalize(num)), v > 0, v.isFinite else { return nil }
+        rest = rest.trimmingCharacters(in: .whitespaces)
+        // 货币写在前面：后面只能再跟「万」这类
+        if !lead.isEmpty {
+            guard let c = code(lead) else { return nil }
+            if rest.isEmpty { return (v, c) }
+            return scales.first { $0.0 == rest }.map { (v * $0.1, c) }
+        }
+        if rest.isEmpty { return whole.count <= 9 ? (v, nil) : nil }   // 光一个数：十位以上的多半是电话号码，不当成钱
+        if let c = code(rest) { return (v, c) }
+        for (word, times) in scales where rest.hasPrefix(word) {
+            let tail = rest.dropFirst(word.count).trimmingCharacters(in: .whitespaces)
+            if tail.isEmpty { return (v * times, nil) }
+            if let c = code(tail) { return (v * times, c) }
+        }
+        return nil
+    }
+
+    /// 换算结果：说了换成什么就只出那一个；没说就出本币和常用货币（去掉原来那种）。还没有汇率时先空着，取到了自己冒出来
+    static func evaluate(_ raw: String) -> [FxHit] {
+        guard let q = parse(raw) else { return [] }
+        let rates = FxRates.shared
+        rates.need()
+        let from = q.from ?? home
+        guard let a = rates.rate(from) else { return [] }
+        var seen: Set<String> = [from]
+        let targets = (q.to.map { [$0] } ?? [home] + favs).filter { seen.insert($0).inserted }
+        let input = Calc.format(q.amount, grouping: true) + " " + short(from)
+        let day = rates.dayText
+        return targets.compactMap { t in
+            guard let b = rates.rate(t) else { return nil }
+            let v = q.amount / a * b
+            return v.isFinite ? FxHit(id: t, input: input, value: v, day: day) : nil
+        }
+    }
+
+    #if PERSONAL
+    /// 测试用：这些字各认成什么、换出来多少，一行一条
+    static func dump(_ inputs: [String]) -> String {
+        inputs.map { s in
+            let hits = evaluate(s).map { "\($0.display) [\($0.plain)]" }.joined(separator: " | ")
+            return "\(s)  →  \(parse(s).map { "\($0.amount) \($0.from ?? "本币") → \($0.to ?? "常用")" } ?? "不认")  \(hits)"
+        }.joined(separator: "\n") + "\n本币 \(home)，常用 \(favs)，汇率 \(FxRates.shared.day)\n"
+    }
+    #endif
+}
+
+/// 汇率：1 美元换多少别的货币。用公开的免费数据（github.com/fawazahmed0/exchange-api，每天更新一次的中间价，不用注册），
+/// 用到时才联网取、最多 6 小时取一次，记在本机；断网时用上次取到的。只取数据，不发任何东西出去。
+/// 下面几个地址要从中国大陆和别的国家都连得上（换地址前先从两边实测）
+final class FxRates {
+    static let shared = FxRates()
+    private var usd: [String: Double] = [:]   // 代号 → 1 美元换多少
+    private(set) var day = ""                 // 这份汇率是哪天的（2026-12-25）
+    private var got = Date.distantPast        // 什么时候取到的
+    private var asked = Date.distantPast      // 上次去取的时间（没取到也记，免得连着问）
+    private var asking = false
+    private var round = 0                     // 第几轮去取：上一轮晚到的回答不算
+    private var left = 0                      // 这一轮还有几个地址没回话
+    private var best = 0                      // 上次哪个地址先答上来，下次从它问起
+    var onUpdate: (() -> Void)?               // 取到新的了：列着的换算跟着重算
+
+    private static let file = Store.dir.appendingPathComponent(".rates.json")
+    /// 同一份数据的四个地址（第二个是阿里在国内的镜像）：隔 1.5 秒多问一个，谁先答上来用谁
+    private static let urls = ["https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json",
+                               "https://registry.npmmirror.com/@fawazahmed0/currency-api/latest/files/v1/currencies/usd.min.json",
+                               "https://fastly.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/usd.min.json",
+                               "https://latest.currency-api.pages.dev/v1/currencies/usd.min.json"].compactMap { URL(string: $0) }
+
+    private init() {
+        guard let d = try? Data(contentsOf: Self.file), let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let r = Self.read(obj), let t = (obj["got"] as? NSNumber)?.doubleValue else { return }
+        usd = r.usd
+        day = r.day
+        got = Date(timeIntervalSince1970: t)
+        if let v = (obj["via"] as? NSNumber)?.intValue, Self.urls.indices.contains(v) { best = v }
+    }
+
+    func rate(_ code: String) -> Double? { usd[code] }
+
+    /// 「12月25日」
+    var dayText: String {
+        if let c = dayCache, c.day == day { return c.text }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate]
+        let loc = Locale(identifier: Lang.zh ? "zh_CN" : Lang.code == "ar" ? "ar@numbers=latn" : Lang.code)
+        let text = f.date(from: day).map { $0.formatted(.dateTime.month().day().locale(loc)) } ?? day
+        dayCache = (day, text)
+        return text
+    }
+    private var dayCache: (day: String, text: String)?
+
+    /// 没有汇率、或者取了 6 小时以上了：后台去取
+    func need() {
+        guard !asking, -got.timeIntervalSinceNow > 6 * 3600, -asked.timeIntervalSinceNow > 60 else { return }
+        asking = true
+        asked = Date()
+        round += 1
+        let n = Self.urls.count, r = round
+        left = n
+        for k in 0..<n {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 1.5) {
+                guard self.asking, self.round == r else { return }   // 前面的地址已经答上来了：不用再问
+                self.ask((self.best + k) % n, r)
+            }
+        }
+    }
+
+    private func ask(_ i: Int, _ r: Int) {
+        var req = URLRequest(url: Self.urls[i], cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        req.setValue("Launchpad-Plus", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            var found: (day: String, usd: [String: Double])?
+            if (resp as? HTTPURLResponse)?.statusCode == 200, let data, data.count < 1_000_000,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { found = Self.read(obj) }
+            DispatchQueue.main.async {
+                guard self.asking, self.round == r else { return }
+                self.left -= 1
+                if let found, found.day >= self.day {   // 比手上的还旧的不要（有的地址同步得慢）
+                    self.asking = false
+                    self.best = i
+                    self.use(found.day, found.usd)
+                } else if self.left == 0 {
+                    self.asking = false
+                }
+            }
+        }.resume()
+    }
+
+    private func use(_ day: String, _ usd: [String: Double]) {
+        let changed = usd != self.usd
+        self.usd = usd
+        self.day = day
+        got = Date()
+        let keep: [String: Any] = ["date": day, "got": got.timeIntervalSince1970, "via": best, "usd": usd]
+        if let d = try? JSONSerialization.data(withJSONObject: keep) { try? d.write(to: Self.file, options: .atomic) }
+        if changed { onUpdate?() }
+    }
+
+    /// {"date": "2026-12-25", "usd": {"cny": 6.68, …}}：只留认识的货币，数不对的不要；缺了主要货币的整份不要
+    private static func read(_ obj: [String: Any]) -> (day: String, usd: [String: Double])? {
+        guard let day = obj["date"] as? String, day.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil,
+              let raw = obj["usd"] as? [String: Any] else { return nil }
+        var out: [String: Double] = [:]
+        for (k, v) in raw {
+            let code = k.uppercased()
+            guard Fx.codeSet.contains(code), let n = (v as? NSNumber)?.doubleValue, n.isFinite, n > 0 else { continue }
+            out[code] = n
+        }
+        out["USD"] = 1
+        guard out.count >= 100, ["EUR", "CNY", "JPY", "GBP"].allSatisfy({ out[$0] != nil }) else { return nil }
+        return (day, out)
     }
 }
 
@@ -1210,6 +1587,7 @@ struct SearchSettingsSections: View {
         } header: {
             Text(L("搜索结果里显示", "Show in Results", "Mostrar en los resultados", "الإظهار في النتائج"))
         }
+        fxSection
         Section {
             ForEach(SpotKind.contentKinds, id: \.self) { contentRow($0) }
         } header: {
@@ -1281,6 +1659,70 @@ struct SearchSettingsSections: View {
             Text(L("搜索时不显示这些 App", "Never Show These Apps in Search", "No mostrar nunca estas apps en la búsqueda", "عدم إظهار هذه التطبيقات في البحث أبدًا"))
         }
         extSection
+    }
+
+    /// 货币换算：本币、常用货币各一个菜单。常见的排前面，别的收在「其他货币」里；常用货币点一下选上、再点一下去掉
+    private var fxSection: some View {
+        let home = Fx.home, favs = Fx.favs
+        return Section {
+            LabeledContent {
+                Menu(Fx.label(home)) { fxItems(marked: [home], hidden: [], full: false) { setFxHome($0) } }
+                    .fixedSize()
+            } label: {
+                Label(L("本币", "Home Currency", "Moneda local", "العملة المحلية"), systemImage: "house")
+            }
+            .help(L("搜索里打 100usd、$100、100美元，换成它是多少", "Type 100usd, $100 or 100 euros in search to see the amount in this currency", "Escribe 100usd, $100 o 100 euros en la búsqueda para ver cuánto es en esta moneda", "اكتب \u{2066}100usd\u{2069} أو \u{2066}$100\u{2069} في البحث لترى المبلغ بهذه العملة"))
+            LabeledContent {
+                Menu(favs.isEmpty ? L("无", "None", "Ninguna", "لا شيء") : favs.map(Fx.short).joined(separator: L("、", ", "))) {
+                    fxItems(marked: favs, hidden: [home], full: favs.count >= Fx.maxFavs) { toggleFxFav($0) }
+                }
+                .fixedSize()
+            } label: {
+                Label(L("常用货币", "Favorite Currencies", "Monedas favoritas", "العملات المفضلة"), systemImage: "star")
+            }
+            .help(L("搜索里光打一个数（比如 100），在 App 下面列出换成这几种是多少。最多 \(Fx.maxFavs) 种；一种都不选就不列",
+                    "Type just a number, like 100, in search to see it in these currencies, listed below apps. Up to \(Fx.maxFavs); choose none to turn this off",
+                    "Escribe solo un número, como 100, en la búsqueda para verlo en estas monedas, debajo de las apps. Hasta \(Fx.maxFavs); si no eliges ninguna, no se muestra",
+                    "اكتب رقمًا فقط مثل 100 في البحث لتراه بهذه العملات أسفل التطبيقات. حتى \(Fx.maxFavs) عملات؛ وإذا لم تختر أيًّا منها فلن تظهر"))
+        } header: {
+            Text(L("货币换算", "Currency Conversion", "Conversión de divisas", "تحويل العملات"))
+        }
+        .disabled(!SpotKind.calc.isOn)   // 跟着上面「计算器」的开关
+    }
+
+    /// 菜单里的货币：选着的在最前面，接着是常见的，别的按名字排在「其他货币」里。full = 已经选满，没选上的点不了
+    @ViewBuilder
+    private func fxItems(marked: [String], hidden: [String], full: Bool, _ pick: @escaping (String) -> Void) -> some View {
+        let top = (marked + Fx.common.filter { !marked.contains($0) }).filter { !hidden.contains($0) }
+        ForEach(top, id: \.self) { c in
+            Toggle(Fx.label(c), isOn: Binding(get: { marked.contains(c) }, set: { _ in pick(c) }))
+                .disabled(full && !marked.contains(c))
+        }
+        Divider()
+        Menu(L("其他货币", "Other Currencies", "Otras monedas", "عملات أخرى")) {
+            ForEach(Self.fxByName.filter { !top.contains($0) && !hidden.contains($0) }, id: \.self) { c in
+                Button(Fx.label(c)) { pick(c) }
+            }
+        }
+        .disabled(full)
+    }
+    private static let fxByName = Fx.codes.sorted { Fx.label($0).localizedStandardCompare(Fx.label($1)) == .orderedAscending }
+
+    /// 换本币。新本币原来在常用货币里：让原来的本币顶它的位置（还是那几种货币）
+    private func setFxHome(_ c: String) {
+        let old = Fx.home
+        guard c != old else { return }
+        var favs = Fx.favs
+        var d = settings.data
+        if let i = favs.firstIndex(of: c) { favs[i] = old; d.fxFavs = favs }
+        d.fxHome = c
+        settings.data = d
+    }
+
+    private func toggleFxFav(_ c: String) {
+        var favs = Fx.favs
+        if let i = favs.firstIndex(of: c) { favs.remove(at: i) } else if favs.count < Fx.maxFavs { favs.append(c) } else { return }
+        settings.data.fxFavs = favs
     }
 
     /// 搜索时不显示的文件后缀：输入框里打 py（可以一次打几个），回车或点 ＋ 加进去；点选（⌘ 多选、⇧ 连选、⌘A 全选）再点 － 或按删除键移除

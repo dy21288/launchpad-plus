@@ -33,6 +33,9 @@ struct SettingsData: Codable, Equatable {
     var shotInk = ""             // 截图画框、箭头的颜色：空 = 自动挑（一般红，图里红的多换蓝或绿）；"#RRGGBB" = 设置里用系统取色器选的，一直用它
     var askApp = ""              // 问 AI 用本机哪个 AI App（App 的身份）；空 = 没挑过，自动用装了的第一个
     var askFirst = false         // 搜索框里打的字：false =「在网上搜索」排在「问 AI」上面，true = 反过来
+    // 货币换算（2026-12-26 我要的）：搜索里光打一个数（100）= 本币换成常用货币，排在 App 后面；100usd、cny 100 换成本币和常用货币
+    var fxHome = ""              // 本币（CNY 这样的代号）；空 = 没挑过，用系统地区的货币
+    var fxFavs: [String]?        // 常用货币；nil = 没挑过，用默认的几种；空的 = 光打一个数时不出换算
     var moreIcons = false        // 每页图标：false = 标准 7 列 × 5 行（和系统原版一样），true = 更多 8 列 × 5 行
     var pageCols: Int { moreIcons ? 8 : 7 }
     static let pageRows = 5
@@ -83,6 +86,8 @@ struct SettingsData: Codable, Equatable {
         askOn = get(.askOn) ?? false
         askFirst = get(.askFirst) ?? def.askFirst
         askApp = get(.askApp) ?? def.askApp
+        fxHome = get(.fxHome) ?? def.fxHome
+        fxFavs = get(.fxFavs)
         if askApp == "api" { askApp = "" }   // 以前指定用 API 小窗的：小窗已经没有了，改成自动
         shotHotCode = key(.shotHotCode, def.shotHotCode)
         shotHotMods = key(.shotHotMods, def.shotHotMods)

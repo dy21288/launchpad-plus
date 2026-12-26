@@ -30,7 +30,7 @@
 把熟悉的「启动台」带回 Mac，另带搜索、最近拷贝、截图、问 AI、⌘Tab 和鼠标平滑滚动。
 
 - **启动台**：按 ⌘空格，或拇指和三四指合拢打开；拖动排序、建文件夹
-- **搜索**：打开启动台直接打字，找 App、文件、设置，也能计算、换算、查词典
+- **搜索**：打开启动台直接打字，找 App、文件、设置，也能计算、换算单位和货币（打 `100usd`，或光打 `100`）、查词典
 - **最近拷贝**：按 ⌥V，回车拷贝，空格预览
 - **截图**：按 ⇧⌘4 框一块，直接在上面画框、箭头、圈和马赛克，也能直接打字，回车就拷贝好
 - **问 AI**：搜索时打的字、截图、粘贴进启动台的文件，直接交给电脑上的 AI App（ChatGPT、Claude、Gemini、豆包、千问等）
@@ -49,7 +49,7 @@
 Launchpad is back on your Mac, with search, Recent Copies, screenshots, Ask AI, ⌘Tab and smooth mouse scrolling.
 
 - **Launchpad**: press ⌘Space, or pinch with your thumb and three or four fingers; drag to arrange and make folders
-- **Search**: just start typing in Launchpad to find apps, files and settings, do maths, convert units or look up words
+- **Search**: just start typing in Launchpad to find apps, files and settings, do maths, convert units and currencies (type `100usd`, or just `100`), or look up words
 - **Recent Copies**: press ⌥V; Return to copy, Space to preview
 - **Screenshot**: press ⇧⌘4, select an area and draw boxes, arrows, circles or pixelation right on it, or just type; Return to copy
 - **Ask AI**: take what you type in search, a screenshot or a file pasted into Launchpad straight to an AI app on your Mac (ChatGPT, Claude, Gemini and more)

@@ -7,6 +7,8 @@ enum PinchGesture {
     static var onUpdate: ((CGFloat) -> Void)?
     /// 手指抬起：最后的进度、速度（每秒进度变化）
     static var onEnd: ((CGFloat, CGFloat) -> Void)?
+    /// 大拇指和几根手指一起放上来了（还没开始捏，看着像要捏合）：启动台先把背景玻璃热起来。true = 放上来，false = 没捏就抬走了
+    static var onReady: ((Bool) -> Void)?
     /// 手指间距缩小 30% 算捏满（比系统的灵敏一点）
     private static let fullPinch: Float = 0.3
 
@@ -33,6 +35,7 @@ enum PinchGesture {
     private static var lastCX: Float = 0, lastCY: Float = 0
     private static var swiping = false   // 这一下是四指左右 / 上下滑（切桌面、调度中心），不是捏合：整段不管
     private static var swipeSent = false // 这一下滑动已经报告过了（手指全抬起来才重新算）
+    private static var readySent = false // 这一下已经报过「像要捏合」了
 
     enum SwipeDir { case left, right, up, down }
     /// 认出是四指（及以上）整体滑动：方向、手指数。系统的左右滑一直开着，这里只是告诉启动台「该收起来了」
@@ -190,10 +193,15 @@ enum PinchGesture {
                 let v = lastValue, vel = velocity, t = DispatchTime.now().uptimeNanoseconds
                 DispatchQueue.main.async { stale(t) ? onEnd?(0, 0) : onEnd?(v, vel) }   // 过时的当作没捏够：打开一半的收回去
             }
+            if readySent && !reported {
+                let t = DispatchTime.now().uptimeNanoseconds
+                DispatchQueue.main.async { if !stale(t) { onReady?(false) } }
+            }
             tracking = false
             reported = false
             swiping = false
             swipeSent = false
+            readySent = false
             return
         }
         let cx = xs.reduce(0, +) / Float(n), cy = ys.reduce(0, +) / Float(n)
@@ -212,6 +220,7 @@ enum PinchGesture {
             lastValue = 0
             lastTime = time
             velocity = 0
+            ready(xs, ys)
             return
         }
         if n != lastCount {
@@ -221,6 +230,7 @@ enum PinchGesture {
             baseCX += cx - lastCX; baseCY += cy - lastCY
             lastCX = cx; lastCY = cy
             lastCount = n
+            if !reported { ready(xs, ys) }
             return
         }
         lastCX = cx; lastCY = cy
@@ -244,6 +254,29 @@ enum PinchGesture {
         if !reported && (abs(v) < 0.05 || change < move) { return }   // 手指只是放着没动，或者还看不出是捏合
         reported = true
         send(v)
+    }
+
+    /// 放上来的手指里有大拇指（像要捏合，不是四指并排滑）：告诉启动台一声，一下手势只说一次
+    private static func ready(_ xs: [Float], _ ys: [Float]) {
+        guard !readySent, hasThumb(xs, ys) else { return }
+        readySent = true
+        let t = DispatchTime.now().uptimeNanoseconds
+        DispatchQueue.main.async { if !stale(t) { onReady?(true) } }
+    }
+
+    /// 有没有大拇指：五根以上一定有；四根时看最靠下的那根，离另外三根连成的那一排够远（大拇指在下面隔着一段）才算。
+    /// 四指并排滑动时最靠下的是小指，就挨在那一排边上，不算。按那一排的长度比，手大手小、触控板大小都一样
+    private static func hasThumb(_ xs: [Float], _ ys: [Float]) -> Bool {
+        let n = xs.count
+        guard n >= 4 else { return false }
+        if n >= 5 { return true }
+        guard let low = ys.indices.min(by: { ys[$0] < ys[$1] }) else { return false }
+        let rest = (0..<n).filter { $0 != low }
+        guard let a = rest.min(by: { xs[$0] < xs[$1] }), let b = rest.max(by: { xs[$0] < xs[$1] }), a != b else { return false }
+        let dx = xs[b] - xs[a], dy = ys[b] - ys[a], len = (dx * dx + dy * dy).squareRoot()   // 另外三根：最左到最右连一条线
+        guard len > 0.05 else { return false }
+        let dist = abs((xs[low] - xs[a]) * dy - (ys[low] - ys[a]) * dx) / len   // 最靠下那根到这条线有多远
+        return dist > len * 0.7
     }
 
     /// 触控板坐标 y 往上是变大的；x 已经按触控板长宽比放大过，横竖可以直接比
@@ -461,11 +494,18 @@ enum DockControl {
     private(set) static var revealed = false
     private static var area = CGRect.zero   // 浮出来的那块屏幕（左上角为原点）
 
-    /// 程序坞进程：找一次记住（每次都去问系统要等它回话），程序坞重启了再找
+    /// 程序坞进程：找一次记住，程序坞重启了再找。它还在不在最多 2 秒问一次系统：
+    /// 启动台开着时每 0.1 秒要用到它两回，每问一次都要等系统回话、占主线程一两毫秒，翻页跟手时会顿
     private static var cachedDock: NSRunningApplication?
+    private static var dockChecked = Date.distantPast
     private static var dock: NSRunningApplication? {
-        if let d = cachedDock, !d.isTerminated { return d }
+        if let d = cachedDock {
+            if Date().timeIntervalSince(dockChecked) < 2 { return d }
+            dockChecked = Date()
+            if !d.isTerminated { return d }
+        }
         cachedDock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first
+        dockChecked = Date()
         return cachedDock
     }
     static var dockPid: pid_t? { dock?.processIdentifier }
@@ -1015,9 +1055,13 @@ enum SwipeGuard {
             out[k] = original.removeValue(forKey: k)!
         }
         guard !out.isEmpty else { return }
-        if original.isEmpty { try? FileManager.default.removeItem(at: marker) }
-        else { try? Data("{}".utf8).write(to: marker) }   // 有关着的：意外退出时要按设置文件套回去
-        TrackpadHID.queue.async { for (k, v) in out { TrackpadHID.set(k, v) } }
+        // 记号文件和改开关都放后台按顺序做（先留记号再改，改回来了再删记号）：每次手势一开始、一结束都会走到这里，不占主线程
+        let held = !original.isEmpty, file = marker
+        TrackpadHID.queue.async {
+            if held { try? Data("{}".utf8).write(to: file) }   // 有关着的：意外退出时要按设置文件套回去
+            for (k, v) in out { TrackpadHID.set(k, v) }
+            if !held { try? FileManager.default.removeItem(at: file) }
+        }
     }
 
     /// 退出时马上还原（等它真的写好）
@@ -1025,8 +1069,11 @@ enum SwipeGuard {
         holds = []
         let out = original
         original = [:]
-        try? FileManager.default.removeItem(at: marker)
-        TrackpadHID.queue.sync { for (k, v) in out { TrackpadHID.set(k, v) } }
+        let file = marker
+        TrackpadHID.queue.sync {
+            for (k, v) in out { TrackpadHID.set(k, v) }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// 关着的又被打开了（启动台+ 卡住时守护进程先还给了系统）：再关回来

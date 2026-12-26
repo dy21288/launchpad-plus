@@ -155,6 +155,39 @@ final class LauncherGlass: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    /// 整屏铺这块玻璃时省显卡，看到的样子不变（同一张桌面上逐像素比过）。只动系统那两层「背景层」怎么算，配方一点不改：
+    /// - 背后的画面按一半分辨率取：系统默认按屏幕原分辨率取两遍，M1 上开关、翻页每隔几帧就掉一帧；
+    ///   系统自己的普通玻璃（同样 5 点的模糊）本来就是按一半取的
+    /// - 「前景」那一遍在整屏铺开时参数全是 0，等于把整屏白算一遍：藏掉。参数不是 0（系统换了配方）就不碰
+    /// 系统换了画法、找不到这些层就什么都不做。界面重搭后图层会换，所以每次打开启动台都叫一遍。
+    /// 返回 false = 系统的背景层还没搭出来（刚启动第一次打开），过一会儿再叫
+    @discardableResult func tune() -> Bool {
+        guard let root = glass.layer, let cls = NSClassFromString("CABackdropLayer") else { return true }
+        var found = false
+        let setScale = NSSelectorFromString("setScale:"), getScale = NSSelectorFromString("scale")
+        let idle = ["inputRefractionAmount", "inputRefractionHeight", "inputRefractionOffset", "inputAberrationAmount",
+                    "inputAberrationHeight", "inputAberrationOffset", "inputEdgeStart", "inputEdgeEnd"]
+        func walk(_ l: CALayer) {
+            if l.isKind(of: cls) {
+                found = true
+                if l.responds(to: setScale), l.responds(to: getScale), let s = l.value(forKey: "scale") as? Double, s > 0.5 {
+                    l.setValue(0.5, forKey: "scale")
+                }
+                if !l.isHidden, let fs = l.filters, fs.count == 1, let f = fs[0] as? NSObject,
+                   f.value(forKey: "name") as? String == "glassForeground",
+                   idle.allSatisfy({ (f.value(forKey: $0) as? NSNumber)?.doubleValue == 0 }) {
+                    l.isHidden = true
+                }
+            }
+            for c in l.sublayers ?? [] { walk(c) }
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        walk(root)
+        CATransaction.commit()
+        return found
+    }
+
     /// 盖在玻璃上的黑色渐变，从菜单栏一直渐变到屏幕底边（括号里是背后白窗口时的亮度）：
     /// - 0–22 点（菜单栏）94%（9，Siri AI 输入框顶上 8）
     /// - 往下一根直线匀匀地变浅，一直到底边压 24%：搜索框下沿 14，第一排图标 21，第二排 37，屏幕一半 58，往下 86，底边 132，
@@ -918,7 +951,7 @@ struct SpotRowView: View {
                 case .app(let a): AppIcon(icons: icons, id: a.id, size: 34)
                 case .file(let f): Image(nsImage: f.icon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .setting(let h): Image(nsImage: SettingsIndex.shared.icon(h)).resizable().interpolation(.high).frame(width: 36, height: 36)
-                case .calc, .convert: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                case .calc, .convert, .fx: Image(nsImage: Self.calcIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
                 case .site: Image(systemName: "link").font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .command(let c): Image(systemName: c.symbol).font(.system(size: 22)).foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
                 case .define: Image(nsImage: Self.dictIcon).resizable().interpolation(.high).frame(width: 36, height: 36)
@@ -972,6 +1005,7 @@ struct SpotRowView: View {
         switch row {
         case .calc(let c): return "= " + c.display
         case .convert(let c): return "= " + c.display
+        case .fx(let h): return "= " + h.display
         case .site(_, let typed): return typed
         case .command(let c): return c.title
         case .app(let a): return a.name
@@ -988,6 +1022,7 @@ struct SpotRowView: View {
         switch row {
         case .calc(let c): return c.expr
         case .convert(let c): return c.input
+        case .fx(let h): return h.note
         case .site:
             let b = WebSearch.current.browserName
             return b.isEmpty ? L("打开这个网站", "Open this website", "Abrir este sitio web", "فتح هذا الموقع")
@@ -1012,14 +1047,14 @@ struct SpotRowView: View {
     /// 路径从中间省略（两头都看得到）；解释、算式从后面省略
     private var subTruncation: Text.TruncationMode {
         switch row {
-        case .define, .calc, .convert, .content: return .tail
+        case .define, .calc, .convert, .fx, .content: return .tail
         default: return .middle
         }
     }
     private var hint: String {
         switch row {
         case .calc: return L("↩ 拷贝结果", "↩ Copy Result", "↩ Copiar resultado", "↩ نسخ النتيجة")
-        case .convert: return L("↩ 拷贝数字   ⌘↩ 连单位拷贝", "↩ Copy Number   ⌘↩ Copy with Unit", "↩ Copiar número   ⌘↩ Copiar con unidad", "↩ نسخ الرقم   \u{2066}⌘↩\u{2069} نسخ مع الوحدة")
+        case .convert, .fx: return L("↩ 拷贝数字   ⌘↩ 连单位拷贝", "↩ Copy Number   ⌘↩ Copy with Unit", "↩ Copiar número   ⌘↩ Copiar con unidad", "↩ نسخ الرقم   \u{2066}⌘↩\u{2069} نسخ مع الوحدة")
         case .site: return L("↩ 打开   ⌘↩ 拷贝网址", "↩ Open   ⌘↩ Copy Address", "↩ Abrir   ⌘↩ Copiar dirección", "↩ فتح   \u{2066}⌘↩\u{2069} نسخ العنوان")
         case .command: return L("↩ 执行", "↩ Run", "↩ Ejecutar", "↩ تنفيذ")
         case .app: return L("↩ 打开   ⌘↩ 在访达中显示", "↩ Open   ⌘↩ Show in Finder", "↩ Abrir   ⌘↩ Mostrar en Finder", "↩ فتح   \u{2066}⌘↩\u{2069} إظهار في Finder")

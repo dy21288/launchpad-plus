@@ -192,6 +192,8 @@ enum Tour {
             TourGroup(heading: L("打这些试试", "Try typing", "Prueba a escribir", "جرّب كتابة"), rows: [
                 TourRow([.text(L("bwl", "notes", "notas", "\u{2066}notes\u{2069}"))], L("找到「备忘录」：App 打拼音首字母就行", "Finds Notes; a few letters of an app’s name are enough", "Encuentra Notas; bastan unas letras del nombre", "يجد الملاحظات؛ تكفي بضعة أحرف من اسم التطبيق")),
                 TourRow([.key("12*3"), .text(L("100斤", "5km", "5km", "\u{2066}5km\u{2069}"))], L("直接出结果，回车拷贝", "Shows the answer right away; Return copies it", "Muestra el resultado al instante; Retorno lo copia", "تظهر النتيجة فورًا، وزر الرجوع ينسخها")),
+                // 货币换算单独一行，说法和设置 → 搜索里那两个菜单（本币、常用货币）一致
+                TourRow([.key("100usd"), .key("100")], L("货币换算；光打一个数就当成本币。本币和常用货币在设置里选", "Converts currencies; a number alone is your home currency. Choose currencies in Settings", "Convierte divisas; un número solo es tu moneda local. Elige las monedas en Ajustes", "يحوّل العملات؛ والرقم وحده يُعدّ بعملتك المحلية. اختر العملات من الإعدادات")),
                 TourRow([.text(L("锁屏", "Lock Screen", "Bloquear pantalla", "قفل الشاشة")), .text(L("关机", "Shut Down", "Apagar", "إيقاف التشغيل"))], L("回车执行；关机会先问一下", "Return does it; Shut Down asks first", "Retorno lo ejecuta; Apagar pregunta antes", "زر الرجوع ينفّذه؛ وإيقاف التشغيل يسأل أولًا")),
                 TourRow([.key("apple.com")], L("回车打开这个网页", "Return opens the website", "Retorno abre la web", "زر الرجوع يفتح الموقع")),
             ]),

@@ -959,7 +959,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         settings.onChange = { [weak self] in self?.settingsChanged() }
         PinchGesture.onUpdate = { [weak self] v in self?.gestureUpdate(v) }
         PinchGesture.onEnd = { [weak self] v, vel in self?.gestureEnd(v, vel) }
-        PinchGesture.onSwipe = { [weak self] dir, fingers in self?.systemSwipe(dir, fingers) }
+        PinchGesture.onSwipe = { [weak self] dir, fingers in self?.coolGlass(); self?.systemSwipe(dir, fingers) }
+        PinchGesture.onReady = { [weak self] on in if on { self?.warmGlass() } else { self?.coolGlass() } }
         // 浮出来的程序坞实际占的地方和原来留的不一样：启动台开着就马上按量到的重新摆（挪一下，带动画），下次打开直接摆对
         DockControl.onMeasured = { [weak self] in
             guard let self, self.visible, let s = self.win.screen else { return }
@@ -1132,6 +1133,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 let w = NSApp.keyWindow ?? self.win
                 if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w?.windowNumber ?? 0,
                                             context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: UInt16(t.dropFirst(7)) ?? 9) { NSApp.postEvent(e, atStart: false) }
+            case let t? where t.hasPrefix("fxdump:"):   // fxdump:100|100usd|cny 100 = 这几样各认成什么货币、换出来多少（不开窗口），写进临时文件夹的 qdt-fx.txt；没有汇率会去取，等两秒再发一次
+                try? Fx.dump(t.dropFirst(7).split(separator: "|").map(String.init)).write(toFile: NSTemporaryDirectory() + "qdt-fx.txt", atomically: true, encoding: .utf8)
             case let t? where t.hasPrefix("query:"):   // query:要搜的字 = 打开启动台的搜索，把这几个字放进搜索框
                 self.show(search: true)
                 let q = String(t.dropFirst(6))
@@ -1578,6 +1581,46 @@ final class Controller: NSObject, NSApplicationDelegate {
         win.ignoresMouseEvents = true
         win.orderOut(nil)
         glassWin.orderOut(nil)
+        glassWarming = false
+    }
+
+    // MARK: 手势打开前先让背景玻璃热起来
+
+    /// 隔了一阵没开过，系统头一回算整屏玻璃要多花两三帧（不用玻璃就没有这回事，普通系统玻璃也一样）：
+    /// 四指捏合时启动台刚露头就顿一下。所以大拇指和几根手指一放到触控板上（还没开始捏），就先把背景玻璃摆上屏幕，
+    /// 透明度低到看不出来，让系统先算着；接着捏就直接用它（beginShow），没捏、抬手、改成张开或滑动、过了半秒就收走。
+    /// 只摆背景玻璃那一个窗口，不切前台、不接鼠标；不在屏幕上久留（留着的话切全屏 App 时系统会把启动台+ 当成当前 App）
+    private var glassWarming = false
+    private var warmGen = 0
+    private static let warmAlpha: Float = 0.004
+    private func warmGlass() {
+        guard laidOut, !visible, interactive == nil, !gestureUsed, !glassWarming, !glassWin.isVisible, !win.isVisible,
+              NSApp.modalWindow == nil, !Shot.shared.isBusy else { return }
+        if let t = desktopShownAt, Date().timeIntervalSince(t) < 120 { return }   // 刚显示过桌面：这时捏合是把窗口收回来，不开启动台
+        guard glassWin.frame == screenUnderMouse().frame, !KeyTap.shared.inRemote else { return }   // 要开在另一块屏幕：窗口得重排，照旧等捏了再说
+        glassWarming = true
+        warmGen += 1
+        let gen = warmGen
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassWin.contentView?.layer?.opacity = Self.warmAlpha
+        CATransaction.commit()
+        glassWin.orderFrontRegardless()
+        tuneGlass()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            if let self, self.warmGen == gen { self.coolGlass() }
+        }
+    }
+    /// 预热没用上：收走。启动台已经接手（visible）或者正在自己淡出的不动
+    private func coolGlass() {
+        guard glassWarming else { return }
+        glassWarming = false
+        guard !visible, !win.isVisible else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        glassWin.contentView?.layer?.opacity = 0
+        CATransaction.commit()
+        glassWin.orderOut(nil)
     }
 
     /// 玻璃窗口跟着图标窗口：一样大、紧贴在它下面一层
@@ -1585,6 +1628,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         if glassWin.frame != win.frame { glassWin.setFrame(win.frame, display: false) }
         if glassWin.level != win.level { glassWin.level = win.level }
         glassWin.order(.below, relativeTo: win.windowNumber)
+        tuneGlass()
+    }
+
+    /// 背景玻璃按省显卡的办法算（LauncherGlass.tune，样子不变）。刚启动第一次打开时系统的背景层还没搭出来：隔一会儿再试，最多半秒
+    private func tuneGlass(tries: Int = 16) {
+        guard let g = backdrop as? LauncherGlass, !g.tune(), tries > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.tuneGlass(tries: tries - 1) }
     }
 
     /// 弹确认框时启动台先降到普通窗口那一层（不然会挡住确认框），完了再放回去；玻璃窗口跟着
@@ -2101,6 +2151,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 开在哪块屏幕：一律鼠标所在的那块（2026-12-15 我定的：鼠标在哪边就在哪边出来；以前 ⌘空格 开在焦点显示器，多屏时看着像随机）
     private func beginShow(on target: NSScreen? = nil, clips: Bool = false) {
         visible = true
+        glassWarming = false   // 预热着的背景玻璃从这里起归启动台管
         fingerID = nil   // 上次收起时还按着的手指不算了
         state.listDX = 0   // 上次带着预览收起来的：列表摆回搜索框正下面
         previewFrame = nil
@@ -2289,7 +2340,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 完成显示：从当前进度顺滑地走到完全显示
     private func commitShow() {
         interactive = nil
-        NSApp.activate(ignoringOtherApps: true)
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }   // 手势打开时一开始就切到前台了：不再问系统一遍（一次几毫秒，正赶在松手接动画那一下）
         win.makeKeyAndOrderFront(nil)
         orderGlass()
         revealBars()   // 键盘、点图标打开：和启动台一起出来；手势打开：松手确定打开时还没出来的这时出来
@@ -2358,10 +2409,26 @@ final class Controller: NSObject, NSApplicationDelegate {
         let toBar = style == .siri && handoffBar
         let seamless = toBar && barIsSiri && !SystemLook.reduceTransparency   // Siri AI 的输入条原地盖上来接替搜索框
         let keepField = seamless || (toBar && !barIsSiri)
+        let finish = { [weak self] in
+            guard let self, !self.visible else { return }
+            if keepField { self.win.makeFirstResponder(nil) }
+            self.park()
+            self.state.afterHide()
+            self.dockReserve = false
+        }
         if keepField {
             (state.searchField?.currentEditor() as? NSTextView)?.inputContext?.discardMarkedText()
         } else {
             win.makeFirstResponder(nil)
+        }
+        // 普通的关（按键、点空白、张开手势、点开 App）：先让退场动画开始，再收程序坞、还焦点。
+        // 动画交给系统的渲染进程跑，主线程忙也不停；还焦点要等系统回话、有时要几十毫秒，以前动画排在它后面，松手的地方会停两三帧。
+        // 拿下键盘排在动画前面：搜索框的字变色和开始淡出要在同一帧
+        let plain = style == .dismiss || style == .launch
+        if plain {
+            handoffBar = false
+            fadeAway(launch: style == .launch, finish)
+            CATransaction.flush()
         }
         restoreBars()   // 程序坞、菜单栏和启动台一起退
         // 手指都抬起来以后再还原系统的滑动手势（张开手势关的时候手指还在动）
@@ -2371,13 +2438,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         // 键盘焦点马上还给原来的 App，不用等动画
         if deactivate, settingsWindow?.isVisible != true { returnFocus() }
-        let finish = { [weak self] in
-            guard let self, !self.visible else { return }
-            if keepField { self.win.makeFirstResponder(nil) }
-            self.park()
-            self.state.afterHide()
-            self.dockReserve = false
-        }
+        if plain { return }
         if style == .instant { finish(); return }
         if seamless {
             // 交给 Siri AI 的输入条：图标、背景玻璃、页码点先淡掉，搜索框留在原地不动（它和 Siri AI 的输入条一样大、位置一样）；
@@ -2448,9 +2509,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 切到 Siri AI：启动台不挪不缩，用系统平滑曲线整个一起淡掉（0.4 秒），按显示器最高刷新率跑。
             // Siri AI 一般按下 0.25～0.35 秒出来（它 23 层，在启动台 19 层上面），正好在淡到一半时盖上来，两边叠着过渡
             rootFader.fade(to: 0, spring: 0.4, completion: finish)
-            return
         }
-        let launch = style == .launch
+    }
+
+    /// 普通的退场：整个启动台一起淡掉、图标往外放大一点。launch = 点开了 App（放得大一点、慢一点）
+    private func fadeAway(launch: Bool, _ finish: @escaping () -> Void) {
         freezeAlpha()   // 正在出来的半路上就关：从现在的样子接着退，不先跳满
         let p = Double(max(0.2, rootFader.current))   // 还剩多少就退多久（刚打开一半就关的，退得也快）
         let dur = (launch ? 0.22 : 0.16) * p
@@ -2507,6 +2570,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var gestureUsed = false      // 这一下手势已经用掉了（显示桌面这种一下子的动作）
     private var desktopShownAt: Date?    // 用张开手势显示了桌面；再捏合就把窗口收回来
     private var siriUpThisGesture: Bool? // 这一下张开开始时 Siri AI 是不是浮着（只查一次）
+    private var gestureBars: Bool?       // 这一下手势里程序坞 / 菜单栏已经叫出来（true）还是叫回去（false）了；刚开始是 nil
     private var gestureBase: CGFloat = 0 // 这一下手势开始时启动台已经露出来多少（开关的动画走到半路被手指接手），从这里接着走，不跳
 
     /// 手势接手：从启动台现在露出来的样子起步（开关的动画走到半路被手指接手时，透明度、图标缩放都接着走、不跳）。
@@ -2539,6 +2603,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if interactive == nil {
             if gestureUsed { return }
             if !visible {
+                if v < 0 { coolGlass() }   // 是张开不是捏合：预热着的背景玻璃收走
                 // Siri AI / Siri 浮在桌面上时张开：和关启动台一样把它收起来，不去显示桌面（每一下手势只看一次它在不在）
                 if v < -0.08 {
                     if siriUpThisGesture == nil { siriUpThisGesture = SiriAI.isUp }
@@ -2559,6 +2624,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                         return
                     }
                     interactive = .showing
+                    gestureBars = nil
                     beginShow()
                     takeOver()   // 正在关的半路上又捏：beginShow 停在了现在的样子，从这里接着出来
                 } else if v < -0.15 {
@@ -2574,6 +2640,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             } else if v < -0.04 && state.draggingID == nil {
                 SwipeGuard.engage(.pinch)
                 interactive = .hiding
+                gestureBars = nil
                 state.appear.exitScale = SystemLook.reduceMotion ? 1 : 1.05
                 freezeAlpha()   // 还在淡入的半路上就张开：停在现在的样子，从这里接着退
                 takeOver()
@@ -2588,8 +2655,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 程序坞、菜单栏的滑出动画系统自己控制，没法跟着手指一点点走：等图标基本看清了（拉到 85%）再出来，
         // 退到 55% 以下再收回去（留一段余量，免得在中间来回跳）
         if dockReserve || settings.data.showMenuBar {
+            // 只在跨过门槛的那一下去叫：以前手指每动一下（一秒 125 次）都叫一遍，每一遍都要问一次系统设置，白占主线程
             let p = state.appear.progress
-            if p > 0.85 { revealBars() } else if p < 0.55 { restoreBars() }
+            let want: Bool? = p > 0.85 ? true : (p < 0.55 ? false : nil)
+            if let want, want != gestureBars {
+                gestureBars = want
+                if want { revealBars() } else { restoreBars() }
+            }
         }
     }
 
