@@ -573,6 +573,7 @@ enum DockControl {
         var lastTry = Date(), lastTouch = Date()   // 浮出来时已经碰过一次
         var goneSince: Date?
         var logged = false
+        var still: CGRect?   // 上一眼看到的位置（整个在屏幕里时）
         func tick() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 guard revealed, g == watchGen else { return }
@@ -595,7 +596,17 @@ enum DockControl {
                 tick()
                 return
             }
-            guard offEdge(l) else { goneSince = nil; logged = false; measure(l); tick(); return }
+            guard offEdge(l) else {
+                goneSince = nil
+                logged = false
+                // 连着两眼位置一样（停稳了）才量：滑出来的最后一小段已经整个在屏幕里、但还没到位，
+                // 这时量到的偏窄，启动台会跟着往程序坞那边挪一下，停稳后又挪回来
+                if l == still { measure(l) }
+                still = l
+                tick()
+                return
+            }
+            still = nil
             let since = goneSince ?? now
             goneSince = since
             if now.timeIntervalSince(lastTry) > showDelay + 0.6 {
