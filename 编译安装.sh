@@ -1,6 +1,6 @@
 #!/bin/bash
 # 编译「启动台+」并装进「应用程序」文件夹，然后打开它。用法：bash ~/Documents/PY/QiDongTai/编译安装.sh
-# 在 PY 里编译的是测试版：比发布版多一些测试用的通知，排列和设置跟发布版用同一份；发了新版在 App 里点「更新」就换回发布版
+# 在 ~/Documents/PY/QiDongTai 里编译的是测试版：比发布版多一些测试用的通知，排列和设置跟发布版用同一份；发了新版在 App 里点「更新」就换回发布版
 # 电脑上没有编译工具时，直接用同目录打包好的 启动台+.zip
 set -e
 cd "$(dirname "$0")"
@@ -13,9 +13,9 @@ mkdir -p "$BUILD"
 if xcrun --find swiftc >/dev/null 2>&1; then
     echo "🔨 正在编译（大约半分钟）……"
     mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources/zh-Hans.lproj" "$OUT/Contents/Resources/en.lproj" "$OUT/Contents/Resources/es.lproj" "$OUT/Contents/Resources/ar.lproj"
-    # 放在自己的 PY 里编译时带上测试用的通知
+    # 在 ~/Documents/PY/QiDongTai 里编译时带上测试用的通知
     FLAGS=()
-    case "$(pwd)" in "$HOME/Documents/PY/"*) FLAGS=(-D PERSONAL) ;; esac
+    case "$(pwd)" in "$HOME/Documents/PY/QiDongTai") FLAGS=(-D PERSONAL) ;; esac
     # SiriGlass.c：调 Siri AI 自己用的系统玻璃配方（Swift 里写不出来），先编好再和 Swift 一起链接
     xcrun clang -O -c -target arm64-apple-macos26.0 -isysroot "$(xcrun --show-sdk-path)" Sources/SiriGlass.c -o "$BUILD/SiriGlass.o"
     xcrun swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -sdk "$(xcrun --show-sdk-path)" "${FLAGS[@]}" \
@@ -61,9 +61,9 @@ pkill -x QiDongTai 2>/dev/null || true
 for i in $(seq 1 50); do pgrep -x QiDongTai >/dev/null || break; sleep 0.2; done
 # 守护进程还在收尾时，系统还当旧的没退完：等它也走了再装
 for i in $(seq 1 50); do pgrep -f "/Applications/$APP/Contents/MacOS/" >/dev/null || break; sleep 0.2; done
-# 在 PY 里装测试版之前，先把排列和设置备份到这个文件夹（挪乱了能找回来，也跟着 PY 一起备份）
+# 装测试版之前，先把排列和设置备份到这个文件夹（挪乱了能找回来，也跟着 git 一起存档）
 DATA="$HOME/Library/Application Support/QiDongTai"
-case "$(pwd)" in "$HOME/Documents/PY/"*)
+case "$(pwd)" in "$HOME/Documents/PY/QiDongTai")
     for f in .layout.json .settings.json .search_memory.json; do if [ -f "$DATA/$f" ]; then cp -p "$DATA/$f" "./$f"; fi; done
     echo "🗂  排列和设置已备份到 $(pwd)" ;;
 esac

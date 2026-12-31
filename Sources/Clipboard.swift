@@ -53,8 +53,10 @@ final class ClipboardHistory: ObservableObject {
     static let shared = ClipboardHistory()
     @Published private(set) var items: [ClipItem] = [] { didSet { snapshot(); FileIcons.shared.load(items.flatMap { $0.files.prefix(20).map(\.path) }) } }   // 文件的图标先在后台取好，打开列表时是现成的
     static let shown = 9          // 列表里显示几条，也只记这么多（看不到的不留）
-    private var lastCount = NSPasteboard.general.changeCount
-    private var timer: Timer?
+    private var ownCount = -1             // 启动台+ 自己拷回剪贴板的那一次：不再记一遍（只在主线程用）
+    private var polled: Int?              // 上一次问到剪贴板是第几次拷贝（只在 poll 队列上用）；还没问过是 nil
+    private var timer: DispatchSourceTimer?
+    private let poll = DispatchQueue(label: "qdt.clipboard.poll", qos: .userInitiated)   // 每半秒在这里问一次「剪贴板变了没」
     private let keep = ClipboardHistory.shown
     private let maxBytes = 8_000_000      // 一次拷贝超过 8 MB 就不记（读到超了马上停，不往下读）
     private let imageLimit = 100_000_000  // 只有图片的拷贝放宽：Telegram 这类拷的图是没压缩的 TIFF，原图、截图常有十几到几十 MB，读进来压缩了再留
@@ -77,9 +79,11 @@ final class ClipboardHistory: ObservableObject {
         restore()
         crashPath = strdup(Self.saveURL.path)
         for s in [SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT, SIGFPE] { signal(s, crashSave) }
-        let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.check() }
-        t.tolerance = 0.25
-        RunLoop.main.add(t, forMode: .common)
+        // 「剪贴板变了没」要等系统回话，系统偶尔几秒才回：放在后台问，主线程不跟着干等
+        let t = DispatchSource.makeTimerSource(queue: poll)
+        t.schedule(deadline: .now(), repeating: 0.5, leeway: .milliseconds(250))
+        t.setEventHandler { [weak self] in self?.check() }
+        t.resume()
         timer = t
     }
 
@@ -92,11 +96,19 @@ final class ClipboardHistory: ObservableObject {
 
     private var reading = 0   // 后台正在读的有几次（只在主线程改）
 
+    /// 在 poll 队列上：问一次剪贴板是第几次拷贝，变了才告诉主线程。打开启动台+ 时剪贴板里本来就有的不记
     private func check() {
         let count = NSPasteboard.general.changeCount
-        guard count != lastCount else { return }
-        lastCount = count
-        guard Self.readAllowed, reading < 4 else { return }
+        guard count != polled else { return }
+        let first = polled == nil
+        polled = count
+        guard !first else { return }
+        let allowed = Self.readAllowed
+        DispatchQueue.main.async { [weak self] in self?.changed(count, allowed: allowed) }
+    }
+
+    private func changed(_ count: Int, allowed: Bool) {
+        guard count != ownCount, allowed, reading < 4 else { return }
         // 内容放到后台线程读：有的 App（远程控制同步过来的剪贴板）只先挂个名，有人要才现去取，取不来能让读的人干等两分钟，
         // 在主线程读整个启动台+ 就跟着卡死。每次拷贝各读各的，前一次还卡着也不耽误后一次；卡着的攒到 4 次就先不读了
         reading += 1
@@ -248,7 +260,7 @@ final class ClipboardHistory: ObservableObject {
             for (t, data) in d { it.setData(data, forType: t) }
             return it
         })
-        lastCount = pb.changeCount
+        ownCount = pb.changeCount
     }
 
     /// 排到最前面（启动台关掉以后再排，免得列表在眼前跳）

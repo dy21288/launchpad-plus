@@ -1,6 +1,6 @@
 #!/bin/bash
 # 打包「启动台+」给别人用：生成 Downloads/启动台+.dmg（macOS 标准安装包：打开后把 App 拖进「应用程序」）
-# 只支持 Apple 芯片的 Mac。这个版本的排列和设置存在系统标准位置（~/Library/Application Support/QiDongTai），不碰 PY
+# 只支持 Apple 芯片的 Mac。这个版本的排列和设置存在系统标准位置（~/Library/Application Support/QiDongTai），不碰这个项目文件夹
 # 用 .signing 里的固定证书签名：每一版系统都认得是同一个 App，别人更新后不用重新给权限；App 里的自动更新也只认这张证书签的
 # 用法：bash 打包分享.sh            只打包
 #       bash 打包分享.sh public     打包 + 推送到公开仓库并发布到 Releases，旧版本由 Claude 核对完再删（private = 私有仓库；要先 gh auth login）

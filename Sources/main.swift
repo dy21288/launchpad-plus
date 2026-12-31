@@ -4909,14 +4909,13 @@ enum GuardDog {
             if gaveBack {
                 gaveBack = false
                 let gap = Double(now &- lastBeat) / 1e9
+                let s = current
+                current = nil
                 if gap >= 2 {
-                    let kept = snapped
-                    Store.log(String(format: "启动台+ 卡了 %.1f 秒：卡住时 ⌘Tab、⌘空格、手势先交给了系统，缓过来已接回", gap) + (kept ? "（卡在哪记在日志旁边的「卡住现场.txt」）" : ""))
-                    if let w = stuckAt { Store.log("卡在：" + w); stuckAt = nil } else { wantStuckAt = stallSeq }   // 现场还没写完的，写完再补这一行
-                } else if snapped {   // 一晃就过去的不留：sample 要十几秒才写完，写完那一刻再删（写完之前删等于没删）
-                    if sampler?.isRunning == true { dropSeq = stallSeq } else { try? FileManager.default.removeItem(at: stallFile) }
-                }
-                snapped = false
+                    Store.log(String(format: "启动台+ 卡了 %.1f 秒：卡住时 ⌘Tab、⌘空格、手势先交给了系统，缓过来已接回", gap) + (s?.sampled == true ? "（卡在哪记在日志旁边的「卡住现场.txt」）" : ""))
+                    if let s { s.keep = true; s.loggedAt = clock(); lastLogged = s.seq }
+                } else { s?.drop = true }   // 一晃就过去的不留
+                if let s { settle(s) }      // 现场还没写完的，写完再补「卡在：…」那一行
             }
             lastBeat = now
             heard = true
@@ -4937,40 +4936,69 @@ enum GuardDog {
         if quitting { Store.log("启动台+ 退出时卡住了，守护进程先把 ⌘Tab、⌘空格、手势还给系统") }
     }
 
-    /// 卡住时主程序正在干什么：用系统的 sample 看 1 秒，记在日志旁边的「卡住现场.txt」（只留最近一次；卡了不到 2 秒的缓过来就删）
+    /// 卡住时主程序正在干什么：用系统的 sample 看 1 秒。每次卡住各取各的，先写进临时文件，互不打断、互不覆盖；
+    /// 卡了 2 秒以上的往日志里记一行「卡在：…」，现场挪到日志旁边的「卡住现场.txt」（只留最近一次）；一晃就过去的取完就扔
     private static var stallFile: URL { Store.logURL.deletingLastPathComponent().appendingPathComponent("卡住现场.txt") }
-    private static var snapped = false
-    private static var stallSeq = 0          // 第几次卡住
-    private static var stuckAt: String?      // 这一次卡在哪（现场写完才有）
-    private static var wantStuckAt = 0       // 这一次已经缓过来、日志也记了，就差「卡在哪」那一行
-    private static var dropSeq = 0           // 这一次一晃就过去了：现场写完就删
-    private static var sampler: Process?     // 正在取现场的 sample
+    private final class Snap {
+        let seq: Int             // 第几次卡住
+        let tmp: URL             // 现场先写在这里
+        var sampled = false      // 取了现场（同时在取的太多时不取）
+        var done = false         // 现场写完了
+        var at: String?          // 从现场里摘出来的「卡在哪」
+        var keep = false         // 缓过来了，卡了 2 秒以上：记日志、留现场
+        var drop = false         // 缓过来了，一晃就过去：现场不留
+        var loggedAt = ""        // 「卡了几秒」那一行是几点记的
+        var told = false         // 「卡在：…」记过了
+        init(seq: Int) {
+            self.seq = seq
+            tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("qdt-stall-\(getpid())-\(seq).txt")
+        }
+    }
+    private static var stallSeq = 0          // 一共卡住过几次
+    private static var current: Snap?        // 正卡着的这一次
+    private static var sampling = 0          // 有几份现场还在写
+    private static var lastLogged = 0        // 日志里最后一行「卡了几秒」是第几次的
+    private static var savedSeq = 0          // 「卡住现场.txt」里留的是第几次的
+    private static func clock() -> String { let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f.string(from: Date()) }
+
     private static func snapshotStall() {
-        snapped = true
         stallSeq += 1
-        stuckAt = nil
-        let seq = stallSeq
-        if sampler?.isRunning == true { sampler?.terminate() }   // 上一次的还没写完：不要了，免得它后写、盖掉这一次的
-        try? FileManager.default.createDirectory(at: stallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let s = Snap(seq: stallSeq)
+        current = s
+        // sample 要十几秒才写完。连着卡时上一次的还在写：不打断它，这一次另取一份。
+        // 同时最多取两份（再多会把本来就慢的电脑拖得更慢），第三次起只记卡了几秒
+        guard sampling < 2 else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sample")
-        p.arguments = ["\(parent)", "1", "-mayDie", "-file", stallFile.path]
+        p.arguments = ["\(parent)", "1", "-mayDie", "-file", s.tmp.path]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         // 现场只留最近一次，所以每次都把「卡在哪」摘一行记进日志：以后翻日志就知道每一次是卡在什么上
         p.terminationHandler = { _ in
-            let w = (try? String(contentsOf: stallFile, encoding: .utf8)).flatMap(stuckSummary)
-            DispatchQueue.main.async {
-                guard seq == stallSeq else { return }
-                if dropSeq == seq { dropSeq = 0; try? FileManager.default.removeItem(at: stallFile); return }
-                guard let w else { return }
-                if wantStuckAt == seq { wantStuckAt = 0; Store.log("卡在：" + w) }             // 已经缓过来了：补上
-                else if gaveBack { Store.log("启动台+ 卡住了还没缓过来，卡在：" + w) }          // 还卡着：先记下（一直不缓过来、被强制退出的也留得下）
-                else { stuckAt = w }                                                           // 刚缓过来、还没轮到记日志：留给那一行
-            }
+            let w = (try? String(contentsOf: s.tmp, encoding: .utf8)).flatMap(stuckSummary)
+            DispatchQueue.main.async { sampling -= 1; s.done = true; s.at = w; settle(s) }
         }
-        sampler = p
-        try? p.run()
+        guard (try? p.run()) != nil else { return }
+        sampling += 1
+        s.sampled = true
+    }
+
+    /// 这一次卡住有了新进展（缓过来了、现场写完了）就来一趟：该记的记，现场该留的留、该扔的扔
+    private static func settle(_ s: Snap) {
+        guard s.done else { return }   // 现场还没写完：写完再来
+        if s.drop { try? FileManager.default.removeItem(at: s.tmp); return }
+        // 到这里的要么已经缓过来（卡了 2 秒以上），要么还卡着（先记下：一直不缓过来、被强制退出的也留得下）
+        if let w = s.at, !s.told {
+            s.told = true
+            if s.keep { Store.log("卡在：" + w + (s.seq == lastLogged ? "" : "（\(s.loggedAt) 那次的）")) }   // 中间又卡过：写明是哪一次的
+            else { Store.log("启动台+ 卡住了还没缓过来，卡在：" + w) }
+        }
+        guard FileManager.default.fileExists(atPath: s.tmp.path) else { return }
+        guard s.seq > savedSeq else { try? FileManager.default.removeItem(at: s.tmp); return }   // 留着的那份比它新
+        savedSeq = s.seq
+        try? FileManager.default.createDirectory(at: stallFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: stallFile)
+        try? FileManager.default.moveItem(at: s.tmp, to: stallFile)
     }
 
     /// 从 sample 写的现场里摘出主线程卡在哪：我们自己的最后一步 → 它叫的系统那一步 → 最里面等着的那一步
